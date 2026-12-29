@@ -43,11 +43,20 @@ type DocTab = "memory" | "people" | "prompt";
 const DEFAULT_MEM_AUTO: MemoryAutomationConfig = {
   enabled: true,
   autoExtract: true,
-  maxSessionTurns: 28,
-  rotateIdleHours: 12,
+  contextTokenBudget: 64000,
+  maxSessionTurns: 200,
+  rotateIdleHours: 168,
   maxEpisodes: 5,
   maxFacts: 25,
 };
+
+function formatTokenCount(tokens?: number): string {
+  const n = Number(tokens || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n < 1000) return `${Math.round(n)}`;
+  if (n < 100_000) return `${(n / 1000).toFixed(1)}K`;
+  return `${Math.round(n / 1000)}K`;
+}
 
 const SNIPPETS: Array<{ label: string; desc: string; template: string }> = [
   {
@@ -288,6 +297,9 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
           rec,
           hasContent,
           sessionTurns: rec?.sessionTurns || 0,
+          sessionTokens: rec?.sessionContextTokens || 0,
+          sessionCachedTokens: rec?.sessionCachedTokens || 0,
+          sessionTokenSource: rec?.sessionTokenSource || "estimated",
         };
       });
 
@@ -871,11 +883,15 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                           <span className="text-[13px] font-medium text-primary truncate">
                             {p.label}
                           </span>
-                          {p.sessionTurns > 0 && (
+                          {p.sessionTokens > 0 ? (
                             <span className="text-[11px] font-mono tabular-nums text-faint shrink-0">
-                              {p.sessionTurns}/{memAuto.maxSessionTurns}
+                              {formatTokenCount(p.sessionTokens)}
                             </span>
-                          )}
+                          ) : p.sessionTurns > 0 ? (
+                            <span className="text-[11px] font-mono tabular-nums text-faint shrink-0">
+                              {p.sessionTurns}轮
+                            </span>
+                          ) : null}
                         </div>
                         <div className="text-[12px] text-muted truncate mt-0.5">
                           {subParts.length > 0 ? subParts.join(" · ") : "尚未建立专属档案"}
@@ -919,16 +935,50 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-surface border border-hairline shrink-0">
-                    <Clock className="w-3.5 h-3.5 text-muted" />
-                    <span className="text-[12.5px] text-secondary">
-                      当前会话{" "}
-                      <span className="font-mono font-semibold text-primary tabular-nums">
-                        {selectedPerson.sessionTurns} / {memAuto.maxSessionTurns}
-                      </span>{" "}
-                      轮
-                    </span>
-                  </div>
+                  {(() => {
+                    const budget = Math.max(16000, memAuto.contextTokenBudget || 64000);
+                    const used = selectedPerson.sessionTokens || 0;
+                    const pct = Math.min(100, Math.round((used / budget) * 100));
+                    const barColor =
+                      pct >= 85
+                        ? "bg-rose-500"
+                        : pct >= 60
+                          ? "bg-amber-500"
+                          : "bg-emerald-500";
+                    const cachedNote =
+                      selectedPerson.sessionCachedTokens > 0
+                        ? ` · 缓存命中 ${formatTokenCount(selectedPerson.sessionCachedTokens)}`
+                        : "";
+                    return (
+                      <div
+                        className="flex flex-col gap-1.5 px-3.5 py-2 rounded-xl bg-surface border border-hairline shrink-0 min-w-[204px]"
+                        title={`上下文水位：${used.toLocaleString()} / ${budget.toLocaleString()} tokens（${
+                          selectedPerson.sessionTokenSource === "exact" ? "实测" : "估算"
+                        }）${cachedNote}`}
+                      >
+                        <div className="flex items-center justify-between gap-3 text-[12px]">
+                          <span className="inline-flex items-center gap-1.5 text-secondary">
+                            <Clock className="w-3.5 h-3.5 text-muted" />
+                            <span>
+                              上下文{" "}
+                              <span className="font-mono font-semibold text-primary tabular-nums">
+                                {formatTokenCount(used)} / {formatTokenCount(budget)}
+                              </span>
+                            </span>
+                          </span>
+                          <span className="font-mono tabular-nums text-faint">
+                            {selectedPerson.sessionTurns} 轮
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-surface-2 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${barColor}`}
+                            style={{ width: `${Math.max(used > 0 ? 4 : 0, pct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Card 1: Manual Fixed Profile Notes */}
@@ -1103,7 +1153,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     </div>
                   ) : (
                     <div className="px-3.5 py-4 rounded-xl bg-surface-2/40 border border-dashed border-hairline text-[12.5px] text-faint text-center">
-                      暂无前情摘要 — 聊天达到 {memAuto.maxSessionTurns} 轮或隔夜 {memAuto.rotateIdleHours} 小时会自动压缩归档。
+                      暂无前情摘要 — 真实上下文达到 {formatTokenCount(memAuto.contextTokenBudget)} tokens 或闲置 {Math.round((memAuto.rotateIdleHours || 168) / 24)} 天后会自动递进压缩归档。
                     </div>
                   )}
                 </section>
@@ -1128,7 +1178,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     </div>
                     <span className="text-[12px] text-muted font-mono tabular-nums">
                       {memAuto.enabled
-                        ? `每 ${memAuto.maxSessionTurns} 轮 / 静默 ${memAuto.rotateIdleHours}h 轮换`
+                        ? `水位 ${formatTokenCount(memAuto.contextTokenBudget)} tokens · 闲置 ${Math.max(1, Math.round((memAuto.rotateIdleHours || 168) / 24))} 天轮换`
                         : "已关闭"}
                     </span>
                   </button>
@@ -1164,10 +1214,10 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                       <div className="flex items-center justify-between gap-4">
                         <div>
                           <div className="text-[13px] font-medium text-primary">
-                            后台静默自动提炼重点
+                            睡眠期后台静默提炼（不重置会话）
                           </div>
                           <div className="text-[12px] text-muted mt-0.5">
-                            对话静默 25 分钟后自动提炼对方偏好与事件，不阻塞正常聊天
+                            对话静默 20 分钟后异步提炼个人细节写入档案，完全不打断当前 Session 与 Prompt Cache
                           </div>
                         </div>
                         <button
@@ -1191,47 +1241,88 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                         <label className="space-y-1.5">
-                          <span className="text-[12px] text-muted">单会话最大轮数</span>
+                          <span className="text-[12px] text-muted">
+                            压缩水位（K tokens）
+                          </span>
                           <input
                             type="number"
-                            min={8}
-                            max={120}
+                            min={16}
+                            max={400}
+                            step={8}
+                            value={Math.round((memAuto.contextTokenBudget || 64000) / 1000)}
+                            onChange={(e) => {
+                              const k = Math.max(
+                                16,
+                                Math.min(400, Math.floor(Number(e.target.value) || 64)),
+                              );
+                              void handleUpdateMemAuto({ contextTokenBudget: k * 1000 });
+                            }}
+                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                          />
+                        </label>
+                        <label className="space-y-1.5">
+                          <span className="text-[12px] text-muted">长时闲置轮换（天）</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={Math.max(1, Math.round((memAuto.rotateIdleHours || 168) / 24))}
+                            onChange={(e) => {
+                              const days = Math.max(
+                                1,
+                                Math.min(30, Math.floor(Number(e.target.value) || 7)),
+                              );
+                              void handleUpdateMemAuto({ rotateIdleHours: days * 24 });
+                            }}
+                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                          />
+                        </label>
+                        <label className="space-y-1.5">
+                          <span className="text-[12px] text-muted">轮数兜底上限（轮）</span>
+                          <input
+                            type="number"
+                            min={30}
+                            max={1000}
+                            step={10}
                             value={memAuto.maxSessionTurns}
                             onChange={(e) => {
-                              const v = Math.max(8, Math.min(120, Math.floor(Number(e.target.value) || 28)));
+                              const v = Math.max(
+                                30,
+                                Math.min(1000, Math.floor(Number(e.target.value) || 200)),
+                              );
                               void handleUpdateMemAuto({ maxSessionTurns: v });
                             }}
                             className="studio-input w-full h-9 px-3 text-[13px] font-mono"
                           />
                         </label>
-                        <label className="space-y-1.5">
-                          <span className="text-[12px] text-muted">隔夜轮换阈值（小时）</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={168}
-                            value={memAuto.rotateIdleHours}
-                            onChange={(e) => {
-                              const v = Math.max(1, Math.min(168, Math.floor(Number(e.target.value) || 12)));
-                              void handleUpdateMemAuto({ rotateIdleHours: v });
-                            }}
-                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
-                          />
-                        </label>
-                        <label className="space-y-1.5">
-                          <span className="text-[12px] text-muted">保留前情摘要（段）</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={12}
-                            value={memAuto.maxEpisodes}
-                            onChange={(e) => {
-                              const v = Math.max(1, Math.min(12, Math.floor(Number(e.target.value) || 5)));
-                              void handleUpdateMemAuto({ maxEpisodes: v });
-                            }}
-                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
-                          />
-                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[12px] text-faint mr-1">推荐水位：</span>
+                        {[
+                          { label: "32K（极速省额）", val: 32000 },
+                          { label: "64K（推荐甜区）", val: 64000 },
+                          { label: "100K（长窗续航）", val: 100000 },
+                          { label: "128K（超大窗）", val: 128000 },
+                        ].map((preset) => {
+                          const active = memAuto.contextTokenBudget === preset.val;
+                          return (
+                            <button
+                              key={preset.val}
+                              type="button"
+                              onClick={() =>
+                                void handleUpdateMemAuto({ contextTokenBudget: preset.val })
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[12px] border transition-colors ${
+                                active
+                                  ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-accent font-medium"
+                                  : "bg-surface-2/60 border-hairline text-muted hover:text-primary"
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

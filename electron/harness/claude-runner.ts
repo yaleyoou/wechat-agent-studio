@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import type { HarnessDetection, HarnessId, ProviderProfile } from "../../shared/types.js";
 import { buildRichPath } from "./codex-runner.js";
-import type { HarnessRunRequest, HarnessRunResult, IHarnessRunner } from "./interface.js";
+import type {
+  HarnessRunRequest,
+  HarnessRunResult,
+  HarnessTokenUsage,
+  IHarnessRunner,
+} from "./interface.js";
 
 function isExecutableFile(filePath: string): boolean {
   try {
@@ -168,6 +173,57 @@ interface ParsedClaudeJson {
   sessionId: string | null;
   isError: boolean;
   errorMessage: string | null;
+  usage?: HarnessTokenUsage;
+}
+
+function extractClaudeUsage(obj: Record<string, unknown>): HarnessTokenUsage | undefined {
+  let input = 0;
+  let cacheRead = 0;
+  let cacheCreate = 0;
+  let output = 0;
+  let contextWindow: number | undefined;
+
+  const u =
+    obj.usage && typeof obj.usage === "object" && !Array.isArray(obj.usage)
+      ? (obj.usage as Record<string, unknown>)
+      : null;
+  if (u) {
+    input = Number(u.input_tokens ?? 0) || 0;
+    cacheRead = Number(u.cache_read_input_tokens ?? 0) || 0;
+    cacheCreate = Number(u.cache_creation_input_tokens ?? 0) || 0;
+    output = Number(u.output_tokens ?? 0) || 0;
+  }
+
+  // Also inspect modelUsage for contextWindow (Claude Code JSON format)
+  const mu =
+    obj.modelUsage && typeof obj.modelUsage === "object" && !Array.isArray(obj.modelUsage)
+      ? (obj.modelUsage as Record<string, unknown>)
+      : null;
+  if (mu) {
+    for (const val of Object.values(mu)) {
+      if (!val || typeof val !== "object" || Array.isArray(val)) continue;
+      const m = val as Record<string, unknown>;
+      const cw = Number(m.contextWindow ?? m.context_window ?? 0);
+      if (Number.isFinite(cw) && cw > 0) {
+        contextWindow = Math.floor(cw);
+      }
+      if (input + cacheRead + cacheCreate === 0) {
+        input = Number(m.inputTokens ?? m.input_tokens ?? 0) || 0;
+        cacheRead = Number(m.cacheReadInputTokens ?? m.cache_read_input_tokens ?? 0) || 0;
+        cacheCreate = Number(m.cacheCreationInputTokens ?? m.cache_creation_input_tokens ?? 0) || 0;
+        output = Number(m.outputTokens ?? m.output_tokens ?? 0) || 0;
+      }
+    }
+  }
+
+  const totalContext = Math.floor(input + cacheRead + cacheCreate);
+  if (totalContext <= 0) return undefined;
+  return {
+    contextTokens: totalContext,
+    ...(cacheRead > 0 ? { cachedTokens: Math.floor(cacheRead) } : {}),
+    ...(output > 0 ? { outputTokens: Math.floor(output) } : {}),
+    ...(contextWindow ? { contextWindow } : {}),
+  };
 }
 
 function extractClaudeRecord(obj: Record<string, unknown>): ParsedClaudeJson {
@@ -195,11 +251,14 @@ function extractClaudeRecord(obj: Record<string, unknown>): ParsedClaudeJson {
         ? resultText
         : null;
 
+  const usage = extractClaudeUsage(obj);
+
   return {
     reply: resultText.trim(),
     sessionId,
     isError,
     errorMessage: errorText,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -451,7 +510,7 @@ export class ClaudeRunner implements IHarnessRunner {
     env: NodeJS.ProcessEnv,
     settingsFilePath: string | null,
     resumeSessionId: string | null
-  ): Promise<{ reply: string; sessionId: string | null }> {
+  ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
     const args = this.buildArgs(req, settingsFilePath, resumeSessionId);
     const stdinPrompt = formatPromptWithImages(req.prompt, req.imagePaths);
 
@@ -492,6 +551,7 @@ export class ClaudeRunner implements IHarnessRunner {
     return {
       reply: parsed.reply,
       sessionId: parsed.sessionId ?? resumeSessionId,
+      ...(parsed.usage ? { usage: parsed.usage } : {}),
     };
   }
 
@@ -538,6 +598,7 @@ export class ClaudeRunner implements IHarnessRunner {
           sessionId: resumed.sessionId,
           elapsedMs: Date.now() - started,
           harness: "claude",
+          ...(resumed.usage ? { usage: resumed.usage } : {}),
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -554,6 +615,7 @@ export class ClaudeRunner implements IHarnessRunner {
       sessionId: req.ephemeral ? null : fresh.sessionId,
       elapsedMs: Date.now() - started,
       harness: "claude",
+      ...(fresh.usage ? { usage: fresh.usage } : {}),
     };
   }
 }

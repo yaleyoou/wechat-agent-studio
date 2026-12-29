@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import type { HarnessDetection, HarnessId } from "../../shared/types.js";
 import { buildRichPath } from "./codex-runner.js";
-import type { HarnessRunRequest, HarnessRunResult, IHarnessRunner } from "./interface.js";
+import type {
+  HarnessRunRequest,
+  HarnessRunResult,
+  HarnessTokenUsage,
+  IHarnessRunner,
+} from "./interface.js";
 
 function isExecutableFile(filePath: string): boolean {
   try {
@@ -169,6 +174,25 @@ interface ParsedAgyJson {
   sessionId: string | null;
   isError: boolean;
   errorMessage: string | null;
+  usage?: HarnessTokenUsage;
+}
+
+function extractAgyUsage(obj: Record<string, unknown>): HarnessTokenUsage | undefined {
+  const u = (obj.usage ?? obj.token_usage ?? obj.tokenUsage ?? obj.stats) as
+    | Record<string, unknown>
+    | undefined;
+  if (!u || typeof u !== "object" || Array.isArray(u)) return undefined;
+  const input = Number(
+    u.input_tokens ?? u.inputTokens ?? u.prompt_tokens ?? u.promptTokens ?? u.context_tokens ?? 0
+  );
+  const cached = Number(u.cached_input_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens ?? 0);
+  const output = Number(u.output_tokens ?? u.outputTokens ?? u.completion_tokens ?? 0);
+  if (!Number.isFinite(input) || input <= 0) return undefined;
+  return {
+    contextTokens: Math.floor(input),
+    ...(Number.isFinite(cached) && cached > 0 ? { cachedTokens: Math.floor(cached) } : {}),
+    ...(Number.isFinite(output) && output > 0 ? { outputTokens: Math.floor(output) } : {}),
+  };
 }
 
 function extractAgyRecord(obj: Record<string, unknown>): ParsedAgyJson {
@@ -209,11 +233,14 @@ function extractAgyRecord(obj: Record<string, unknown>): ParsedAgyJson {
         ? rawReply.trim() || `status=${status || "ERROR"}`
         : null;
 
+  const usage = extractAgyUsage(obj);
+
   return {
     reply: rawReply.trim(),
     sessionId,
     isError: hasExplicitError,
     errorMessage,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -367,7 +394,7 @@ export class AgyRunner implements IHarnessRunner {
     env: NodeJS.ProcessEnv,
     resumeSessionId: string | null,
     useNoServer: boolean
-  ): Promise<{ reply: string; sessionId: string | null }> {
+  ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
     const args = this.buildArgs(req, resumeSessionId, useNoServer);
     const res = await spawnCommand(binaryPath, args, {
       cwd: req.workspaceDir,
@@ -399,6 +426,7 @@ export class AgyRunner implements IHarnessRunner {
     return {
       reply: parsed.reply,
       sessionId: parsed.sessionId ?? resumeSessionId,
+      ...(parsed.usage ? { usage: parsed.usage } : {}),
     };
   }
 
@@ -407,7 +435,7 @@ export class AgyRunner implements IHarnessRunner {
     req: HarnessRunRequest,
     env: NodeJS.ProcessEnv,
     resumeSessionId: string | null
-  ): Promise<{ reply: string; sessionId: string | null }> {
+  ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
     try {
       return await this.runOnce(binaryPath, req, env, resumeSessionId, false);
     } catch (err) {
@@ -441,6 +469,7 @@ export class AgyRunner implements IHarnessRunner {
           sessionId: resumed.sessionId,
           elapsedMs: Date.now() - started,
           harness: "agy",
+          ...(resumed.usage ? { usage: resumed.usage } : {}),
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -457,6 +486,7 @@ export class AgyRunner implements IHarnessRunner {
       sessionId: req.ephemeral ? null : fresh.sessionId,
       elapsedMs: Date.now() - started,
       harness: "agy",
+      ...(fresh.usage ? { usage: fresh.usage } : {}),
     };
   }
 }

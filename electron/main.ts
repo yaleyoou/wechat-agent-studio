@@ -1517,6 +1517,7 @@ function registerIpcHandlers(): void {
     async (_e, threadId: string, opts?: { rotateSession?: boolean }) =>
       agentEngine.consolidateThreadMemory(threadId, {
         rotateSession: Boolean(opts?.rotateSession),
+        recursive: true,
         force: true,
         reason: "manual_ui",
       })

@@ -130,8 +130,9 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     memoryAutomation: {
       enabled: true,
       autoExtract: true,
-      maxSessionTurns: 28,
-      rotateIdleHours: 12,
+      contextTokenBudget: 64000,
+      maxSessionTurns: 200,
+      rotateIdleHours: 168,
       maxEpisodes: 5,
       maxFacts: 25,
     },

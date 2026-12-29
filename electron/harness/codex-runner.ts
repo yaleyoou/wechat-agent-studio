@@ -3,7 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { HarnessDetection, HarnessId, ProviderProfile } from "../../shared/types.js";
-import type { HarnessRunRequest, HarnessRunResult, IHarnessRunner } from "./interface.js";
+import type {
+  HarnessRunRequest,
+  HarnessRunResult,
+  HarnessTokenUsage,
+  IHarnessRunner,
+} from "./interface.js";
 
 export interface LocalCodexConfigInfo {
   configExists: boolean;
@@ -432,9 +437,14 @@ function spawnCommand(
   });
 }
 
-function parseCodexJsonl(stdout: string): { threadId: string | null; fallbackReply: string } {
+function parseCodexJsonl(stdout: string): {
+  threadId: string | null;
+  fallbackReply: string;
+  usage?: HarnessTokenUsage;
+} {
   let threadId: string | null = null;
   let fallbackReply = "";
+  let usage: HarnessTokenUsage | undefined;
 
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -458,12 +468,28 @@ function parseCodexJsonl(stdout: string): { threadId: string | null; fallbackRep
       if (typeof obj.last_agent_message === "string" && obj.last_agent_message.trim()) {
         fallbackReply = obj.last_agent_message.trim();
       }
+      const u =
+        obj.usage && typeof obj.usage === "object" && !Array.isArray(obj.usage)
+          ? (obj.usage as Record<string, unknown>)
+          : null;
+      if (u) {
+        const input = Number(u.input_tokens ?? u.prompt_tokens ?? 0);
+        const cached = Number(u.cached_input_tokens ?? u.cache_read_input_tokens ?? 0);
+        const output = Number(u.output_tokens ?? u.completion_tokens ?? 0);
+        if (Number.isFinite(input) && input > 0) {
+          usage = {
+            contextTokens: Math.floor(input),
+            ...(Number.isFinite(cached) && cached > 0 ? { cachedTokens: Math.floor(cached) } : {}),
+            ...(Number.isFinite(output) && output > 0 ? { outputTokens: Math.floor(output) } : {}),
+          };
+        }
+      }
     } catch {
       // Ignore non-JSON lines
     }
   }
 
-  return { threadId, fallbackReply };
+  return { threadId, fallbackReply, usage };
 }
 
 export class CodexRunner implements IHarnessRunner {
@@ -681,7 +707,7 @@ export class CodexRunner implements IHarnessRunner {
     req: HarnessRunRequest,
     env: NodeJS.ProcessEnv,
     resumeSessionId: string | null
-  ): Promise<{ reply: string; sessionId: string | null }> {
+  ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "was-codex-"));
     const outFile = path.join(tmpDir, "last-message.txt");
     try {
@@ -701,7 +727,7 @@ export class CodexRunner implements IHarnessRunner {
         throw new Error(`Codex CLI 执行超时（>${Math.round(req.timeoutMs / 1000)}s）`);
       }
 
-      const { threadId, fallbackReply } = parseCodexJsonl(res.stdout);
+      const { threadId, fallbackReply, usage } = parseCodexJsonl(res.stdout);
       let reply = "";
       if (fs.existsSync(outFile)) {
         try {
@@ -727,6 +753,7 @@ export class CodexRunner implements IHarnessRunner {
       return {
         reply,
         sessionId: threadId ?? resumeSessionId,
+        ...(usage ? { usage } : {}),
       };
     } finally {
       try {
@@ -769,6 +796,7 @@ export class CodexRunner implements IHarnessRunner {
           sessionId: resumed.sessionId,
           elapsedMs: Date.now() - started,
           harness: "codex",
+          ...(resumed.usage ? { usage: resumed.usage } : {}),
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -785,6 +813,7 @@ export class CodexRunner implements IHarnessRunner {
       sessionId: req.ephemeral ? null : fresh.sessionId,
       elapsedMs: Date.now() - started,
       harness: "codex",
+      ...(fresh.usage ? { usage: fresh.usage } : {}),
     };
   }
 }

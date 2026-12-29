@@ -587,8 +587,9 @@ export class AgentEngine {
     const memCfg = cfg.memoryAutomation;
     if (memCfg?.enabled === false || memCfg?.autoExtract === false) return;
 
-    const maxTurns = Math.max(8, Number(memCfg?.maxSessionTurns ?? 28));
-    const rotateIdleHours = Math.max(1, Number(memCfg?.rotateIdleHours ?? 12));
+    const tokenBudget = Math.max(16000, Number(memCfg?.contextTokenBudget ?? 64000));
+    const maxTurns = Math.max(30, Number(memCfg?.maxSessionTurns ?? 200));
+    const rotateIdleHours = Math.max(12, Number(memCfg?.rotateIdleHours ?? 168));
     const now = Date.now();
     const sessions = this.memoryManager.listSessionEntries();
 
@@ -604,6 +605,7 @@ export class AgentEngine {
       }
 
       const turns = entry.turnCount ?? 1;
+      const curTokens = entry.contextTokens ?? 0;
       const updatedAt = entry.updatedAt ?? 0;
       if (!updatedAt) continue;
       const idleMs = Math.max(0, now - updatedAt);
@@ -611,22 +613,31 @@ export class AgentEngine {
       const idleHours = idleMs / 3_600_000;
       const rec = this.memoryManager.getThreadMemory(threadId);
 
-      // 1) Long or overnight-idle session: consolidate & proactively rotate to a fresh session
-      if ((turns >= maxTurns && idleMins >= 8) || (idleHours >= rotateIdleHours && turns >= 4)) {
+      // 1) Token-watermark (Context Rot prevention) or long-idle (7-day cache-expired) compaction + rotation
+      const hitTokenBudget = curTokens >= tokenBudget && idleMins >= 5;
+      const hitTurnCap = turns >= maxTurns && idleMins >= 5;
+      const hitLongIdle = idleHours >= rotateIdleHours && turns >= 6;
+      if (hitTokenBudget || hitTurnCap || hitLongIdle) {
         await this.consolidateThreadMemory(threadId, {
           rotateSession: true,
+          recursive: true,
           force: false,
-          reason: turns >= maxTurns ? "background_turn_limit" : "background_idle_rotate",
+          reason: hitTokenBudget
+            ? `token_watermark_${Math.round(curTokens / 1000)}k`
+            : hitTurnCap
+              ? "turn_cap_rotate"
+              : "long_idle_rotate",
         });
         return; // At most one thread per tick
       }
 
-      // 2) Active conversation went quiet >= 25 min with >= 6 turns since last consolidation: extract facts silently
-      if (turns >= 6 && idleMins >= 25 && updatedAt > (rec.lastConsolidatedAt || 0) + 60_000) {
+      // 2) LightMem sleep-time consolidation: extract durable personal facts silently WITHOUT resetting live Session / Prompt Cache
+      if (turns >= 3 && idleMins >= 20 && updatedAt > (rec.lastConsolidatedAt || 0) + 60_000) {
         await this.consolidateThreadMemory(threadId, {
           rotateSession: false,
+          extractFactsOnly: true,
           force: false,
-          reason: "background_extract",
+          reason: "sleep_time_extract",
         });
         return;
       }
@@ -1842,36 +1853,52 @@ export class AgentEngine {
         })
       : { session: null, memoryChanged: false, resetReason: null, previous: null };
 
-    // Proactive session rotation before context bloat/rot
+    // Proactive session rotation driven by real context token watermark (Context Rot sweet spot) + long-idle fallback
     if (compat.session && perPersonEnabled) {
-      const maxTurns = Math.max(8, Number(memAutoCfg?.maxSessionTurns ?? 28));
-      const rotateIdleHours = Math.max(1, Number(memAutoCfg?.rotateIdleHours ?? 12));
+      const tokenBudget = Math.max(16000, Number(memAutoCfg?.contextTokenBudget ?? 64000));
+      const maxTurns = Math.max(30, Number(memAutoCfg?.maxSessionTurns ?? 200));
+      const rotateIdleHours = Math.max(12, Number(memAutoCfg?.rotateIdleHours ?? 168));
+      const curTokens = compat.session.contextTokens ?? 0;
       const curTurns = compat.session.turnCount ?? 1;
       const idleHours = compat.session.updatedAt
         ? (Date.now() - compat.session.updatedAt) / 3_600_000
         : 0;
+      const hitTokenBudget = curTokens >= tokenBudget;
       const hitTurnLimit = curTurns >= maxTurns;
-      const hitIdleLimit = idleHours >= rotateIdleHours && curTurns >= 4;
+      const hitIdleLimit = idleHours >= rotateIdleHours && curTurns >= 6;
 
-      if (hitTurnLimit || hitIdleLimit) {
-        const rotateReason = hitTurnLimit
-          ? `当前会话已累计 ${curTurns} 轮（上限 ${maxTurns} 轮）`
-          : `距上次聊天已间隔 ${Math.round(idleHours)} 小时`;
+      if (hitTokenBudget || hitTurnLimit || hitIdleLimit) {
+        const rotateReason = hitTokenBudget
+          ? `上下文已达 ${(curTokens / 1000).toFixed(1)}K / ${Math.round(tokenBudget / 1000)}K tokens 水位`
+          : hitTurnLimit
+            ? `会话已累计 ${curTurns} 轮（安全上限 ${maxTurns} 轮）`
+            : `距上次聊天已间隔 ${Math.round(idleHours / 24)} 天`;
         this.emitActivity({
           level: "info",
           category: "system",
-          title: `已自动轮换清爽会话：${peerLabel}`,
-          detail: `${rotateReason}，保留人物专属记忆与最近原话开启新会话防失忆/防漂移`,
+          title: `上下文触达水位，已自动轮换新会话：${peerLabel}`,
+          detail: `${rotateReason}，保留人物专属记忆、递进前情摘要与最近 20 条原话无损衔接`,
           threadId,
           harness,
-          meta: { curTurns, idleHours: Number(idleHours.toFixed(1)), role },
+          meta: {
+            curTokens,
+            tokenBudget,
+            curTurns,
+            idleHours: Number(idleHours.toFixed(1)),
+            role,
+          },
         });
         if (memAutoCfg?.autoExtract !== false) {
           void this.consolidateThreadMemory(threadId, {
             rotateSession: false,
+            recursive: true,
             force: false,
             excludeMessageIds,
-            reason: hitTurnLimit ? "inline_turn_limit" : "inline_idle_rotate",
+            reason: hitTokenBudget
+              ? "inline_token_watermark"
+              : hitTurnLimit
+                ? "inline_turn_cap"
+                : "inline_long_idle",
           }).catch(() => {});
         }
         await this.memoryManager.resetSession(threadId);
@@ -1917,8 +1944,8 @@ export class AgentEngine {
       if (cachedFreshHistory !== null) return cachedFreshHistory;
       cachedFreshHistory = await this.buildRecentWechatHistoryBlock(threadId, role, {
         excludeMessageIds: excludeSet,
-        limit: 24,
-        maxLines: 16,
+        limit: 28,
+        maxLines: 20,
         header:
           "=== 最近微信聊天记录（仅用于衔接前文上下文，请结合前文自然延续，绝不要重复回复这些旧消息） ===",
         footer: "=== 最近微信聊天记录结束 ===",
@@ -1986,8 +2013,10 @@ export class AgentEngine {
           ].join("\n\n")
         : undefined;
 
+    let lastPromptChars = 0;
     const runAttempt = async (sessionId: string | null, isFresh: boolean, isUpdate: boolean) => {
       const promptText = await buildPrompt(isFresh, isUpdate);
+      lastPromptChars = promptText.length;
       return this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
         workspaceDir: ctx.runWorkspaceDir,
         prompt: promptText,
@@ -2190,6 +2219,19 @@ export class AgentEngine {
           ).hash
         : memory.hash;
       const prevCount = this.memoryManager.getSessionCount();
+      const prevSession = this.memoryManager.getSession(threadId);
+      const sameSess = Boolean(prevSession && prevSession.sessionId === result.sessionId);
+      const exactTokens = result.usage?.contextTokens;
+      const estimatedDelta = Math.max(
+        60,
+        Math.ceil((lastPromptChars + rawText.length) / 2.2) + validImages.length * 900
+      );
+      const nextContextTokens =
+        typeof exactTokens === "number" && exactTokens > 0
+          ? exactTokens
+          : sameSess
+            ? (prevSession?.contextTokens || 0) + estimatedDelta
+            : estimatedDelta;
       await this.memoryManager.setSession(threadId, {
         sessionId: result.sessionId,
         harness: result.harness || harness,
@@ -2197,6 +2239,11 @@ export class AgentEngine {
         memoryHash: nextMemoryHash,
         sandboxMode: ctx.sandboxMode,
         role,
+        contextTokens: nextContextTokens,
+        ...(result.usage?.cachedTokens !== undefined
+          ? { cachedTokens: result.usage.cachedTokens }
+          : {}),
+        tokenSource: typeof exactTokens === "number" && exactTokens > 0 ? "exact" : "estimated",
       });
       if (this.memoryManager.getSessionCount() !== prevCount) {
         this.emitRuntimeState();
@@ -3996,6 +4043,8 @@ export class AgentEngine {
     opts: {
       rotateSession?: boolean;
       force?: boolean;
+      extractFactsOnly?: boolean;
+      recursive?: boolean;
       excludeMessageIds?: string[];
       reason?: string;
     } = {}
@@ -4134,17 +4183,23 @@ export class AgentEngine {
       const existingFactsBlock = rec.autoFacts.length
         ? `【已有的自动沉淀事实】\n${rec.autoFacts.map((f) => `- ${f}`).join("\n")}`
         : "【已有的自动沉淀事实】无";
+      const extractFactsOnly = Boolean(opts.extractFactsOnly);
+      const useRecursive = Boolean(opts.recursive) && rec.episodes.length > 0;
       const recentEpisodesBlock = rec.episodes.length
-        ? `【最近前情摘要】\n${rec.episodes
-            .slice(-2)
+        ? `【已有前情摘要（按时间从早到晚）】\n${rec.episodes
+            .slice(-3)
             .map((e) => `- [${e.dateLabel}] ${e.summary}`)
             .join("\n")}`
         : "";
 
       const extractionPrompt = [
-        `你是一个严谨的私人社交记忆整理员。请阅读“我”与微信联系人「${peerLabel}」的最近聊天记录，完成两件事：`,
+        `你是一个严谨的私人社交记忆整理员。请阅读“我”与微信联系人「${peerLabel}」的最近聊天记录，完成以下整理：`,
         "1. **提炼/更新长期个人事实**：提取关于对方（或两人关系/约定/专属梗）值得长期记住的客观事实，例如：喜好、厌恶、近况、学业/工作、作息、性格情绪规律、重要承诺、待办约定。严禁提取无意义的寒暄（如“哈哈”“在吗”“晚安”），严禁重复【手动固定备注】或【已有事实】里已经存在的条目；如果某条已有事实已过时或被推翻，把原句放进 removeFacts 并在 addFacts 放入新版本。",
-        "2. **生成一段精炼的前情摘要**：用 60～200 字第三人称客观概括这段聊天聊了什么核心话题、对方情绪状态、以及有没有未完成的话题/约定，方便后续开启新会话时无缝衔接（若整段都是纯无营养刷屏则留空字符串）。",
+        extractFactsOnly
+          ? '2. **本次仅做睡眠期轻量事实抽取**：不要生成前情摘要，把 `episodeSummary` 固定留空字符串 `""` 即可。'
+          : useRecursive
+            ? "2. **递进式前情摘要（Recursive Summarization）**：结合【已有前情摘要】和本次新对话，用 80～240 字第三人称客观概括这段新聊天延续/推进了哪些话题、对方情绪变化、以及未完成的话题或约定（避免重复已有摘要里已经写过的旧事，只写增量与因果推进；若整段纯属无营养刷屏可留空字符串）。"
+            : "2. **生成一段精炼的前情摘要**：用 60～200 字第三人称客观概括这段聊天聊了什么核心话题、对方情绪状态、以及有没有未完成的话题/约定，方便后续开启新会话时无缝衔接（若整段都是纯无营养刷屏则留空字符串）。",
         "",
         "严格输出规则：",
         '- 只输出一行合法 JSON，不要任何 Markdown 代码块、解释或多余前后缀：{"addFacts": ["..."], "removeFacts": ["..."], "episodeSummary": "..."}',
@@ -4231,7 +4286,7 @@ export class AgentEngine {
       }
 
       const rawSummary =
-        typeof parsed.episodeSummary === "string"
+        !extractFactsOnly && typeof parsed.episodeSummary === "string"
           ? this.sanitizeExtractedMemoryLine(parsed.episodeSummary).slice(0, 420)
           : "";
       const nextEpisodes = [...rec.episodes];

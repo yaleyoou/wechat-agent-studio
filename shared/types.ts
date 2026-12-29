@@ -265,13 +265,20 @@ export interface ThreadMemoryRecord {
   lastConsolidatedAt: number;
   updatedAt: number;
   sessionTurns?: number;
+  sessionContextTokens?: number;
+  sessionCachedTokens?: number;
+  sessionTokenSource?: "exact" | "estimated";
   sessionUpdatedAt?: number | null;
 }
 
 export interface MemoryAutomationConfig {
   enabled: boolean;
   autoExtract: boolean;
+  /** Primary compaction trigger: real context token watermark (default 64000, Chroma Context Rot sweet spot) */
+  contextTokenBudget: number;
+  /** Generous turn safety-net when token usage is unavailable (default 200) */
   maxSessionTurns: number;
+  /** Long-idle rotation fallback in hours (default 168 = 7 days) */
   rotateIdleHours: number;
   maxEpisodes: number;
   maxFacts: number;

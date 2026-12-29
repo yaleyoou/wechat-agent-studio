@@ -24,11 +24,20 @@ export interface HarnessRunRequest {
   signal?: AbortSignal;
 }
 
+export interface HarnessTokenUsage {
+  /** Total prompt/context tokens seen on this turn (including cached prefix tokens) */
+  contextTokens: number;
+  cachedTokens?: number;
+  outputTokens?: number;
+  contextWindow?: number;
+}
+
 export interface HarnessRunResult {
   reply: string;
   sessionId: string | null;
   elapsedMs: number;
   harness: HarnessId;
+  usage?: HarnessTokenUsage;
 }
 
 export interface IHarnessRunner {

@@ -257,6 +257,9 @@ export interface ThreadSessionEntry {
   sandboxMode: "workspace-write" | "read-only";
   role?: ThreadRole;
   turnCount?: number;
+  contextTokens?: number;
+  cachedTokens?: number;
+  tokenSource?: "exact" | "estimated";
   createdAt?: number;
   updatedAt?: number;
 }
@@ -353,6 +356,18 @@ export class MemoryManager {
           typeof obj.turnCount === "number" && Number.isFinite(obj.turnCount) && obj.turnCount >= 0
             ? Math.floor(obj.turnCount)
             : 1,
+        contextTokens:
+          typeof obj.contextTokens === "number" && Number.isFinite(obj.contextTokens) && obj.contextTokens >= 0
+            ? Math.floor(obj.contextTokens)
+            : undefined,
+        cachedTokens:
+          typeof obj.cachedTokens === "number" && Number.isFinite(obj.cachedTokens) && obj.cachedTokens >= 0
+            ? Math.floor(obj.cachedTokens)
+            : undefined,
+        tokenSource:
+          obj.tokenSource === "exact" || obj.tokenSource === "estimated"
+            ? obj.tokenSource
+            : undefined,
         createdAt: typeof obj.createdAt === "number" ? obj.createdAt : undefined,
         updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : undefined,
       };
@@ -530,6 +545,9 @@ export class MemoryManager {
       autoFacts: [...rec.autoFacts],
       episodes: rec.episodes.map((e) => ({ ...e })),
       sessionTurns: sess?.turnCount ?? 0,
+      sessionContextTokens: sess?.contextTokens ?? 0,
+      sessionCachedTokens: sess?.cachedTokens ?? 0,
+      sessionTokenSource: sess?.tokenSource ?? "estimated",
       sessionUpdatedAt: sess?.updatedAt ?? null,
     };
   }
@@ -841,6 +859,20 @@ export class MemoryManager {
           : sameSession
             ? (prev.turnCount ?? 1) + 1
             : 1,
+      contextTokens:
+        entry.contextTokens !== undefined
+          ? entry.contextTokens
+          : sameSession
+            ? prev.contextTokens
+            : undefined,
+      cachedTokens:
+        entry.cachedTokens !== undefined
+          ? entry.cachedTokens
+          : sameSession
+            ? prev.cachedTokens
+            : undefined,
+      tokenSource:
+        entry.tokenSource ?? (sameSession ? prev.tokenSource : undefined),
       createdAt: entry.createdAt ?? (sameSession ? prev.createdAt ?? now : now),
       updatedAt: entry.updatedAt ?? now,
     };
