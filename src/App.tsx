@@ -740,8 +740,15 @@ export default function App() {
             </div>
           ) : (
             <>
-              {activeTab === "chat" && (
+              <div
+                className={
+                  activeTab === "chat"
+                    ? "flex-1 flex min-w-0 h-full overflow-hidden"
+                    : "hidden"
+                }
+              >
                 <ChatWorkbench
+                  isVisible={activeTab === "chat"}
                   hubStatus={snapshot.hubStatus}
                   accounts={snapshot.accounts}
                   agentConfig={snapshot.agentConfig}
@@ -760,7 +767,7 @@ export default function App() {
                   onOpenAuthModal={() => setAuthModalOpen(true)}
                   onNotify={notify}
                 />
-              )}
+              </div>
 
               {activeTab === "harness" && (
                 <HarnessPanel

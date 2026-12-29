@@ -136,6 +136,7 @@ function renderRoleIcon(role: RbacRoleState, cls = "w-3 h-3"): React.ReactNode {
 }
 
 interface ChatWorkbenchProps {
+  isVisible?: boolean;
   hubStatus: HubStatus;
   accounts: WeChatAccount[];
   agentConfig: AgentConfig;
@@ -438,6 +439,7 @@ function renderMediaBadge(
 }
 
 export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
+  isVisible = true,
   hubStatus,
   accounts,
   agentConfig,
@@ -579,7 +581,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const timelineContainerRef = useRef<HTMLDivElement | null>(null);
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledThreadRef = useRef<string | null>(null);
+  const prevVisibleRef = useRef<boolean>(isVisible);
   const skipAutoScrollRef = useRef(false);
+  const isNearBottomRef = useRef(true);
   const hasLoadedOlderRef = useRef(false);
   const selectedThreadIdRef = useRef<string | null>(null);
   selectedThreadIdRef.current = selectedThreadId;
@@ -674,6 +678,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   // Unified keyboard shortcuts: Cmd/Ctrl+F for in-thread search & Escape priority closing
   useEffect(() => {
+    if (!isVisible) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
         if (!selectedThreadId) return;
@@ -704,6 +709,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    isVisible,
     selectedThreadId,
     lightboxUrl,
     renameTarget,
@@ -1496,6 +1502,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setThreadSearchFilterOnly(false);
     setActiveMatchIdx(0);
     hasLoadedOlderRef.current = false;
+    isNearBottomRef.current = true;
     messageRefs.current = {};
     setMessages([]);
     if (selectedThreadId && isWeChatReady) {
@@ -1507,11 +1514,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   useEffect(() => {
     if (lastCommitted && lastCommitted.threadId === selectedThreadId) {
       loadMessages(selectedThreadId, true);
-      if (document.visibilityState === "visible" && document.hasFocus()) {
+      if (isVisible && document.visibilityState === "visible" && document.hasFocus()) {
         void onMarkChatRead(selectedThreadId);
       }
     }
-  }, [lastCommitted, selectedThreadId, loadMessages, onMarkChatRead]);
+  }, [lastCommitted, selectedThreadId, isVisible, loadMessages, onMarkChatRead]);
 
   // Auto-unhide a previously deleted chat box as soon as a live message arrives for it
   useEffect(() => {
@@ -1533,15 +1540,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   // Automatically clear unread badge when viewing a chat with unread messages
   useEffect(() => {
-    if (!isWeChatReady || !selectedChat || selectedChat.unreadCount <= 0) return;
+    if (!isVisible || !isWeChatReady || !selectedChat || selectedChat.unreadCount <= 0) return;
     if (document.visibilityState !== "visible") return;
     void onMarkChatRead(selectedChat.id);
-  }, [isWeChatReady, selectedChat?.id, selectedChat?.unreadCount, onMarkChatRead]);
+  }, [isVisible, isWeChatReady, selectedChat?.id, selectedChat?.unreadCount, onMarkChatRead]);
 
   // Also clear unread badge for the currently open chat when window regains focus
   useEffect(() => {
     const syncReadOnFocus = () => {
       if (
+        isVisible &&
         isWeChatReady &&
         selectedChat &&
         selectedChat.unreadCount > 0 &&
@@ -1556,23 +1564,70 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       window.removeEventListener("focus", syncReadOnFocus);
       document.removeEventListener("visibilitychange", syncReadOnFocus);
     };
-  }, [isWeChatReady, selectedChat, onMarkChatRead]);
+  }, [isVisible, isWeChatReady, selectedChat, onMarkChatRead]);
+
+  const scrollTimelineToBottom = useCallback((smooth = false) => {
+    const snap = () => {
+      const el = timelineContainerRef.current;
+      if (!el || el.clientHeight === 0) return;
+      if (smooth) {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+    };
+    requestAnimationFrame(() => {
+      snap();
+      if (!smooth) {
+        requestAnimationFrame(snap);
+      }
+    });
+  }, []);
 
   useEffect(() => {
-    if (!selectedThreadId || messages.length === 0) return;
+    const becameVisible = isVisible && !prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
+
+    if (!isVisible || !selectedThreadId || messages.length === 0) return;
     if (skipAutoScrollRef.current) {
       skipAutoScrollRef.current = false;
       return;
     }
     const isThreadSwitch = lastScrolledThreadRef.current !== selectedThreadId;
-    if (!isThreadSwitch && threadSearchOpen && threadSearchQuery.trim()) {
+    if (!isThreadSwitch && !becameVisible && threadSearchOpen && threadSearchQuery.trim()) {
+      return;
+    }
+    if (!isThreadSwitch && !becameVisible && !isNearBottomRef.current) {
       return;
     }
     lastScrolledThreadRef.current = selectedThreadId;
-    timelineEndRef.current?.scrollIntoView({
-      behavior: isThreadSwitch ? "auto" : "smooth",
-    });
-  }, [messages.length, selectedThreadId, threadSearchOpen, threadSearchQuery]);
+    isNearBottomRef.current = true;
+    scrollTimelineToBottom(!isThreadSwitch && !becameVisible);
+  }, [
+    isVisible,
+    messages.length,
+    selectedThreadId,
+    threadSearchOpen,
+    threadSearchQuery,
+    scrollTimelineToBottom,
+  ]);
+
+  // Keep pinned to bottom when async image previews / file cards expand while viewing latest messages
+  useEffect(() => {
+    if (!isVisible || !selectedThreadId || messages.length === 0) return;
+    if (skipAutoScrollRef.current || !isNearBottomRef.current) return;
+    if (threadSearchOpen && threadSearchQuery.trim()) return;
+    scrollTimelineToBottom(false);
+  }, [
+    isVisible,
+    selectedThreadId,
+    messages.length,
+    mediaPreviews,
+    fileInfos,
+    threadSearchOpen,
+    threadSearchQuery,
+    scrollTimelineToBottom,
+  ]);
 
   // In-thread keyword search matches & jump
   const searchMatches = useMemo(() => {
@@ -2676,6 +2731,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             {/* Message Timeline */}
             <div
               ref={timelineContainerRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (el.clientHeight === 0) return;
+                isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+              }}
               className="flex-1 overflow-y-auto px-6 py-5"
             >
               {nextCursor && !loadingMessages && (
@@ -2884,6 +2944,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                     <img
                                       src={mediaPreview.dataUrl}
                                       alt={previewKind === "sticker" ? "表情包" : "图片"}
+                                      onLoad={() => {
+                                        if (isNearBottomRef.current && !skipAutoScrollRef.current) {
+                                          scrollTimelineToBottom(false);
+                                        }
+                                      }}
                                       onClick={() => setLightboxUrl(mediaPreview.dataUrl!)}
                                       className={
                                         previewKind === "sticker"
