@@ -56,6 +56,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     allowDirectThreads: [],
     allowGroupThreads: [],
     threadRoles: {},
+    threadAliases: {},
     groupRequireMention: true,
     directTriggerPrefix: "",
     selfTriggerThreads: ["filehelper"],

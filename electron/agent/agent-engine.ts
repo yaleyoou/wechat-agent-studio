@@ -559,6 +559,8 @@ export class AgentEngine {
   }
 
   private async getChatLabel(threadId: string): Promise<string> {
+    const alias = this.getConfig().threadAliases?.[threadId]?.trim();
+    if (alias) return alias;
     const cached = this.chatMetaCache.get(threadId);
     if (cached) return cached;
     const client = this.hubManager.getClient();

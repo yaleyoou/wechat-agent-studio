@@ -4,6 +4,7 @@ import type {
   QrLoginOperation,
   WeChatAccount,
   WeChatChat,
+  WeChatContact,
   WeChatMessage,
   WeChatMoment,
 } from "../../shared/types.js";
@@ -40,6 +41,8 @@ export interface IWeChatClient {
   cancelLogin(accountId: string, operationId: string): Promise<void>;
   logoutLocal(accountId: string): Promise<void>;
   listChats(accountId: string, limit?: number): Promise<WeChatChat[]>;
+  listContacts(accountId: string, search?: string): Promise<WeChatContact[]>;
+  setWeChatRemark(accountId: string, threadId: string, remark: string): Promise<void>;
   getChat(accountId: string, threadId: string): Promise<WeChatChat>;
   listMessages(accountId: string, threadId: string, limit?: number): Promise<WeChatMessage[]>;
   getMessage(accountId: string, messageId: string): Promise<WeChatMessage>;

@@ -106,6 +106,24 @@ function normalizeThreadRoles(
   return out;
 }
 
+function normalizeThreadAliases(
+  value: unknown,
+  fallback: Record<string, string>
+): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ...fallback };
+  }
+  const out: Record<string, string> = {};
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    const key = rawKey.trim();
+    const val = typeof rawVal === "string" ? rawVal.trim() : "";
+    if (key && val) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
 function normalizeTuple(
   value: unknown,
   fallback: [number, number]
@@ -237,6 +255,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     allowDirectThreads: [],
     allowGroupThreads: [],
     threadRoles: {},
+    threadAliases: {},
     groupRequireMention: true,
     directTriggerPrefix: "",
     selfTriggerThreads: ["filehelper"],
@@ -397,6 +416,10 @@ export class AppStore {
         patch.threadRoles !== undefined
           ? normalizeThreadRoles(patch.threadRoles, {})
           : { ...base.threadRoles },
+      threadAliases:
+        patch.threadAliases !== undefined
+          ? normalizeThreadAliases(patch.threadAliases, {})
+          : { ...base.threadAliases },
       groupRequireMention:
         typeof patch.groupRequireMention === "boolean" ? patch.groupRequireMention : base.groupRequireMention,
       directTriggerPrefix:

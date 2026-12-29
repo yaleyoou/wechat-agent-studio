@@ -6,6 +6,7 @@ import type {
   QrLoginOperation,
   WeChatAccount,
   WeChatChat,
+  WeChatContact,
   WeChatMessage,
   WeChatMoment,
 } from "../../shared/types.js";
@@ -651,6 +652,74 @@ export class WeChatClient implements IWeChatClient {
           )
       )
       .map(mapChat);
+  }
+
+  async listContacts(accountId: string, search?: string): Promise<WeChatContact[]> {
+    const q = (search || "").trim().toLowerCase();
+    const out: WeChatContact[] = [];
+    const seen = new Set<string>();
+
+    const parseItems = (raw: Record<string, unknown> | null, kind: "direct" | "group") => {
+      const items = raw && Array.isArray(raw.items) ? raw.items : [];
+      for (const entry of items) {
+        if (!entry || typeof entry !== "object") continue;
+        const rec = entry as Record<string, unknown>;
+        const id =
+          typeof rec.id === "string"
+            ? rec.id.trim()
+            : typeof rec.username === "string"
+              ? rec.username.trim()
+              : "";
+        if (!id || seen.has(id)) continue;
+        const remark = typeof rec.remark === "string" && rec.remark.trim() ? rec.remark.trim() : null;
+        const nickname = typeof rec.nickname === "string" && rec.nickname.trim() ? rec.nickname.trim() : null;
+        const alias = typeof rec.alias === "string" && rec.alias.trim() ? rec.alias.trim() : null;
+        const displayName =
+          (typeof rec.displayName === "string" && rec.displayName.trim()) ||
+          remark ||
+          nickname ||
+          alias ||
+          id;
+
+        if (q) {
+          const hay = `${displayName} ${nickname || ""} ${remark || ""} ${alias || ""} ${id}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        seen.add(id);
+        out.push({
+          id,
+          kind: id.endsWith("@chatroom") ? "group" : kind,
+          displayName,
+          nickname,
+          remark,
+          alias,
+        });
+      }
+    };
+
+    const [contactsRes, groupsRes] = await Promise.all([
+      this.runWxJson(accountId, ["contacts", "list"], 20_000).catch(() => null),
+      this.runWxJson(accountId, ["groups", "list"], 20_000).catch(() => null),
+    ]);
+
+    parseItems(contactsRes, "direct");
+    parseItems(groupsRes, "group");
+    return out;
+  }
+
+  async setWeChatRemark(accountId: string, threadId: string, remark: string): Promise<void> {
+    const id = threadId.trim();
+    const clean = remark.trim();
+    if (!id || id === "filehelper") return;
+    if (id.endsWith("@chatroom")) {
+      const args = clean ? ["groups", "remark", id, clean] : ["groups", "remark", "--clear", id];
+      await this.runWxJson(accountId, args, 20_000);
+      return;
+    }
+    const args = clean
+      ? ["contacts", "set", "--remark", clean, id]
+      : ["contacts", "set", "--clear-remark", id];
+    await this.runWxJson(accountId, args, 20_000);
   }
 
   async getChat(accountId: string, threadId: string): Promise<WeChatChat> {

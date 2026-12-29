@@ -66,6 +66,15 @@ export interface WeChatChat {
   } | null;
 }
 
+export interface WeChatContact {
+  id: string;
+  kind: "direct" | "group";
+  displayName: string;
+  nickname?: string | null;
+  remark?: string | null;
+  alias?: string | null;
+}
+
 export interface WeChatMessage {
   id: string;
   threadId: string;
@@ -227,6 +236,7 @@ export interface AgentConfig {
   allowDirectThreads: string[];
   allowGroupThreads: string[];
   threadRoles: Record<string, ThreadRole>;
+  threadAliases: Record<string, string>;
   groupRequireMention: boolean;
   directTriggerPrefix: string;
   selfTriggerThreads: string[];
@@ -305,6 +315,12 @@ export interface StudioApi {
 
   // Chats & Messages
   listChats: (limit?: number) => Promise<WeChatChat[]>;
+  listContacts: (search?: string) => Promise<WeChatContact[]>;
+  renameChat: (
+    threadId: string,
+    name: string,
+    syncToWeChat?: boolean
+  ) => Promise<{ ok: boolean; syncedToWeChat?: boolean; warning?: string }>;
   listMessages: (threadId: string, limit?: number) => Promise<WeChatMessage[]>;
   sendText: (threadId: string, text: string) => Promise<{ ok: boolean; id?: string }>;
   sendSticker: (threadId: string, stickerId: string) => Promise<{ ok: boolean; id?: string }>;

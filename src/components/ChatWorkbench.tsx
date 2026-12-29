@@ -14,7 +14,9 @@ import {
   MessageCircle,
   MessageSquare,
   Mic,
+  Pencil,
   Pin,
+  Plus,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -24,6 +26,7 @@ import {
   ShieldCheck,
   Smile,
   Sparkles,
+  UserPlus,
   Users,
   Wand2,
   X,
@@ -35,6 +38,7 @@ import type {
   ThreadRole,
   WeChatAccount,
   WeChatChat,
+  WeChatContact,
   WeChatMessage,
 } from "@shared/types";
 import { HARNESS_LABELS } from "./Sidebar";
@@ -311,6 +315,27 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     left: number;
   } | null>(null);
 
+  // Rename Chat Modal state
+  const [renameTarget, setRenameTarget] = useState<{
+    id: string;
+    originalName: string;
+    kind?: string;
+  } | null>(null);
+  const [renameInput, setRenameInput] = useState("");
+  const [syncWeChatRemark, setSyncWeChatRemark] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+
+  // Whitelist Manager & Adder Modal state
+  const [whitelistOpen, setWhitelistOpen] = useState(false);
+  const [whitelistTab, setWhitelistTab] = useState<"current" | "contacts" | "manual">("contacts");
+  const [contacts, setContacts] = useState<WeChatContact[]>([]);
+  const [loadingContacts, setLoadingContacts] = useState(false);
+  const [contactQuery, setContactQuery] = useState("");
+  const [manualId, setManualId] = useState("");
+  const [manualName, setManualName] = useState("");
+  const [manualRole, setManualRole] = useState<ThreadRole>("friend");
+  const [savingWhitelist, setSavingWhitelist] = useState(false);
+
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledThreadRef = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -321,22 +346,117 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     null;
   const isWeChatReady = Boolean(hubStatus.healthy && activeAccount?.authenticated);
 
-  const getThreadRole = useCallback(
-    (chat: WeChatChat): RbacRoleState => {
-      const isGroup = isGroupThreadId(chat.id, chat.kind);
+  const getDisplayName = useCallback(
+    (threadId: string, fallbackName?: string | null): string => {
+      const alias = agentConfig.threadAliases?.[threadId]?.trim();
+      if (alias) return alias;
+      if (fallbackName && fallbackName.trim()) return fallbackName.trim();
+      return threadId;
+    },
+    [agentConfig.threadAliases],
+  );
+
+  const getThreadRoleById = useCallback(
+    (threadId: string, kind?: string): RbacRoleState => {
+      const isGroup = isGroupThreadId(threadId, kind);
       const inExplicitList = isGroup
-        ? agentConfig.allowGroupThreads.includes(chat.id)
-        : agentConfig.allowDirectThreads.includes(chat.id);
+        ? agentConfig.allowGroupThreads.includes(threadId)
+        : agentConfig.allowDirectThreads.includes(threadId);
       if (inExplicitList) {
-        return agentConfig.threadRoles?.[chat.id] || (isGroup ? "guest" : "friend");
+        return agentConfig.threadRoles?.[threadId] || (isGroup ? "guest" : "friend");
       }
       if (!isGroup && agentConfig.allowAllDirect) {
-        return agentConfig.threadRoles?.[chat.id] || "guest";
+        return agentConfig.threadRoles?.[threadId] || "guest";
       }
       return "ignore";
     },
     [agentConfig],
   );
+
+  const getThreadRole = useCallback(
+    (chat: WeChatChat): RbacRoleState => getThreadRoleById(chat.id, chat.kind),
+    [getThreadRoleById],
+  );
+
+  const loadContacts = useCallback(async () => {
+    if (!window.studio || !isWeChatReady) return;
+    setLoadingContacts(true);
+    try {
+      const list = await window.studio.listContacts();
+      setContacts(Array.isArray(list) ? list : []);
+    } catch (err) {
+      onNotify("error", `拉取微信通讯录失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingContacts(false);
+    }
+  }, [isWeChatReady, onNotify]);
+
+  useEffect(() => {
+    if (whitelistOpen && isWeChatReady && contacts.length === 0) {
+      loadContacts();
+    }
+  }, [whitelistOpen, isWeChatReady, contacts.length, loadContacts]);
+
+  useEffect(() => {
+    if (!renameTarget && !whitelistOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (renameTarget) setRenameTarget(null);
+        else if (whitelistOpen) setWhitelistOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [renameTarget, whitelistOpen]);
+
+  const openRenameModal = (
+    target: { id: string; originalName: string; kind?: string },
+    e?: React.MouseEvent,
+  ) => {
+    if (e) e.stopPropagation();
+    const currentAlias = agentConfig.threadAliases?.[target.id] || "";
+    setRenameTarget(target);
+    setRenameInput(currentAlias || target.originalName || "");
+    setSyncWeChatRemark(false);
+  };
+
+  const handleSaveRename = async (e?: React.FormEvent, clearAlias = false) => {
+    if (e) e.preventDefault();
+    if (!renameTarget || renaming) return;
+    if (!window.studio) {
+      onNotify("warn", "浏览器预览模式无法保存会话名称");
+      return;
+    }
+    const nextName = clearAlias ? "" : renameInput.trim();
+    setRenaming(true);
+    try {
+      const res = await window.studio.renameChat(
+        renameTarget.id,
+        nextName,
+        syncWeChatRemark && renameTarget.id !== "filehelper",
+      );
+      if (res.warning) {
+        onNotify("warn", `已更新本地显示名，但同步微信备注失败：${res.warning}`);
+      } else if (nextName) {
+        onNotify(
+          "success",
+          res.syncedToWeChat
+            ? `已重命名为「${nextName}」并同步微信备注`
+            : `已重命名为「${nextName}」`,
+        );
+      } else {
+        onNotify("info", "已恢复会话默认名称");
+      }
+      setRenameTarget(null);
+      if (res.syncedToWeChat) {
+        await onRefreshChats();
+      }
+    } catch (err) {
+      onNotify("error", `重命名失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRenaming(false);
+    }
+  };
 
   // Close role popover on Escape or outside click
   useEffect(() => {
@@ -380,13 +500,50 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       if (filterTab === "direct" && chat.kind === "group") return false;
       if (filterTab === "group" && chat.kind !== "group") return false;
       if (!q) return true;
+      const shownName = getDisplayName(chat.id, chat.displayName).toLowerCase();
       return (
+        shownName.includes(q) ||
         chat.displayName.toLowerCase().includes(q) ||
         chat.id.toLowerCase().includes(q) ||
         (chat.lastMessage?.text || "").toLowerCase().includes(q)
       );
     });
-  }, [chats, filterTab, searchQuery]);
+  }, [chats, filterTab, searchQuery, getDisplayName]);
+
+  const whitelistedItems = useMemo(() => {
+    const chatMap = new Map(chats.map((c) => [c.id, c]));
+    const contactMap = new Map(contacts.map((c) => [c.id, c]));
+    const idSet = new Set<string>([
+      ...agentConfig.allowDirectThreads,
+      ...agentConfig.allowGroupThreads,
+    ]);
+    return Array.from(idSet).map((id) => {
+      const chat = chatMap.get(id);
+      const contact = contactMap.get(id);
+      const kind = isGroupThreadId(id, chat?.kind || contact?.kind) ? "group" : "direct";
+      const originalName = chat?.displayName || contact?.displayName || id;
+      const displayName = getDisplayName(id, originalName);
+      const role = getThreadRoleById(id, kind);
+      return { id, kind, originalName, displayName, role };
+    });
+  }, [
+    agentConfig.allowDirectThreads,
+    agentConfig.allowGroupThreads,
+    chats,
+    contacts,
+    getDisplayName,
+    getThreadRoleById,
+  ]);
+
+  const filteredContacts = useMemo(() => {
+    const q = contactQuery.trim().toLowerCase();
+    if (!q) return contacts;
+    return contacts.filter((c) => {
+      const shown = getDisplayName(c.id, c.displayName).toLowerCase();
+      const hay = `${shown} ${c.displayName} ${c.nickname || ""} ${c.remark || ""} ${c.alias || ""} ${c.id}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [contacts, contactQuery, getDisplayName]);
 
   const counts = useMemo(() => {
     let direct = 0;
@@ -460,17 +617,30 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     });
   }, [messages.length, selectedThreadId]);
 
-  const handleSetThreadRole = async (chat: WeChatChat, nextRole: RbacRoleState) => {
+  const handleSetRoleById = async (
+    target: { id: string; displayName?: string; kind?: string },
+    nextRole: RbacRoleState,
+    optionalAlias?: string,
+  ) => {
     setRoleMenu(null);
-    const isGroup = isGroupThreadId(chat.id, chat.kind);
+    const id = target.id.trim();
+    if (!id) return;
+    const isGroup = isGroupThreadId(id, target.kind);
     const nextRoles: Record<string, ThreadRole> = {
       ...(agentConfig.threadRoles || {}),
     };
+    const nextAliases: Record<string, string> = {
+      ...(agentConfig.threadAliases || {}),
+    };
+    if (optionalAlias && optionalAlias.trim()) {
+      nextAliases[id] = optionalAlias.trim();
+    }
+    const labelName = nextAliases[id] || target.displayName || id;
 
     if (nextRole === "ignore") {
-      delete nextRoles[chat.id];
-      const nextDirect = agentConfig.allowDirectThreads.filter((id) => id !== chat.id);
-      const nextGroup = agentConfig.allowGroupThreads.filter((id) => id !== chat.id);
+      delete nextRoles[id];
+      const nextDirect = agentConfig.allowDirectThreads.filter((x) => x !== id);
+      const nextGroup = agentConfig.allowGroupThreads.filter((x) => x !== id);
       await onUpdateAgentConfig({
         allowDirectThreads: nextDirect,
         allowGroupThreads: nextGroup,
@@ -482,32 +652,58 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           `已移出独立白名单；当前仍开启「允许全部私聊」，可在自动化面板关闭该全局开关。`,
         );
       } else {
-        onNotify("info", `已将「${chat.displayName || chat.id}」设为忽略`);
+        onNotify("info", `已将「${labelName}」移出白名单`);
       }
       return;
     }
 
-    nextRoles[chat.id] = nextRole;
+    nextRoles[id] = nextRole;
     const nextDirect = isGroup
-      ? agentConfig.allowDirectThreads.filter((id) => id !== chat.id)
-      : agentConfig.allowDirectThreads.includes(chat.id)
+      ? agentConfig.allowDirectThreads.filter((x) => x !== id)
+      : agentConfig.allowDirectThreads.includes(id)
         ? agentConfig.allowDirectThreads
-        : [...agentConfig.allowDirectThreads, chat.id];
+        : [...agentConfig.allowDirectThreads, id];
     const nextGroup = isGroup
-      ? agentConfig.allowGroupThreads.includes(chat.id)
+      ? agentConfig.allowGroupThreads.includes(id)
         ? agentConfig.allowGroupThreads
-        : [...agentConfig.allowGroupThreads, chat.id]
-      : agentConfig.allowGroupThreads.filter((id) => id !== chat.id);
+        : [...agentConfig.allowGroupThreads, id]
+      : agentConfig.allowGroupThreads.filter((x) => x !== id);
 
     await onUpdateAgentConfig({
       allowDirectThreads: nextDirect,
       allowGroupThreads: nextGroup,
       threadRoles: nextRoles,
+      ...(optionalAlias && optionalAlias.trim() ? { threadAliases: nextAliases } : {}),
     });
     onNotify(
       "success",
-      `已将「${chat.displayName || chat.id}」权限设为 ${RBAC_META[nextRole].label}`,
+      `已将「${labelName}」加入白名单（${RBAC_META[nextRole].label}）`,
     );
+  };
+
+  const handleSetThreadRole = async (chat: WeChatChat, nextRole: RbacRoleState) => {
+    await handleSetRoleById(
+      { id: chat.id, displayName: getDisplayName(chat.id, chat.displayName), kind: chat.kind },
+      nextRole,
+    );
+  };
+
+  const handleManualAddWhitelist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = manualId.trim();
+    if (!id) {
+      onNotify("warn", "请输入微信 ID（如 wxid_xxx、xxx@chatroom 或 filehelper）");
+      return;
+    }
+    setSavingWhitelist(true);
+    try {
+      await handleSetRoleById({ id, displayName: manualName.trim() || id }, manualRole, manualName);
+      setManualId("");
+      setManualName("");
+      setWhitelistTab("current");
+    } finally {
+      setSavingWhitelist(false);
+    }
   };
 
   const handleSendText = async (overrideText?: string) => {
@@ -629,17 +825,34 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       {/* Left Chats Column (280px) */}
       <div className="w-[280px] shrink-0 h-full border-r border-hairline flex flex-col bg-sidebar/40">
         {/* Top drag strip aligned with window titlebar */}
-        <div className="h-10 px-3 flex items-center justify-between titlebar-drag shrink-0 border-b border-hairline">
+        <div className="h-10 px-3 flex items-center justify-between gap-1.5 titlebar-drag shrink-0 border-b border-hairline">
           <span className="text-[12px] font-medium text-secondary">会话列表</span>
-          <button
-            type="button"
-            onClick={onRefreshChats}
-            disabled={loadingChats}
-            className="no-drag studio-btn studio-btn-ghost w-7 h-7 p-0"
-            title="刷新会话列表"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingChats ? "animate-spin" : ""}`} />
-          </button>
+          <div className="flex items-center gap-1 no-drag">
+            <button
+              type="button"
+              onClick={() => {
+                setWhitelistTab("contacts");
+                setWhitelistOpen(true);
+              }}
+              className="studio-btn studio-btn-secondary h-7 px-2 text-[11px]"
+              title="从微信通讯录或手动输入 ID 添加 / 管理白名单"
+            >
+              <UserPlus className="w-3.5 h-3.5 text-emerald-500" />
+              <span>白名单</span>
+              <span className="px-1 rounded bg-surface-2 text-[10px] font-mono text-muted">
+                {whitelistedItems.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onRefreshChats}
+              disabled={loadingChats}
+              className="studio-btn studio-btn-ghost w-7 h-7 p-0"
+              title="刷新会话列表"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingChats ? "animate-spin" : ""}`} />
+            </button>
+          </div>
         </div>
 
         {/* Search & Filter Tabs */}
@@ -725,6 +938,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               const roleMeta = RBAC_META[role];
               const busy = agentState.inFlightThreads.includes(chat.id);
               const debouncing = agentState.debouncingThreads.includes(chat.id);
+              const shownName = getDisplayName(chat.id, chat.displayName);
+              const hasCustomAlias = Boolean(agentConfig.threadAliases?.[chat.id]?.trim());
 
               return (
                 <div
@@ -756,7 +971,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       {chat.kind === "group" ? (
                         <Users className="w-4 h-4" />
                       ) : (
-                        getInitials(chat.displayName)
+                        getInitials(shownName)
                       )}
                     </div>
                     {role !== "ignore" && (
@@ -779,9 +994,35 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1 min-w-0">
-                        <span className="text-[12.5px] font-medium text-primary truncate">
-                          {chat.displayName || chat.id}
+                        <span
+                          className="text-[12.5px] font-medium text-primary truncate"
+                          title={
+                            hasCustomAlias && chat.displayName && chat.displayName !== shownName
+                              ? `${shownName}（原名：${chat.displayName}，双击重命名）`
+                              : `${shownName}（双击重命名）`
+                          }
+                          onDoubleClick={(e) =>
+                            openRenameModal(
+                              { id: chat.id, originalName: chat.displayName, kind: chat.kind },
+                              e,
+                            )
+                          }
+                        >
+                          {shownName}
                         </span>
+                        <button
+                          type="button"
+                          onClick={(e) =>
+                            openRenameModal(
+                              { id: chat.id, originalName: chat.displayName, kind: chat.kind },
+                              e,
+                            )
+                          }
+                          className="opacity-0 group-hover:opacity-100 text-faint hover:text-primary p-0.5 rounded transition-opacity shrink-0"
+                          title="重命名该会话"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
                         {chat.pinned && <Pin className="w-2.5 h-2.5 text-faint shrink-0" />}
                         {chat.muted && <BellOff className="w-2.5 h-2.5 text-faint shrink-0" />}
                       </div>
@@ -874,10 +1115,47 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           <>
             {/* Thread Header (also serves as macOS top drag region) */}
             <header className="min-h-[54px] px-5 py-2 border-b border-hairline flex items-center justify-between gap-3 titlebar-drag shrink-0 bg-canvas">
-              <div className="flex items-center gap-2.5 min-w-0 no-drag">
-                <h2 className="text-[14px] font-semibold text-primary truncate">
-                  {selectedChat.displayName || selectedChat.id}
+              <div className="flex items-center gap-2 min-w-0 no-drag">
+                <h2
+                  className="text-[14px] font-semibold text-primary truncate cursor-pointer hover:text-indigo-400 transition-colors"
+                  onDoubleClick={(e) =>
+                    openRenameModal(
+                      {
+                        id: selectedChat.id,
+                        originalName: selectedChat.displayName,
+                        kind: selectedChat.kind,
+                      },
+                      e,
+                    )
+                  }
+                  title="双击重命名此会话"
+                >
+                  {getDisplayName(selectedChat.id, selectedChat.displayName)}
                 </h2>
+                <button
+                  type="button"
+                  onClick={(e) =>
+                    openRenameModal(
+                      {
+                        id: selectedChat.id,
+                        originalName: selectedChat.displayName,
+                        kind: selectedChat.kind,
+                      },
+                      e,
+                    )
+                  }
+                  className="studio-btn studio-btn-ghost w-6 h-6 p-0 shrink-0 text-faint hover:text-primary"
+                  title="重命名该会话"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                {agentConfig.threadAliases?.[selectedChat.id] &&
+                  selectedChat.displayName &&
+                  agentConfig.threadAliases[selectedChat.id] !== selectedChat.displayName && (
+                    <span className="text-[11px] text-faint truncate max-w-[110px] hidden xl:inline">
+                      ({selectedChat.displayName})
+                    </span>
+                  )}
                 <span className="px-1.5 py-0.5 text-[10.5px] rounded bg-surface-2 border border-hairline text-muted shrink-0">
                   {selectedChat.kind === "group" ? "群聊" : "私聊"}
                 </span>
@@ -1018,10 +1296,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         <span className="font-medium text-muted">
                           {outgoing
                             ? activeAccount?.alias || "YxY"
-                            : msg.senderName ||
-                              (selectedChat.kind === "group"
-                                ? msg.senderId || "群成员"
-                                : selectedChat.displayName)}
+                            : selectedChat.kind === "group"
+                              ? msg.senderName || msg.senderId || "群成员"
+                              : getDisplayName(selectedChat.id, msg.senderName || selectedChat.displayName)}
                         </span>
                         <span className="font-mono text-[10.5px]">
                           {formatShortTime(msg.createdAt)}
@@ -1222,7 +1499,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           >
             <div className="px-2.5 py-1.5 border-b border-hairline mb-1">
               <div className="text-[11px] font-medium text-muted truncate">
-                设置会话权限 · {roleMenu.chat.displayName || roleMenu.chat.id}
+                设置会话权限 · {getDisplayName(roleMenu.chat.id, roleMenu.chat.displayName)}
               </div>
             </div>
             {RBAC_OPTIONS.map((opt) => {
@@ -1260,6 +1537,453 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             })}
           </div>
         </>
+      )}
+
+      {/* Rename Chat Modal */}
+      {renameTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+          onClick={() => setRenameTarget(null)}
+        >
+          <form
+            onSubmit={(e) => handleSaveRename(e, false)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-2xl bg-surface border border-strong p-5 space-y-4 animate-fade-up"
+            style={{ boxShadow: "var(--shadow-modal)" }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[14px] font-semibold text-primary">重命名会话</h3>
+                <p className="text-[11.5px] text-muted truncate mt-0.5 font-mono">
+                  {renameTarget.id}
+                  {renameTarget.originalName && renameTarget.originalName !== renameTarget.id
+                    ? ` · 微信原名：${renameTarget.originalName}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="studio-btn studio-btn-ghost w-7 h-7 p-0 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[12px] font-medium text-secondary">
+                显示名称 / 备注名
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={renameInput}
+                onChange={(e) => setRenameInput(e.target.value)}
+                placeholder="输入新的备注名称（留空则恢复默认名）"
+                className="studio-input w-full px-3 py-2 text-[13px]"
+              />
+            </div>
+
+            {renameTarget.id !== "filehelper" && (
+              <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-surface-2/60 border border-hairline cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncWeChatRemark}
+                  onChange={(e) => setSyncWeChatRemark(e.target.checked)}
+                  className="mt-0.5 rounded accent-indigo-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-[12px] font-medium text-primary">
+                    同步修改微信备注名
+                  </div>
+                  <div className="text-[11px] text-muted leading-snug">
+                    不勾选则仅在 Studio 与 AI 上下文中生效；勾选后将同步写入微信联系人/群备注。
+                  </div>
+                </div>
+              </label>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {agentConfig.threadAliases?.[renameTarget.id] ? (
+                <button
+                  type="button"
+                  disabled={renaming}
+                  onClick={() => handleSaveRename(undefined, true)}
+                  className="studio-btn studio-btn-ghost px-2.5 py-1.5 text-[12px] text-muted hover:text-primary"
+                >
+                  恢复默认名
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRenameTarget(null)}
+                  className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={renaming}
+                  className="studio-btn studio-btn-primary px-4 py-1.5 text-[12px]"
+                >
+                  {renaming && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>保存</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Whitelist Manager & Adder Modal */}
+      {whitelistOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+          onClick={() => setWhitelistOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[660px] max-h-[82vh] rounded-2xl bg-surface border border-strong flex flex-col overflow-hidden animate-fade-up"
+            style={{ boxShadow: "var(--shadow-modal)" }}
+          >
+            {/* Header */}
+            <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/12 border border-emerald-500/25 text-emerald-500 flex items-center justify-center">
+                  <UserPlus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-[14.5px] font-semibold text-primary">
+                    白名单添加与分级管理
+                  </h3>
+                  <p className="text-[11.5px] text-muted">
+                    从微信通讯录搜索添加好友/群聊，或手动输入 wxid 并分配 Owner / Friend / Guest 权限
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWhitelistOpen(false)}
+                className="studio-btn studio-btn-ghost w-8 h-8 p-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Tabs */}
+            <div className="px-5 pt-3 pb-2 border-b border-hairline flex items-center justify-between gap-2 shrink-0">
+              <div className="inline-flex p-0.5 rounded-lg bg-surface-2 border border-hairline gap-1">
+                {(
+                  [
+                    { id: "contacts", label: `从通讯录添加 (${contacts.length})` },
+                    { id: "current", label: `已加白名单 (${whitelistedItems.length})` },
+                    { id: "manual", label: "手动输入 ID" },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setWhitelistTab(t.id)}
+                    className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
+                      whitelistTab === t.id
+                        ? "bg-surface text-primary shadow-sm"
+                        : "text-muted hover:text-primary"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {whitelistTab === "contacts" && (
+                <button
+                  type="button"
+                  onClick={loadContacts}
+                  disabled={loadingContacts || !isWeChatReady}
+                  className="studio-btn studio-btn-secondary px-2.5 py-1 text-[11.5px]"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingContacts ? "animate-spin" : ""}`} />
+                  <span>刷新通讯录</span>
+                </button>
+              )}
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+              {whitelistTab === "contacts" && (
+                <>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={contactQuery}
+                      onChange={(e) => setContactQuery(e.target.value)}
+                      placeholder="搜索微信昵称、备注、微信号或 wxid..."
+                      className="studio-input w-full pl-9 pr-8 py-2 text-[12.5px]"
+                    />
+                    {contactQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setContactQuery("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {!isWeChatReady ? (
+                    <div className="py-12 text-center text-[12.5px] text-muted">
+                      请先连接并登录微信账号后，即可读取通讯录好友列表。
+                    </div>
+                  ) : loadingContacts && contacts.length === 0 ? (
+                    <div className="py-12 flex items-center justify-center gap-2 text-[12.5px] text-muted">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>正在读取微信通讯录...</span>
+                    </div>
+                  ) : filteredContacts.length === 0 ? (
+                    <div className="py-10 text-center text-[12.5px] text-muted">
+                      没有匹配的通讯录联系人，可切换到「手动输入 ID」直接添加。
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {filteredContacts.map((c) => {
+                        const role = getThreadRoleById(c.id, c.kind);
+                        const shown = getDisplayName(c.id, c.displayName);
+                        return (
+                          <div
+                            key={c.id}
+                            className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 flex items-center gap-2.5">
+                              <div className="w-8 h-8 rounded-lg bg-surface border border-hairline flex items-center justify-center text-[11.5px] font-semibold text-secondary shrink-0">
+                                {c.kind === "group" ? (
+                                  <Users className="w-4 h-4 text-indigo-400" />
+                                ) : (
+                                  getInitials(shown)
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[13px] font-medium text-primary truncate">
+                                    {shown}
+                                  </span>
+                                  {c.alias && (
+                                    <span className="text-[11px] font-mono text-faint truncate">
+                                      @{c.alias}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] font-mono text-muted truncate">
+                                  {c.id}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(["guest", "friend", "owner"] as const).map((r) => {
+                                const active = role === r;
+                                const meta = RBAC_META[r];
+                                return (
+                                  <button
+                                    key={r}
+                                    type="button"
+                                    onClick={() =>
+                                      handleSetRoleById(
+                                        { id: c.id, displayName: shown, kind: c.kind },
+                                        active ? "ignore" : r,
+                                      )
+                                    }
+                                    className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors ${
+                                      active
+                                        ? meta.pillClass
+                                        : "bg-surface border-hairline text-muted hover:text-primary"
+                                    }`}
+                                    title={active ? "点击移出白名单" : `加入白名单并设为 ${meta.label}`}
+                                  >
+                                    {meta.short}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {whitelistTab === "current" && (
+                <>
+                  {whitelistedItems.length === 0 ? (
+                    <div className="py-12 text-center space-y-2">
+                      <p className="text-[13px] text-secondary">当前白名单为空</p>
+                      <p className="text-[12px] text-muted">
+                        可在「从通讯录添加」或「手动输入 ID」中添加允许 AI 接管的联系人或群聊。
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {whitelistedItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[13px] font-medium text-primary truncate">
+                                {item.displayName}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openRenameModal({
+                                    id: item.id,
+                                    originalName: item.originalName,
+                                    kind: item.kind,
+                                  })
+                                }
+                                className="text-faint hover:text-primary p-0.5"
+                                title="重命名备注"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-surface border border-hairline text-muted">
+                                {item.kind === "group" ? "群聊" : "私聊"}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-muted truncate">
+                              {item.id}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {(["guest", "friend", "owner"] as const).map((r) => {
+                              const active = item.role === r;
+                              const meta = RBAC_META[r];
+                              return (
+                                <button
+                                  key={r}
+                                  type="button"
+                                  onClick={() =>
+                                    handleSetRoleById(
+                                      { id: item.id, displayName: item.displayName, kind: item.kind },
+                                      r,
+                                    )
+                                  }
+                                  className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors ${
+                                    active
+                                      ? meta.pillClass
+                                      : "bg-surface border-hairline text-muted hover:text-primary"
+                                  }`}
+                                >
+                                  {meta.short}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSetRoleById(
+                                  { id: item.id, displayName: item.displayName, kind: item.kind },
+                                  "ignore",
+                                )
+                              }
+                              className="studio-btn studio-btn-ghost px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
+                              title="移出白名单"
+                            >
+                              移出
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {whitelistTab === "manual" && (
+                <form onSubmit={handleManualAddWhitelist} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-[12px] font-medium text-secondary">
+                      微信会话 ID（私聊 wxid / 群聊 @chatroom / filehelper）
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={manualId}
+                      onChange={(e) => setManualId(e.target.value)}
+                      placeholder="例如：wxid_5tbhezpgqwrl12 或 12345678@chatroom"
+                      className="studio-input w-full px-3 py-2 text-[12.5px] font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[12px] font-medium text-secondary">
+                      自定义备注名（可选，将显示在会话列表并同步给 AI）
+                    </label>
+                    <input
+                      type="text"
+                      value={manualName}
+                      onChange={(e) => setManualName(e.target.value)}
+                      placeholder="例如：板栗饼、课题组群"
+                      className="studio-input w-full px-3 py-2 text-[12.5px]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[12px] font-medium text-secondary">
+                      初始权限级别（RBAC 硬隔离）
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(["guest", "friend", "owner"] as const).map((r) => {
+                        const meta = RBAC_META[r];
+                        const active = manualRole === r;
+                        return (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => setManualRole(r)}
+                            className={`p-3 rounded-xl border text-left space-y-1 transition-all ${
+                              active
+                                ? "bg-surface-2 border-indigo-500/50 ring-1 ring-indigo-500/20"
+                                : "bg-surface-2/40 border-hairline hover:border-strong"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-primary">
+                              <span className={`w-2 h-2 rounded-full ${meta.dotClass}`} />
+                              <span>{meta.label}</span>
+                            </div>
+                            <p className="text-[11px] text-muted leading-snug">{meta.desc}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="submit"
+                      disabled={savingWhitelist || !manualId.trim()}
+                      className="studio-btn studio-btn-primary px-4 py-2 text-[12.5px]"
+                    >
+                      {savingWhitelist ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      <span>添加到白名单</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

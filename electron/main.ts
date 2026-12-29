@@ -298,6 +298,50 @@ function registerIpcHandlers(): void {
     return client.listChats(accountId, limit);
   });
 
+  ipcMain.handle("studio:listContacts", async (_e, search?: string) => {
+    const client = hubManager.getClient();
+    const accountId = hubManager.getActiveAccountId();
+    if (!client || !accountId) return [];
+    return client.listContacts(accountId, search);
+  });
+
+  ipcMain.handle("studio:renameChat", async (_e, threadId: string, name: string, syncToWeChat = false) => {
+    const cleanId = String(threadId || "").trim();
+    const cleanName = String(name || "").trim();
+    if (!cleanId) throw new Error("会话 ID 不能为空");
+
+    const current = store.getAgentConfig();
+    const nextAliases: Record<string, string> = { ...(current.threadAliases || {}) };
+    if (cleanName) {
+      nextAliases[cleanId] = cleanName;
+    } else {
+      delete nextAliases[cleanId];
+    }
+    const nextCfg = store.updateAgentConfig({ threadAliases: nextAliases });
+    emitState({ agentConfig: nextCfg });
+
+    let syncedToWeChat = false;
+    let warning: string | undefined;
+    if (syncToWeChat) {
+      try {
+        const { client, accountId } = requireClientAndAccount();
+        await client.setWeChatRemark(accountId, cleanId, cleanName);
+        syncedToWeChat = true;
+      } catch (err) {
+        warning = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    emitActivity(
+      warning ? "warn" : "success",
+      "chat",
+      cleanName ? `已重命名会话：${cleanName}` : "已恢复会话默认名称",
+      warning ? `本地已保存，同步微信备注失败：${warning}` : syncedToWeChat ? "已同步更新微信备注" : undefined,
+      { threadId: cleanId }
+    );
+    return { ok: true, syncedToWeChat, warning };
+  });
+
   ipcMain.handle("studio:listMessages", async (_e, threadId: string, limit = 50) => {
     const { client, accountId } = requireClientAndAccount();
     return client.listMessages(accountId, threadId, limit);
