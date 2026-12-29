@@ -1,0 +1,1720 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import type {
+  ActivityEvent,
+  AgentConfig,
+  AgentRuntimeState,
+  AppSnapshot,
+  ProviderProfile,
+  StickerEntry,
+  WeChatMessage,
+} from "../../shared/types.js";
+import type { IImageGenService, IProviderManager } from "../harness/interface.js";
+import type { IHubManager, IWeChatClient, MediaDownloadResult, WeChatSseEvent } from "../wechat/interface.js";
+import {
+  createActivityEvent,
+  extFromContentType,
+  formatBeijingNow,
+  idempotencyKeyFor,
+  loadJsonFile,
+  MemoryManager,
+  randomInRange,
+  safeId,
+  saveJsonAtomic,
+  saveTextAtomic,
+  sleep,
+} from "./memory-manager.js";
+import { MomentsEngine, type MomentsCheckResult } from "./moments-engine.js";
+import {
+  formatActionsPreview,
+  ProactiveScheduler,
+  type OutgoingAction,
+  type ProactiveTriggerResult,
+} from "./proactive-scheduler.js";
+import { StickerManager } from "./sticker-manager.js";
+
+export type { OutgoingAction } from "./proactive-scheduler.js";
+
+export interface AgentEngineOptions {
+  hubManager: IHubManager;
+  providerManager: IProviderManager;
+  imageGenService: IImageGenService;
+  storeDir: string;
+  workspaceDir: string;
+  getConfig: () => AgentConfig;
+  onActivity?: (event: ActivityEvent) => void;
+  onStateChanged?: (patch: Partial<AppSnapshot>) => void;
+  onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
+}
+
+interface DebounceItem {
+  seq: number;
+  messageId: string;
+  isActionable: boolean;
+  content: string;
+  imagePaths: string[];
+  senderName: string | null;
+  quoteText: string | null;
+}
+
+interface DebounceEntry {
+  items: DebounceItem[];
+  timer: NodeJS.Timeout | null;
+  firstAddedAt: number;
+}
+
+class RateLimiter {
+  private timestamps: number[] = [];
+
+  allow(maxPerMinute: number): boolean {
+    const limit = Math.max(1, Number(maxPerMinute) || 12);
+    const now = Date.now();
+    this.timestamps = this.timestamps.filter((t) => now - t < 60_000);
+    if (this.timestamps.length >= limit) return false;
+    this.timestamps.push(now);
+    return true;
+  }
+}
+
+export class AgentEngine {
+  private readonly hubManager: IHubManager;
+  private readonly providerManager: IProviderManager;
+  private readonly imageGenService: IImageGenService;
+  private readonly storeDir: string;
+  private readonly workspaceDir: string;
+  private readonly stateDir: string;
+  private readonly toolsDir: string;
+  private readonly inboxDir: string;
+  private readonly outboxDir: string;
+  private readonly cursorFile: string;
+  private readonly processedFile: string;
+  private readonly getConfig: () => AgentConfig;
+  private readonly onActivity?: (event: ActivityEvent) => void;
+  private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
+  private readonly onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
+
+  public readonly memoryManager: MemoryManager;
+  public readonly stickerManager: StickerManager;
+  public readonly momentsEngine: MomentsEngine;
+  public readonly proactiveScheduler: ProactiveScheduler;
+
+  private readonly rateLimiter = new RateLimiter();
+  private readonly processedList: string[];
+  private readonly processedSet: Set<string>;
+  private readonly threadQueues = new Map<string, Promise<unknown>>();
+  private readonly inFlightThreads = new Set<string>();
+  private readonly debounceBuffers = new Map<string, DebounceEntry>();
+  private readonly latestThreadSeq = new Map<string, number>();
+  private readonly suppressedPriorReply = new Set<string>();
+  private readonly chatMetaCache = new Map<string, string>();
+
+  private arrivalSeq = 0;
+  private running = false;
+  private startedAt: number | null = null;
+  private stopAbortController: AbortController | null = null;
+  private watcherPromise: Promise<void> | null = null;
+  private proactiveTimer: NodeJS.Timeout | null = null;
+  private momentsTimer: NodeJS.Timeout | null = null;
+
+  constructor(opts: AgentEngineOptions) {
+    this.hubManager = opts.hubManager;
+    this.providerManager = opts.providerManager;
+    this.imageGenService = opts.imageGenService;
+    this.storeDir = opts.storeDir;
+    this.workspaceDir = opts.workspaceDir;
+    this.stateDir = path.join(opts.storeDir, "state");
+    this.toolsDir = path.join(opts.workspaceDir, "tools");
+    this.inboxDir = path.join(opts.workspaceDir, "inbox");
+    this.outboxDir = path.join(opts.workspaceDir, "outbox");
+    this.cursorFile = path.join(this.stateDir, "cursor.txt");
+    this.processedFile = path.join(this.stateDir, "processed.json");
+    this.getConfig = opts.getConfig;
+    this.onActivity = opts.onActivity;
+    this.onStateChanged = opts.onStateChanged;
+    this.onMessageCommitted = opts.onMessageCommitted;
+
+    const loadedProcessed = loadJsonFile<unknown>(this.processedFile, []);
+    this.processedList = Array.isArray(loadedProcessed)
+      ? loadedProcessed.filter((x): x is string => typeof x === "string" && x.length > 0)
+      : [];
+    this.processedSet = new Set(this.processedList);
+
+    this.memoryManager = new MemoryManager({ storeDir: this.storeDir });
+
+    this.stickerManager = new StickerManager({
+      storeDir: this.storeDir,
+      workspaceDir: this.workspaceDir,
+      hubManager: this.hubManager,
+      providerManager: this.providerManager,
+      getConfig: this.getConfig,
+      onActivity: this.onActivity,
+      onCatalogChanged: (stickers) => {
+        this.emitStatePatch({ stickers, agentState: this.getRuntimeState() });
+      },
+    });
+
+    this.momentsEngine = new MomentsEngine({
+      storeDir: this.storeDir,
+      workspaceDir: this.workspaceDir,
+      hubManager: this.hubManager,
+      providerManager: this.providerManager,
+      memoryManager: this.memoryManager,
+      getConfig: this.getConfig,
+      onActivity: this.onActivity,
+    });
+
+    this.proactiveScheduler = new ProactiveScheduler({
+      storeDir: this.storeDir,
+      hubManager: this.hubManager,
+      getConfig: this.getConfig,
+      getChatLabel: (threadId) => this.getChatLabel(threadId),
+      isThreadBusy: (threadId) =>
+        this.debounceBuffers.has(threadId) ||
+        this.threadQueues.has(threadId) ||
+        this.inFlightThreads.has(threadId),
+      enqueueThread: (threadId, fn) => this.enqueueThread(threadId, fn),
+      allowRateLimit: (maxPerMinute) => this.rateLimiter.allow(maxPerMinute),
+      callHarnessForThread: (threadId, block, imagePaths) =>
+        this.callHarnessForThread(threadId, block, imagePaths),
+      parseOutgoingActions: (rawReply, cfgOverride) =>
+        this.parseOutgoingActions(rawReply, cfgOverride),
+      sendActions: (threadId, seedId, actions, sendOpts) =>
+        this.sendActions(threadId, seedId, actions, sendOpts),
+      onActivity: this.onActivity,
+    });
+  }
+
+  private emitActivity(partial: Omit<ActivityEvent, "id" | "ts">): void {
+    this.onActivity?.(createActivityEvent(partial));
+  }
+
+  private emitStatePatch(patch: Partial<AppSnapshot>): void {
+    this.onStateChanged?.(patch);
+  }
+
+  private emitRuntimeState(): void {
+    this.emitStatePatch({ agentState: this.getRuntimeState() });
+  }
+
+  private async ensureDirectories(): Promise<void> {
+    await Promise.all([
+      fsp.mkdir(this.stateDir, { recursive: true, mode: 0o700 }),
+      fsp.mkdir(this.toolsDir, { recursive: true, mode: 0o700 }),
+      fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 }),
+      fsp.mkdir(this.inboxDir, { recursive: true, mode: 0o700 }),
+      fsp.mkdir(this.outboxDir, { recursive: true, mode: 0o700 }),
+      fsp.mkdir(path.join(this.workspaceDir, "moments"), { recursive: true, mode: 0o700 }),
+      fsp.mkdir(path.join(this.workspaceDir, "stickers"), { recursive: true, mode: 0o700 }),
+    ]);
+  }
+
+  getRuntimeState(): AgentRuntimeState {
+    const cfg = this.getConfig();
+    let activeProviderName = cfg.activeProviderIds?.[cfg.activeHarness] || "系统默认";
+    try {
+      const provider = this.providerManager.getActiveProvider(
+        cfg.activeHarness,
+        cfg.activeProviderIds
+      );
+      if (provider?.name) activeProviderName = provider.name;
+    } catch {
+      // Keep fallback provider label if provider list is not yet initialized
+    }
+    return {
+      running: this.running,
+      activeHarness: cfg.activeHarness,
+      activeProviderName,
+      inFlightThreads: Array.from(this.inFlightThreads),
+      debouncingThreads: Array.from(this.debounceBuffers.keys()),
+      sessionCount: this.memoryManager.getSessionCount(),
+      stickerCount: this.stickerManager.getCount(),
+      startedAt: this.startedAt,
+    };
+  }
+
+  reloadPersistedState(): void {
+    this.memoryManager.reloadSessions();
+    this.stickerManager.reloadCatalog();
+    this.emitStatePatch({
+      memoryText: this.memoryManager.readMemory(),
+      stickers: this.stickerManager.listStickers(),
+      agentState: this.getRuntimeState(),
+    });
+  }
+
+  getMemory(): string {
+    return this.memoryManager.readMemory();
+  }
+
+  async saveMemory(content: string): Promise<{ ok: boolean }> {
+    await this.memoryManager.writeMemory(content);
+    this.emitStatePatch({ memoryText: content });
+    this.emitActivity({
+      level: "success",
+      category: "system",
+      title: "全局记忆已保存",
+      detail: `共 ${content.length} 字符，将在各会话下轮对话自动热同步`,
+    });
+    return { ok: true };
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    await this.ensureDirectories();
+
+    this.running = true;
+    this.startedAt = Date.now();
+    this.stopAbortController = new AbortController();
+    const signal = this.stopAbortController.signal;
+
+    this.emitRuntimeState();
+    const cfg = this.getConfig();
+    this.emitActivity({
+      level: "success",
+      category: "system",
+      title: "自主智能体引擎已启动",
+      detail: `当前 Harness: ${cfg.activeHarness}，自动回复: ${cfg.autoReplyEnabled ? "开启" : "暂停"}${cfg.dryRun ? " [模拟模式]" : ""}`,
+      harness: cfg.activeHarness,
+    });
+
+    this.watcherPromise = this.runWatcherLoop(signal).catch((err) => {
+      if (!signal.aborted) {
+        this.emitActivity({
+          level: "error",
+          category: "system",
+          title: "事件监听循环意外终止",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
+
+    this.scheduleNextProactiveTick(signal);
+    this.scheduleNextMomentsTick(signal);
+  }
+
+  async stop(): Promise<void> {
+    if (!this.running) return;
+    this.running = false;
+    this.startedAt = null;
+
+    if (this.proactiveTimer) {
+      clearTimeout(this.proactiveTimer);
+      this.proactiveTimer = null;
+    }
+    if (this.momentsTimer) {
+      clearTimeout(this.momentsTimer);
+      this.momentsTimer = null;
+    }
+
+    for (const entry of this.debounceBuffers.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    this.debounceBuffers.clear();
+
+    if (this.stopAbortController) {
+      this.stopAbortController.abort();
+      this.stopAbortController = null;
+    }
+
+    if (this.watcherPromise) {
+      await Promise.race([this.watcherPromise.catch(() => {}), sleep(1500)]);
+      this.watcherPromise = null;
+    }
+
+    this.emitRuntimeState();
+    this.emitActivity({
+      level: "info",
+      category: "system",
+      title: "自主智能体引擎已停止",
+    });
+  }
+
+  private scheduleNextProactiveTick(signal: AbortSignal): void {
+    if (signal.aborted || !this.running) return;
+    const cfg = this.getConfig();
+    const intervalMs = Math.max(15, Number(cfg.proactive?.checkIntervalSeconds) || 60) * 1000;
+    this.proactiveTimer = setTimeout(async () => {
+      if (signal.aborted || !this.running) return;
+      try {
+        await this.proactiveScheduler.tick();
+      } catch (err) {
+        this.emitActivity({
+          level: "error",
+          category: "proactive",
+          title: "主动聊天轮询出错",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        this.scheduleNextProactiveTick(signal);
+      }
+    }, intervalMs);
+  }
+
+  private scheduleNextMomentsTick(signal: AbortSignal): void {
+    if (signal.aborted || !this.running) return;
+    const cfg = this.getConfig();
+    const intervalMs = Math.max(5, Number(cfg.moments?.checkIntervalMinutes) || 30) * 60_000;
+    this.momentsTimer = setTimeout(async () => {
+      if (signal.aborted || !this.running) return;
+      try {
+        await this.momentsEngine.checkAndInteract({ force: false, signal });
+      } catch (err) {
+        this.emitActivity({
+          level: "error",
+          category: "moments",
+          title: "朋友圈定时巡检出错",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        this.scheduleNextMomentsTick(signal);
+      }
+    }, intervalMs);
+  }
+
+  private readPersistedCursor(): string | null {
+    try {
+      const text = fs.readFileSync(this.cursorFile, "utf8").trim();
+      return text || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async runWatcherLoop(signal: AbortSignal): Promise<void> {
+    let backoffMs = 2000;
+    let currentCursor = this.readPersistedCursor();
+    let lastAccountId: string | null = null;
+    let warnedWaiting = false;
+
+    while (!signal.aborted && this.running) {
+      const client = this.hubManager.getClient();
+      const accountId = this.hubManager.getActiveAccountId();
+
+      if (!client || !accountId) {
+        if (!warnedWaiting) {
+          warnedWaiting = true;
+          this.emitActivity({
+            level: "info",
+            category: "hub",
+            title: "等待微信 Hub 与登录账号就绪",
+            detail: "将在连接可用后自动订阅实时事件流",
+          });
+        }
+        await sleep(backoffMs, signal);
+        backoffMs = Math.min(backoffMs * 2, 30000);
+        continue;
+      }
+
+      warnedWaiting = false;
+      if (lastAccountId && lastAccountId !== accountId) {
+        currentCursor = null;
+      }
+      lastAccountId = accountId;
+
+      let sawEvent = false;
+      this.emitActivity({
+        level: "info",
+        category: "hub",
+        title: "已连接微信实时事件流 (SSE)",
+        detail: currentCursor
+          ? `账号 ${accountId}，从游标 ${currentCursor.slice(0, 16)} 续传`
+          : `账号 ${accountId}，从最新消息开始监听`,
+        meta: { accountId, hasCursor: Boolean(currentCursor) },
+      });
+
+      try {
+        await client.subscribeEvents(
+          accountId,
+          currentCursor ? { afterCursor: currentCursor, signal } : { newest: true, signal },
+          (evt: WeChatSseEvent) => {
+            sawEvent = true;
+            backoffMs = 2000;
+            if (evt.cursor) {
+              currentCursor = String(evt.cursor);
+              saveTextAtomic(this.cursorFile, `${currentCursor}\n`).catch(() => {});
+            }
+            this.handleSseEvent(evt, signal);
+          }
+        );
+      } catch (err) {
+        if (signal.aborted || !this.running) break;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (currentCursor && /(cursor|410|gone|invalid.*cursor|out of range)/i.test(errMsg)) {
+          currentCursor = null;
+          await fsp.unlink(this.cursorFile).catch(() => {});
+        }
+        this.emitActivity({
+          level: "warn",
+          category: "hub",
+          title: "微信事件流已断开，准备重连",
+          detail: `${errMsg.slice(0, 220)}（${Math.round(backoffMs / 1000)}s 后重试）`,
+        });
+      }
+
+      if (signal.aborted || !this.running) break;
+      await sleep(backoffMs, signal);
+      if (!sawEvent) {
+        backoffMs = Math.min(backoffMs * 2, 30000);
+      }
+    }
+  }
+
+  private handleSseEvent(evt: WeChatSseEvent, signal: AbortSignal): void {
+    if (evt.kind === "message.committed" && evt.data) {
+      const threadId = typeof evt.data.threadId === "string" ? evt.data.threadId : "";
+      const messageId = typeof evt.data.messageId === "string" ? evt.data.messageId : "";
+      if (threadId && messageId) {
+        this.onMessageCommitted?.({ threadId, messageId });
+        const seq = ++this.arrivalSeq;
+        this.handleCommittedMessage(evt.data, seq).catch((err) => {
+          this.emitActivity({
+            level: "error",
+            category: "chat",
+            title: "处理新消息时发生未捕获异常",
+            detail: err instanceof Error ? err.message : String(err),
+            threadId,
+            meta: { messageId },
+          });
+        });
+      }
+      return;
+    }
+
+    if (evt.kind === "moment_feed.updated") {
+      this.momentsEngine.checkAndInteract({ force: false, signal }).catch((err) => {
+        this.emitActivity({
+          level: "error",
+          category: "moments",
+          title: "朋友圈更新事件处理失败",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return;
+    }
+
+    if (evt.kind === "sticker-collections.changed") {
+      this.syncStickersInternal(false).catch((err) => {
+        this.emitActivity({
+          level: "error",
+          category: "sticker",
+          title: "表情包变更事件同步失败",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+  }
+
+  private markProcessed(messageId: string): void {
+    if (this.processedSet.has(messageId)) return;
+    this.processedSet.add(messageId);
+    this.processedList.push(messageId);
+    while (this.processedList.length > 1000) {
+      const oldest = this.processedList.shift();
+      if (oldest) this.processedSet.delete(oldest);
+    }
+    saveJsonAtomic(this.processedFile, this.processedList).catch(() => {});
+  }
+
+  private enqueueThread<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.threadQueues.get(threadId) || Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        this.inFlightThreads.add(threadId);
+        this.emitRuntimeState();
+        try {
+          return await fn();
+        } finally {
+          this.inFlightThreads.delete(threadId);
+          this.emitRuntimeState();
+        }
+      })
+      .finally(() => {
+        if (this.threadQueues.get(threadId) === next) {
+          this.threadQueues.delete(threadId);
+        }
+      });
+    this.threadQueues.set(threadId, next);
+    return next;
+  }
+
+  private async getChatLabel(threadId: string): Promise<string> {
+    const cached = this.chatMetaCache.get(threadId);
+    if (cached) return cached;
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) return threadId;
+    try {
+      const info = await client.getChat(accountId, threadId);
+      const label = info.displayName || threadId;
+      this.chatMetaCache.set(threadId, label);
+      return label;
+    } catch {
+      return threadId;
+    }
+  }
+
+  private isSafeWorkspaceFile(candidatePath: string): string | null {
+    try {
+      const raw = candidatePath.trim();
+      if (!raw) return null;
+      const target = path.isAbsolute(raw)
+        ? path.resolve(raw)
+        : path.resolve(this.workspaceDir, raw);
+      const resolved = fs.realpathSync(target);
+      const wsRoot = fs.realpathSync(this.workspaceDir);
+      if (resolved !== wsRoot && !resolved.startsWith(wsRoot + path.sep)) {
+        return null;
+      }
+      if (fs.existsSync(this.toolsDir)) {
+        const toolsRoot = fs.realpathSync(this.toolsDir);
+        if (resolved === toolsRoot || resolved.startsWith(toolsRoot + path.sep)) {
+          return null;
+        }
+      }
+      const base = path.basename(resolved).toLowerCase();
+      if (
+        base === ".env" ||
+        base.endsWith(".env") ||
+        base.startsWith(".env.") ||
+        base.endsWith(".token") ||
+        base === "auth.json"
+      ) {
+        return null;
+      }
+      const st = fs.statSync(resolved);
+      if (!st.isFile() || st.size === 0) return null;
+      return resolved;
+    } catch {
+      return null;
+    }
+  }
+
+  parseOutgoingActions(rawReply: string, cfgOverride?: Partial<AgentConfig>): OutgoingAction[] {
+    if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
+      return [];
+    }
+    const cleanedRaw = rawReply.replace(/\[\[NO_REPLY\]\]/gi, "").trim();
+    if (!cleanedRaw) return [];
+
+    const cfg = { ...this.getConfig(), ...cfgOverride };
+    const maxBubbles = Math.max(1, Math.min(5, Number(cfg.maxBubbles) || 3));
+    const maxChars = Math.max(100, Number(cfg.maxReplyChars) || 2000);
+    const segments = cleanedRaw.split(/\s*\|\|\|\s*/);
+
+    const actions: OutgoingAction[] = [];
+    const tagRegex = /\[\[(IMAGE|FILE|STICKER):([^\]]+)\]\]/g;
+
+    for (const seg of segments) {
+      const trimmedSeg = seg.trim();
+      if (!trimmedSeg) continue;
+
+      let textPart = "";
+      let lastIdx = 0;
+      const mediaInSeg: OutgoingAction[] = [];
+
+      for (const match of trimmedSeg.matchAll(tagRegex)) {
+        const matchIdx = match.index ?? 0;
+        textPart += trimmedSeg.slice(lastIdx, matchIdx);
+        lastIdx = matchIdx + match[0].length;
+        const kind = match[1].toLowerCase();
+        const rawVal = match[2].trim();
+
+        if (kind === "sticker") {
+          if (this.stickerManager.hasSticker(rawVal) || /^[a-zA-Z0-9._:-]{6,128}$/.test(rawVal)) {
+            mediaInSeg.push({ kind: "sticker", stickerId: rawVal });
+          } else {
+            this.emitActivity({
+              level: "warn",
+              category: "sticker",
+              title: "已拦截无效表情包指令",
+              detail: rawVal,
+            });
+          }
+        } else if (kind === "image" || kind === "file") {
+          const safePath = this.isSafeWorkspaceFile(rawVal);
+          if (safePath) {
+            mediaInSeg.push({ kind, filePath: safePath });
+          } else {
+            this.emitActivity({
+              level: "warn",
+              category: "chat",
+              title: "已拦截越界或敏感路径的媒体发送指令",
+              detail: `${kind.toUpperCase()}: ${rawVal}`,
+            });
+          }
+        }
+      }
+
+      textPart += trimmedSeg.slice(lastIdx);
+      const cleanText = textPart.trim();
+      if (cleanText) {
+        actions.push({
+          kind: "text",
+          text: cleanText.length > maxChars ? cleanText.slice(0, maxChars - 1) + "…" : cleanText,
+        });
+      }
+      for (const m of mediaInSeg) {
+        actions.push(m);
+      }
+    }
+
+    const textIndices: number[] = [];
+    actions.forEach((a, i) => {
+      if (a.kind === "text") textIndices.push(i);
+    });
+    if (textIndices.length > maxBubbles) {
+      const keepCount = maxBubbles - 1;
+      const mergeStartIdx = textIndices[keepCount];
+      const mergedText = textIndices
+        .slice(keepCount)
+        .map((i) => {
+          const item = actions[i];
+          return item.kind === "text" ? item.text : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+      const dropSet = new Set(textIndices.slice(keepCount + 1));
+      actions[mergeStartIdx] = {
+        kind: "text",
+        text: mergedText.length > maxChars ? mergedText.slice(0, maxChars - 1) + "…" : mergedText,
+      };
+      return actions.filter((_, i) => !dropSet.has(i));
+    }
+
+    return actions;
+  }
+
+  private async resolveImageGenNotice(cfg: AgentConfig): Promise<string> {
+    if (!cfg.imageGen || !cfg.imageGen.enabled) return "";
+    let activeCodexProvider: ProviderProfile | undefined;
+    try {
+      activeCodexProvider = this.providerManager.getActiveProvider("codex", cfg.activeProviderIds);
+    } catch {
+      activeCodexProvider = undefined;
+    }
+
+    try {
+      const scriptPath = await this.imageGenService.ensureToolScript(
+        this.toolsDir,
+        cfg.imageGen,
+        activeCodexProvider
+      );
+      const model = cfg.imageGen.model || "gpt-image-2.6-sunburst";
+      const size = cfg.imageGen.defaultSize || "1024x1024";
+      const quality = cfg.imageGen.defaultQuality || "medium";
+      return [
+        "=== 本机生图与 P 图工具（studio-imagegen.py，已自动配置就绪） ===",
+        `- 脚本绝对路径: ${scriptPath}`,
+        `- 默认模型: ${model}（默认尺寸 ${size}，画质 ${quality}）`,
+        `- 文生图命令: python3 "${scriptPath}" generate --prompt "<清晰具体的提示词>" --size ${size} --quality ${quality} --out "<本会话输出目录>/<文件名>.png" --force`,
+        `- P 图 / 改图命令: python3 "${scriptPath}" edit --image "<对方图片的本地路径>" --prompt "<明确修改要求，保留主体特征>" --size ${size} --quality ${quality} --out "<本会话输出目录>/<文件名>.png" --force`,
+        `- 输出文件必须保存在本会话输出目录（位于 ${this.workspaceDir} 内），确认文件存在且非空后在回复中使用 [[IMAGE:<绝对路径>]] 发送。`,
+        "=== 生图工具说明结束 ===",
+      ].join("\n");
+    } catch (err) {
+      this.emitActivity({
+        level: "warn",
+        category: "image",
+        title: "准备生图工具脚本失败",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      return "";
+    }
+  }
+
+  private async callHarnessForThread(
+    threadId: string,
+    messageBlock: string,
+    imagePaths: string[] = []
+  ): Promise<string> {
+    const cfg = this.getConfig();
+    const threadOutbox = path.join(this.outboxDir, safeId(threadId));
+    await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(threadOutbox, { recursive: true, mode: 0o700 });
+
+    const harness = cfg.activeHarness;
+    const sandboxMode = cfg.sandboxMode || "workspace-write";
+    const networkAccess = cfg.networkAccess !== false;
+
+    let activeProviderId = cfg.activeProviderIds?.[harness] || "";
+    try {
+      const provider = this.providerManager.getActiveProvider(harness, cfg.activeProviderIds);
+      activeProviderId = provider.id;
+    } catch {
+      // Surface provider resolution error inside runWithHarness
+    }
+
+    const imageGenNotice = await this.resolveImageGenNotice(cfg);
+    const stickerCatalogText = this.stickerManager.formatCatalogForPrompt(
+      cfg.stickers?.maxCatalogInPrompt
+    );
+    const memory = this.memoryManager.loadMemory(
+      cfg.systemPrompt,
+      stickerCatalogText,
+      imageGenNotice
+    );
+
+    const compat = cfg.keepSessionMemory
+      ? this.memoryManager.getCompatibleSession(threadId, {
+          harness,
+          providerId: activeProviderId,
+          sandboxMode,
+          memoryHash: memory.hash,
+        })
+      : { session: null, memoryChanged: false, resetReason: null, previous: null };
+
+    if (
+      compat.resetReason === "harness_changed" ||
+      compat.resetReason === "provider_changed" ||
+      compat.resetReason === "sandbox_changed"
+    ) {
+      this.emitActivity({
+        level: "info",
+        category: "harness",
+        title: "运行时配置变更，已为该会话开启全新上下文",
+        detail: `原因: ${compat.resetReason} (harness=${harness}, provider=${activeProviderId}, sandbox=${sandboxMode})`,
+        threadId,
+        harness,
+      });
+    }
+
+    const enrichedBlock = `${messageBlock}\n[本会话文件/图片输出目录: ${threadOutbox}]`;
+    const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
+
+    const buildPrompt = (isFresh: boolean, isUpdate: boolean): string => {
+      if (isFresh) {
+        const instruction = this.memoryManager.buildInstructionBlock({
+          systemPrompt: cfg.systemPrompt,
+          memoryText: memory.text,
+          stickerCatalogText,
+          imageGenNotice,
+          isUpdate: false,
+        });
+        return `${instruction}\n\n---\n${enrichedBlock}`;
+      }
+      if (isUpdate) {
+        const instruction = this.memoryManager.buildInstructionBlock({
+          systemPrompt: cfg.systemPrompt,
+          memoryText: memory.text,
+          stickerCatalogText,
+          imageGenNotice,
+          isUpdate: true,
+        });
+        return `${instruction}\n\n---\n${enrichedBlock}`;
+      }
+      return enrichedBlock;
+    };
+
+    const runAttempt = async (sessionId: string | null, isFresh: boolean, isUpdate: boolean) => {
+      return this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+        workspaceDir: this.workspaceDir,
+        prompt: buildPrompt(isFresh, isUpdate),
+        sessionId,
+        imagePaths: validImages,
+        sandboxMode,
+        networkAccess,
+        timeoutMs: cfg.turnTimeoutMs || 300000,
+      });
+    };
+
+    let result;
+    if (compat.session) {
+      try {
+        result = await runAttempt(compat.session.sessionId, false, compat.memoryChanged);
+      } catch (err) {
+        this.emitActivity({
+          level: "warn",
+          category: "harness",
+          title: "恢复会话失败，正在自动新建会话重试",
+          detail: err instanceof Error ? err.message : String(err),
+          threadId,
+          harness,
+        });
+        await this.memoryManager.resetSession(threadId);
+        result = await runAttempt(null, true, false);
+      }
+    } else {
+      result = await runAttempt(null, true, false);
+    }
+
+    if (cfg.keepSessionMemory && result.sessionId) {
+      const prevCount = this.memoryManager.getSessionCount();
+      await this.memoryManager.setSession(threadId, {
+        sessionId: result.sessionId,
+        harness: result.harness || harness,
+        providerId: activeProviderId,
+        memoryHash: memory.hash,
+        sandboxMode,
+      });
+      if (this.memoryManager.getSessionCount() !== prevCount) {
+        this.emitRuntimeState();
+      }
+    }
+
+    return (result.reply || "").trim();
+  }
+
+  private async sendActions(
+    threadId: string,
+    seedId: string,
+    actions: OutgoingAction[],
+    opts: { keyPrefix?: string; skipFirstDelay?: boolean; dryRunOverride?: boolean } = {}
+  ): Promise<void> {
+    const cfg = this.getConfig();
+    const dryRun = opts.dryRunOverride ?? cfg.dryRun;
+    const keyPrefix = opts.keyPrefix || "codex-reply";
+    const skipFirstDelay = Boolean(opts.skipFirstDelay);
+    const signal = this.stopAbortController?.signal;
+
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!dryRun && (!client || !accountId)) {
+      throw new Error("微信 Hub 未连接或未选择账号");
+    }
+
+    for (let i = 0; i < actions.length; i++) {
+      const act = actions[i];
+      const idemKey = idempotencyKeyFor(seedId, i, keyPrefix);
+
+      if (dryRun) {
+        this.emitActivity({
+          level: "info",
+          category: "chat",
+          title: `[模拟发送 ${i + 1}/${actions.length}] ${act.kind}`,
+          detail:
+            act.kind === "text"
+              ? act.text
+              : act.kind === "sticker"
+                ? `stickerId=${act.stickerId}`
+                : path.basename(act.filePath),
+          threadId,
+          meta: { idempotencyKey: idemKey, kind: act.kind, dryRun: true },
+        });
+        continue;
+      }
+
+      if (i === 0) {
+        if (!skipFirstDelay && act.kind === "text") {
+          const delayMs = randomInRange(cfg.replyDelayMs, 1200, 2600);
+          if (delayMs > 0) await sleep(delayMs, signal);
+        }
+      } else {
+        const baseMs = randomInRange(cfg.bubbleDelayMs, 900, 1800);
+        const extra = act.kind === "text" ? Math.min(1200, act.text.length * 45) : 500;
+        await sleep(baseMs + extra, signal);
+      }
+
+      if (!client || !accountId) {
+        throw new Error("发送中途微信 Hub 连接断开");
+      }
+
+      let sendRes: { id?: string; state?: string };
+      if (act.kind === "text") {
+        sendRes = await client.sendText(accountId, threadId, act.text, idemKey);
+      } else if (act.kind === "image") {
+        sendRes = await client.sendImage(accountId, threadId, act.filePath, idemKey);
+      } else if (act.kind === "file") {
+        sendRes = await client.sendFile(accountId, threadId, act.filePath, idemKey);
+      } else {
+        sendRes = await client.sendSticker(accountId, threadId, act.stickerId, idemKey);
+      }
+
+      if (sendRes?.id) {
+        this.onMessageCommitted?.({ threadId, messageId: sendRes.id });
+      }
+
+      this.emitActivity({
+        level: "success",
+        category: act.kind === "sticker" ? "sticker" : act.kind === "image" ? "image" : "chat",
+        title: `已发送 ${act.kind} (${i + 1}/${actions.length})`,
+        detail:
+          act.kind === "text"
+            ? act.text.slice(0, 120)
+            : act.kind === "sticker"
+              ? `表情包 ${act.stickerId}`
+              : path.basename(act.filePath),
+        threadId,
+        meta: { sendId: sendRes?.id || null, state: sendRes?.state || "ok", kind: act.kind },
+      });
+    }
+
+    if (!dryRun && cfg.markChatRead && client && accountId) {
+      await client.markChatRead(accountId, threadId).catch(() => {});
+    }
+  }
+
+  private async downloadWechatMedia(
+    client: IWeChatClient,
+    accountId: string,
+    threadId: string,
+    messageId: string,
+    opts: { kindHint?: string; filenameHint?: string | null } = {}
+  ): Promise<MediaDownloadResult | null> {
+    const kindHint = opts.kindHint || "image";
+    const threadInbox = path.join(this.inboxDir, safeId(threadId));
+    await fsp.mkdir(threadInbox, { recursive: true, mode: 0o700 });
+    const shortHash = createHash("sha256").update(String(messageId)).digest("hex").slice(0, 12);
+    const stamp = Date.now();
+    const tmpOut = path.join(threadInbox, `${kindHint}-${stamp}-${shortHash}.tmp`);
+
+    try {
+      const res = await client.downloadMessageMedia(accountId, threadId, messageId, tmpOut, "best");
+      const candidatePath = res.filePath || tmpOut;
+      if (!candidatePath || !fs.existsSync(candidatePath) || fs.statSync(candidatePath).size === 0) {
+        await fsp.unlink(tmpOut).catch(() => {});
+        return res.errorReason ? res : null;
+      }
+
+      if (candidatePath !== tmpOut) {
+        return { ...res, filePath: candidatePath };
+      }
+
+      let finalName: string;
+      if (opts.filenameHint) {
+        const rawName = path.basename(opts.filenameHint);
+        const ext = path.extname(rawName) || extFromContentType(res.contentType, ".bin");
+        const stem = safeId(path.basename(rawName, path.extname(rawName))) || `${kindHint}-${shortHash}`;
+        finalName = `${stamp}-${stem}${ext}`;
+      } else {
+        const ext = extFromContentType(res.contentType, kindHint === "image" ? ".jpg" : ".bin");
+        finalName = `${kindHint}-${stamp}-${shortHash}${ext}`;
+      }
+
+      const finalPath = path.join(threadInbox, finalName);
+      await fsp.rename(tmpOut, finalPath);
+      return {
+        ...res,
+        filePath: finalPath,
+        errorReason: null,
+      };
+    } catch (err) {
+      await fsp.unlink(tmpOut).catch(() => {});
+      const msg = err instanceof Error ? err.message : String(err);
+      this.emitActivity({
+        level: "warn",
+        category: "chat",
+        title: `下载${kindHint === "file" ? "文件" : "图片"}媒体失败`,
+        detail: msg.slice(0, 260),
+        threadId,
+        meta: { messageId, kindHint },
+      });
+      return null;
+    }
+  }
+
+  private shouldRespond(
+    cfg: AgentConfig,
+    evtData: Record<string, unknown>,
+    msg: WeChatMessage
+  ): { ok: true; isSelfTrigger: boolean } | { ok: false; reason: string } {
+    const threadId = msg.threadId || (typeof evtData.threadId === "string" ? evtData.threadId : "");
+    const direction =
+      msg.direction || (typeof evtData.direction === "string" ? evtData.direction : "");
+    const origin = typeof evtData.origin === "string" ? evtData.origin : "";
+
+    if (!threadId) return { ok: false, reason: "missing_thread" };
+    if (origin && origin !== "live") return { ok: false, reason: `origin_${origin}` };
+
+    if (msg.createdAt && cfg.maxMessageAgeSeconds > 0) {
+      const ageSec = (Date.now() - Date.parse(msg.createdAt)) / 1000;
+      if (Number.isFinite(ageSec) && ageSec > cfg.maxMessageAgeSeconds) {
+        return { ok: false, reason: `stale_${Math.round(ageSec)}s` };
+      }
+    }
+
+    const selfThreads = new Set(cfg.selfTriggerThreads || []);
+    if (direction === "outgoing") {
+      if (selfThreads.has(threadId)) {
+        return { ok: true, isSelfTrigger: true };
+      }
+      return { ok: false, reason: "outgoing_ignored" };
+    }
+
+    if (direction !== "incoming") {
+      return { ok: false, reason: `direction_${direction}` };
+    }
+
+    const isGroup = threadId.endsWith("@chatroom");
+    if (isGroup) {
+      const allowGroups = new Set(cfg.allowGroupThreads || []);
+      if (!allowGroups.has(threadId)) return { ok: false, reason: "group_not_in_allowlist" };
+      if (cfg.groupRequireMention && !msg.mentions?.self) {
+        return { ok: false, reason: "group_missing_mention" };
+      }
+      return { ok: true, isSelfTrigger: false };
+    }
+
+    const allowDirect = new Set(cfg.allowDirectThreads || []);
+    if (!cfg.allowAllDirect && !allowDirect.has(threadId)) {
+      return { ok: false, reason: "direct_not_in_allowlist" };
+    }
+
+    return { ok: true, isSelfTrigger: false };
+  }
+
+  private parseSelfAdminCommand(
+    rawBody: string,
+    prefix: string
+  ): { cmd: "memory" } | { cmd: "remember"; note: string } | null {
+    const trimmed = rawBody.trim();
+    const withoutPrefix =
+      prefix && trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed;
+    if (withoutPrefix === "/memory") {
+      return { cmd: "memory" };
+    }
+    if (withoutPrefix.startsWith("/remember ")) {
+      const note = withoutPrefix.slice("/remember ".length).trim();
+      if (note) return { cmd: "remember", note };
+    }
+    return null;
+  }
+
+  private extractTextPrompt(
+    cfg: AgentConfig,
+    msg: WeChatMessage,
+    isSelfTrigger: boolean
+  ): string | null {
+    const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
+    if (!rawBody) return null;
+
+    if (isSelfTrigger) {
+      const prefix = cfg.selfTriggerPrefix || "/ai ";
+      if (!rawBody.startsWith(prefix)) return null;
+      return rawBody.slice(prefix.length).trim() || null;
+    }
+
+    const isGroup = String(msg.threadId || "").endsWith("@chatroom");
+    if (!isGroup && cfg.directTriggerPrefix) {
+      if (!rawBody.startsWith(cfg.directTriggerPrefix)) return null;
+      return rawBody.slice(cfg.directTriggerPrefix.length).trim() || null;
+    }
+
+    return rawBody;
+  }
+
+  private bufferForDebounce(cfg: AgentConfig, threadId: string, item: DebounceItem): void {
+    if (item.seq) {
+      this.latestThreadSeq.set(threadId, Math.max(this.latestThreadSeq.get(threadId) || 0, item.seq));
+    }
+
+    const debounceMs = Math.max(0, Number(cfg.debounceMs) || 6000);
+    const maxWaitMs = Math.max(debounceMs, Number(cfg.maxDebounceWaitMs) || 20000);
+
+    if (debounceMs === 0) {
+      this.enqueueThread(threadId, () => this.processBatch(threadId, [item])).catch(() => {});
+      return;
+    }
+
+    let entry = this.debounceBuffers.get(threadId);
+    const now = Date.now();
+    const isNewBuffer = !entry;
+    if (!entry) {
+      entry = { items: [], timer: null, firstAddedAt: now };
+      this.debounceBuffers.set(threadId, entry);
+    }
+    entry.items.push(item);
+    if (isNewBuffer) {
+      this.emitRuntimeState();
+    }
+
+    const flush = () => {
+      const current = this.debounceBuffers.get(threadId);
+      if (!current) return;
+      const flushed = current.items.slice().sort((a, b) => (a.seq || 0) - (b.seq || 0));
+      this.debounceBuffers.delete(threadId);
+      this.emitRuntimeState();
+      this.enqueueThread(threadId, () => this.processBatch(threadId, flushed)).catch((err) => {
+        this.emitActivity({
+          level: "error",
+          category: "chat",
+          title: "批处理会话消息失败",
+          detail: err instanceof Error ? err.message : String(err),
+          threadId,
+        });
+      });
+    };
+
+    if (entry.timer) clearTimeout(entry.timer);
+    const remainingMax = maxWaitMs - (now - entry.firstAddedAt);
+    const waitMs = remainingMax <= 0 ? 0 : Math.min(debounceMs, remainingMax);
+    entry.timer = setTimeout(flush, waitMs);
+  }
+
+  private async processBatch(threadId: string, items: DebounceItem[]): Promise<void> {
+    const cfg = this.getConfig();
+    if (!cfg.autoReplyEnabled) return;
+
+    const hasActionable = items.some((it) => it.isActionable);
+    if (!hasActionable) {
+      this.emitActivity({
+        level: "info",
+        category: "chat",
+        title: "已跳过无需回复的非可处理批次",
+        detail: `共 ${items.length} 条消息`,
+        threadId,
+      });
+      return;
+    }
+
+    const lastItem = items[items.length - 1];
+    const seedId = lastItem.messageId;
+    const batchMaxSeq = Math.max(...items.map((it) => it.seq || 0));
+
+    if (!this.rateLimiter.allow(cfg.maxRepliesPerMinute || 12)) {
+      this.emitActivity({
+        level: "warn",
+        category: "chat",
+        title: "触发每分钟频率限制，跳过本次自动回复",
+        threadId,
+        meta: { seedId },
+      });
+      return;
+    }
+
+    const peerLabel = lastItem.senderName || (await this.getChatLabel(threadId));
+    const quoteText = items.map((it) => it.quoteText).filter(Boolean).slice(-1)[0] || null;
+    const hadSuppressed = this.suppressedPriorReply.delete(threadId);
+    const suppressedHint = hadSuppressed
+      ? "[系统提示：你上一轮生成的文字回复因对方又连发了新消息而未发出，请结合上面和下面新发的消息一起自然回复]\n"
+      : "";
+    const combinedText = suppressedHint + items.map((it) => it.content).filter(Boolean).join("\n");
+    const imagePaths = items.flatMap((it) => it.imagePaths || []);
+
+    this.emitActivity({
+      level: "info",
+      category: "harness",
+      title: `正在为 ${peerLabel} 生成回复`,
+      detail: `${combinedText.slice(0, 100)}${imagePaths.length ? ` [附图 ${imagePaths.length}]` : ""}`,
+      threadId,
+      harness: cfg.activeHarness,
+      meta: { batchSize: items.length, images: imagePaths.length, dryRun: cfg.dryRun },
+    });
+
+    const quotedSection = quoteText ? `\n[对方引用了之前的消息]: ${quoteText}\n` : "";
+    const messageBlock =
+      `[当前时间: ${formatBeijingNow()} | 收到微信消息 | 对方备注: ${peerLabel} | 会话ID: ${threadId}]${quotedSection}\n` +
+      combinedText;
+
+    const startedAt = Date.now();
+    let rawReply: string;
+    try {
+      rawReply = await this.callHarnessForThread(threadId, messageBlock, imagePaths);
+    } catch (err) {
+      this.emitActivity({
+        level: "error",
+        category: "harness",
+        title: `调用 ${cfg.activeHarness} 生成回复失败`,
+        detail: err instanceof Error ? err.message : String(err),
+        threadId,
+        harness: cfg.activeHarness,
+        meta: { seedId },
+      });
+      return;
+    }
+
+    if (!rawReply) {
+      this.emitActivity({
+        level: "warn",
+        category: "harness",
+        title: "模型返回了空回复",
+        threadId,
+        harness: cfg.activeHarness,
+        meta: { seedId },
+      });
+      return;
+    }
+
+    if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
+      this.emitActivity({
+        level: "info",
+        category: "chat",
+        title: `自主保持沉默 ([[NO_REPLY]])：${peerLabel}`,
+        detail: `耗时 ${Date.now() - startedAt}ms`,
+        threadId,
+        harness: cfg.activeHarness,
+      });
+      return;
+    }
+
+    const actions = this.parseOutgoingActions(rawReply);
+    if (!actions.length) {
+      this.emitActivity({
+        level: "info",
+        category: "chat",
+        title: "解析后无外发动作，保持静默",
+        threadId,
+        harness: cfg.activeHarness,
+      });
+      return;
+    }
+
+    const hasMediaAction = actions.some((a) => a.kind !== "text");
+    if (!hasMediaAction && (this.latestThreadSeq.get(threadId) || 0) > batchMaxSeq) {
+      this.suppressedPriorReply.add(threadId);
+      this.emitActivity({
+        level: "info",
+        category: "chat",
+        title: `已抑制过期文字回复：${peerLabel}`,
+        detail: "生成期间对方又连发了新消息，将合并到下一批次统一回复",
+        threadId,
+        harness: cfg.activeHarness,
+        meta: { batchMaxSeq, latestSeq: this.latestThreadSeq.get(threadId) },
+      });
+      return;
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    this.emitActivity({
+      level: "info",
+      category: "harness",
+      title: `回复已就绪 (${elapsedMs}ms, ${actions.length} 条动作)`,
+      detail: formatActionsPreview(actions, 140),
+      threadId,
+      harness: cfg.activeHarness,
+    });
+
+    try {
+      await this.sendActions(threadId, seedId, actions);
+    } catch (err) {
+      this.emitActivity({
+        level: "error",
+        category: "chat",
+        title: `发送回复给 ${peerLabel} 失败`,
+        detail: err instanceof Error ? err.message : String(err),
+        threadId,
+        meta: { seedId },
+      });
+    }
+  }
+
+  private async handleCommittedMessage(
+    evtData: Record<string, unknown>,
+    seq: number
+  ): Promise<void> {
+    const cfg = this.getConfig();
+    const messageId = typeof evtData.messageId === "string" ? evtData.messageId : "";
+    const threadId = typeof evtData.threadId === "string" ? evtData.threadId : "";
+    const direction = typeof evtData.direction === "string" ? evtData.direction : "";
+    const origin = typeof evtData.origin === "string" ? evtData.origin : "";
+
+    if (!messageId || !threadId) return;
+
+    if (!origin || origin === "live" || origin === "local_send") {
+      const proactiveThreads = new Set(cfg.proactive?.threads || []);
+      if (proactiveThreads.has(threadId)) {
+        this.proactiveScheduler.noteActivity(threadId, direction);
+      }
+    }
+
+    if (!cfg.autoReplyEnabled) return;
+    if (this.processedSet.has(messageId)) return;
+
+    const selfThreads = new Set(cfg.selfTriggerThreads || []);
+    if (origin && origin !== "live") return;
+    if (direction === "outgoing" && !selfThreads.has(threadId)) return;
+
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) return;
+
+    let msg: WeChatMessage;
+    try {
+      msg = await client.getMessage(accountId, messageId);
+    } catch (err) {
+      this.emitActivity({
+        level: "error",
+        category: "chat",
+        title: "拉取消息详情失败",
+        detail: err instanceof Error ? err.message : String(err),
+        threadId,
+        meta: { messageId },
+      });
+      return;
+    }
+
+    const decision = this.shouldRespond(cfg, evtData, msg);
+    if (!decision.ok) return;
+
+    const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
+
+    // Self-trigger admin commands (/remember, /memory in filehelper)
+    if (decision.isSelfTrigger && rawBody) {
+      const adminCmd = this.parseSelfAdminCommand(rawBody, cfg.selfTriggerPrefix || "/ai ");
+      if (adminCmd) {
+        this.markProcessed(messageId);
+        if (adminCmd.cmd === "remember") {
+          const added = await this.memoryManager.appendMemory(adminCmd.note);
+          this.emitStatePatch({ memoryText: this.memoryManager.readMemory() });
+          this.emitActivity({
+            level: "success",
+            category: "system",
+            title: "已通过快捷指令写入全局记忆",
+            detail: added,
+            threadId,
+          });
+          await this.sendActions(
+            threadId,
+            messageId,
+            [{ kind: "text", text: `已写入全局记忆：\n${added}` }],
+            { skipFirstDelay: true }
+          );
+          return;
+        }
+        if (adminCmd.cmd === "memory") {
+          const text = this.memoryManager.readMemory().trim();
+          const preview = text
+            ? text.length > 1400
+              ? text.slice(0, 1400) + "\n…"
+              : text
+            : "（当前全局记忆为空）";
+          await this.sendActions(threadId, messageId, [{ kind: "text", text: preview }], {
+            skipFirstDelay: true,
+          });
+          return;
+        }
+      }
+    }
+
+    // Incoming image (type === 3)
+    if (msg.type === 3 && !decision.isSelfTrigger) {
+      this.markProcessed(messageId);
+      const dl = await this.downloadWechatMedia(client, accountId, threadId, messageId, {
+        kindHint: "image",
+      });
+      if (dl?.filePath) {
+        this.bufferForDebounce(cfg, threadId, {
+          seq,
+          messageId,
+          isActionable: true,
+          content: `[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`,
+          imagePaths: [dl.filePath],
+          senderName: msg.senderName || null,
+          quoteText: null,
+        });
+      } else {
+        this.bufferForDebounce(cfg, threadId, {
+          seq,
+          messageId,
+          isActionable: false,
+          content: "[对方发了一张图片，但下载暂未成功]",
+          imagePaths: [],
+          senderName: msg.senderName || null,
+          quoteText: null,
+        });
+      }
+      return;
+    }
+
+    // Incoming voice (type === 34)
+    if (msg.type === 34 && !decision.isSelfTrigger) {
+      this.markProcessed(messageId);
+      let transcript: string | null = null;
+      try {
+        transcript = await client.transcribeVoice(accountId, messageId);
+      } catch (err) {
+        this.emitActivity({
+          level: "warn",
+          category: "chat",
+          title: "语音转文字失败",
+          detail: err instanceof Error ? err.message : String(err),
+          threadId,
+          meta: { messageId },
+        });
+      }
+      if (transcript && transcript.trim()) {
+        this.bufferForDebounce(cfg, threadId, {
+          seq,
+          messageId,
+          isActionable: true,
+          content: `[对方发了一条语音，转文字]: ${transcript.trim()}`,
+          imagePaths: [],
+          senderName: msg.senderName || null,
+          quoteText: null,
+        });
+      } else {
+        this.bufferForDebounce(cfg, threadId, {
+          seq,
+          messageId,
+          isActionable: false,
+          content: "[对方发了一条语音，暂未转出文字]",
+          imagePaths: [],
+          senderName: msg.senderName || null,
+          quoteText: null,
+        });
+      }
+      return;
+    }
+
+    // Incoming file (appMessageType === 6 or file media)
+    const fileMedia = Array.isArray(msg.media) ? msg.media.find((m) => m.kind === "file") : null;
+    if ((msg.appMessageType === 6 || fileMedia) && !decision.isSelfTrigger) {
+      this.markProcessed(messageId);
+      const dl = await this.downloadWechatMedia(client, accountId, threadId, messageId, {
+        kindHint: "file",
+        filenameHint: fileMedia?.filename || rawBody || null,
+      });
+      if (dl?.filePath) {
+        this.bufferForDebounce(cfg, threadId, {
+          seq,
+          messageId,
+          isActionable: true,
+          content: `[对方发了一个文件 (${path.basename(dl.filePath)})，已保存到本地路径: ${dl.filePath}]`,
+          imagePaths: [],
+          senderName: msg.senderName || null,
+          quoteText: null,
+        });
+      }
+      return;
+    }
+
+    // Text / quote / link / reset command
+    const userText = this.extractTextPrompt(cfg, msg, decision.isSelfTrigger);
+    if (userText) {
+      this.markProcessed(messageId);
+
+      const resetCmd = (cfg.resetCommand || "/reset").trim();
+      if (resetCmd && userText === resetCmd) {
+        await this.resetSession(threadId);
+        await this.sendActions(
+          threadId,
+          messageId,
+          [{ kind: "text", text: "已清空本会话的短期上下文（全局记忆保持保留）。" }],
+          { skipFirstDelay: true }
+        );
+        return;
+      }
+
+      const linkExtra = msg.link?.url
+        ? `\n[附带链接: ${msg.link.title || ""} ${msg.link.url}]`
+        : "";
+      this.bufferForDebounce(cfg, threadId, {
+        seq,
+        messageId,
+        isActionable: true,
+        content: userText + linkExtra,
+        imagePaths: [],
+        senderName: msg.senderName || null,
+        quoteText: msg.quote?.body || msg.quote?.text || null,
+      });
+      return;
+    }
+
+    // Incoming sticker (type === 47)
+    if (msg.type === 47 && !decision.isSelfTrigger) {
+      this.markProcessed(messageId);
+      if (cfg.stickers?.enabled !== false) {
+        const peerLabel = msg.senderName || (await this.getChatLabel(threadId));
+        const stolen = await this.stickerManager.stealReceivedSticker(
+          client,
+          accountId,
+          threadId,
+          messageId,
+          peerLabel,
+          cfg.stickers?.autoSteal !== false,
+          cfg.dryRun
+        );
+        if (stolen.ok) {
+          const stolenNote = stolen.stickerId
+            ? `（已自动偷进表情库 stickerId=${stolen.stickerId}${stolen.meaning ? `，含义：${stolen.meaning}` : ""}）`
+            : stolen.meaning
+              ? `（含义：${stolen.meaning}）`
+              : "";
+          this.bufferForDebounce(cfg, threadId, {
+            seq,
+            messageId,
+            isActionable: true,
+            content: `[对方发了一个表情包${stolenNote}]`,
+            imagePaths: stolen.previewPng ? [stolen.previewPng] : [],
+            senderName: msg.senderName || null,
+            quoteText: null,
+          });
+          return;
+        }
+      }
+
+      this.bufferForDebounce(cfg, threadId, {
+        seq,
+        messageId,
+        isActionable: false,
+        content: "[对方发了一个表情包]",
+        imagePaths: [],
+        senderName: msg.senderName || null,
+        quoteText: null,
+      });
+    }
+  }
+
+  async generateReplyOnce(
+    threadId: string,
+    promptOverride?: string
+  ): Promise<{ ok: boolean; reply?: string; error?: string }> {
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) {
+      return { ok: false, error: "微信 Hub 未连接或未选择账号" };
+    }
+
+    await this.ensureDirectories();
+    const cfg = this.getConfig();
+
+    return this.enqueueThread(threadId, async () => {
+      try {
+        const peerLabel = await this.getChatLabel(threadId);
+        let combinedUserText = (promptOverride || "").trim();
+        let quoteText: string | null = null;
+        const imagePaths: string[] = [];
+        let seedId = `once-${threadId}-${Date.now()}`;
+
+        if (!combinedUserText) {
+          const recent = await client.listMessages(accountId, threadId, 10);
+          const ordered = recent.slice().sort((a, b) => {
+            const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+            const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+            return ta - tb;
+          });
+
+          // Collect trailing incoming burst, or fall back to recent history summary
+          const trailingIncoming: WeChatMessage[] = [];
+          for (let i = ordered.length - 1; i >= 0; i--) {
+            if (ordered[i].direction === "incoming") {
+              trailingIncoming.unshift(ordered[i]);
+            } else if (trailingIncoming.length > 0) {
+              break;
+            }
+          }
+
+          const selected = trailingIncoming.length ? trailingIncoming : ordered.slice(-5);
+          const lines: string[] = [];
+
+          for (const m of selected) {
+            seedId = m.id || seedId;
+            if (m.quote?.body || m.quote?.text) {
+              quoteText = m.quote.body || m.quote.text || quoteText;
+            }
+            const prefix = m.direction === "outgoing" ? "[我之前说]: " : "";
+            if (m.type === 3 && m.direction === "incoming") {
+              const dl = await this.downloadWechatMedia(client, accountId, threadId, m.id, {
+                kindHint: "image",
+              });
+              if (dl?.filePath) {
+                imagePaths.push(dl.filePath);
+                lines.push(`[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`);
+              } else {
+                lines.push("[对方发了一张图片]");
+              }
+            } else if (m.type === 34 && m.direction === "incoming") {
+              const transcript = await client.transcribeVoice(accountId, m.id).catch(() => null);
+              lines.push(
+                transcript
+                  ? `[对方发了一条语音，转文字]: ${transcript}`
+                  : "[对方发了一条语音]"
+              );
+            } else if (m.type === 47) {
+              lines.push(`${prefix}[表情包]`);
+            } else if (m.body && m.body.trim()) {
+              const linkExtra = m.link?.url
+                ? ` [链接: ${m.link.title || ""} ${m.link.url}]`
+                : "";
+              lines.push(`${prefix}${m.body.trim()}${linkExtra}`);
+            }
+          }
+
+          combinedUserText =
+            lines.join("\n").trim() || "请结合上下文自然开启或延续当前这段微信对话。";
+        }
+
+        const quotedSection = quoteText ? `\n[对方引用了之前的消息]: ${quoteText}\n` : "";
+        const messageBlock =
+          `[当前时间: ${formatBeijingNow()} | 手动触发单次回复 | 对方备注: ${peerLabel} | 会话ID: ${threadId}]${quotedSection}\n` +
+          combinedUserText;
+
+        this.emitActivity({
+          level: "info",
+          category: "harness",
+          title: `手动触发单次回复：${peerLabel}`,
+          detail: combinedUserText.slice(0, 100),
+          threadId,
+          harness: cfg.activeHarness,
+        });
+
+        const rawReply = await this.callHarnessForThread(threadId, messageBlock, imagePaths);
+        if (!rawReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
+          return { ok: true, reply: "[[NO_REPLY]]" };
+        }
+
+        const actions = this.parseOutgoingActions(rawReply);
+        if (!actions.length) {
+          return { ok: true, reply: "[[NO_REPLY]]" };
+        }
+
+        await this.sendActions(threadId, seedId, actions, {
+          keyPrefix: "studio-once",
+          skipFirstDelay: true,
+        });
+
+        return { ok: true, reply: formatActionsPreview(actions, 500) };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.emitActivity({
+          level: "error",
+          category: "harness",
+          title: "手动触发单次回复失败",
+          detail: msg,
+          threadId,
+          harness: cfg.activeHarness,
+        });
+        return { ok: false, error: msg };
+      }
+    });
+  }
+
+  async resetSession(threadId?: string): Promise<void> {
+    await this.memoryManager.resetSession(threadId);
+    this.emitRuntimeState();
+    this.emitActivity({
+      level: "info",
+      category: "system",
+      title: threadId ? "已重置当前会话上下文" : "已重置全部会话上下文",
+      detail: "全局记忆保持保留",
+      threadId,
+    });
+  }
+
+  async triggerProactiveNow(
+    threadId: string,
+    dryRun?: boolean
+  ): Promise<ProactiveTriggerResult> {
+    await this.ensureDirectories();
+    return this.proactiveScheduler.triggerNow(threadId, { force: true, dryRun });
+  }
+
+  async checkMomentsNow(dryRun?: boolean): Promise<MomentsCheckResult> {
+    await this.ensureDirectories();
+    return this.momentsEngine.checkAndInteract({
+      force: true,
+      dryRun,
+      signal: this.stopAbortController?.signal,
+    });
+  }
+
+  private async syncStickersInternal(force: boolean): Promise<StickerEntry[]> {
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) {
+      return this.stickerManager.listStickers();
+    }
+    await this.ensureDirectories();
+    return this.stickerManager.syncSavedStickers(client, accountId, { force });
+  }
+
+  async syncStickers(): Promise<StickerEntry[]> {
+    return this.syncStickersInternal(true);
+  }
+
+  listStickers(): StickerEntry[] {
+    return this.stickerManager.listStickers();
+  }
+}

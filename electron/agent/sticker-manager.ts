@@ -1,0 +1,532 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import type { ActivityEvent, AgentConfig, StickerEntry } from "../../shared/types.js";
+import type { IProviderManager } from "../harness/interface.js";
+import type { IHubManager, IWeChatClient } from "../wechat/interface.js";
+import {
+  createActivityEvent,
+  execFileAsync,
+  extFromContentType,
+  idempotencyKeyFor,
+  loadJsonFile,
+  safeId,
+  saveJsonAtomic,
+} from "./memory-manager.js";
+
+export interface StickerManagerOptions {
+  storeDir: string;
+  workspaceDir: string;
+  hubManager: IHubManager;
+  providerManager: IProviderManager;
+  getConfig: () => AgentConfig;
+  onActivity?: (event: ActivityEvent) => void;
+  onCatalogChanged?: (stickers: StickerEntry[]) => void;
+}
+
+export interface StealStickerResult {
+  ok: boolean;
+  stickerId?: string | null;
+  previewPng?: string;
+  meaning?: string;
+  tags?: string[];
+  errorReason?: string;
+}
+
+interface PreviewCacheEntry {
+  mtimeMs: number;
+  dataUrl: string;
+}
+
+function mimeTypeFromPath(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".bmp") return "image/bmp";
+  return "image/png";
+}
+
+export class StickerManager {
+  private readonly stickersStateFile: string;
+  private readonly stickersMediaDir: string;
+  private readonly inboxDir: string;
+  private readonly workspaceDir: string;
+  private readonly hubManager: IHubManager;
+  private readonly providerManager: IProviderManager;
+  private readonly getConfig: () => AgentConfig;
+  private readonly onActivity?: (event: ActivityEvent) => void;
+  private readonly onCatalogChanged?: (stickers: StickerEntry[]) => void;
+
+  private catalog: Record<string, StickerEntry>;
+  private readonly previewCache = new Map<string, PreviewCacheEntry>();
+  private syncRunning = false;
+
+  constructor(opts: StickerManagerOptions) {
+    this.workspaceDir = opts.workspaceDir;
+    this.stickersStateFile = path.join(opts.storeDir, "state", "stickers.json");
+    this.stickersMediaDir = path.join(opts.workspaceDir, "stickers");
+    this.inboxDir = path.join(opts.workspaceDir, "inbox");
+    this.hubManager = opts.hubManager;
+    this.providerManager = opts.providerManager;
+    this.getConfig = opts.getConfig;
+    this.onActivity = opts.onActivity;
+    this.onCatalogChanged = opts.onCatalogChanged;
+    this.catalog = this.loadCatalogFromDisk();
+  }
+
+  private emitActivity(partial: Omit<ActivityEvent, "id" | "ts">): void {
+    this.onActivity?.(createActivityEvent(partial));
+  }
+
+  private loadCatalogFromDisk(): Record<string, StickerEntry> {
+    const raw = loadJsonFile<Record<string, Partial<StickerEntry>>>(this.stickersStateFile, {});
+    const out: Record<string, StickerEntry> = {};
+    if (raw && typeof raw === "object") {
+      for (const [key, item] of Object.entries(raw)) {
+        const id = typeof item?.id === "string" && item.id ? item.id : key;
+        if (!id) continue;
+        out[id] = {
+          id,
+          meaning: typeof item?.meaning === "string" ? item.meaning : "自定义表情包",
+          tags: Array.isArray(item?.tags) ? item.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+          from: typeof item?.from === "string" ? item.from : "saved",
+          previewPath: typeof item?.previewPath === "string" ? item.previewPath : "",
+          addedAt: typeof item?.addedAt === "number" ? item.addedAt : 0,
+        };
+      }
+    }
+    return out;
+  }
+
+  reloadCatalog(): void {
+    this.catalog = this.loadCatalogFromDisk();
+    this.previewCache.clear();
+  }
+
+  private async persistCatalog(): Promise<void> {
+    const stripped: Record<string, Omit<StickerEntry, "previewDataUrl">> = {};
+    for (const [id, entry] of Object.entries(this.catalog)) {
+      stripped[id] = {
+        id: entry.id,
+        meaning: entry.meaning,
+        tags: entry.tags,
+        from: entry.from,
+        previewPath: entry.previewPath,
+        addedAt: entry.addedAt,
+      };
+    }
+    try {
+      await saveJsonAtomic(this.stickersStateFile, stripped);
+    } catch (err) {
+      this.emitActivity({
+        level: "warn",
+        category: "sticker",
+        title: "保存表情包索引失败",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private readPreviewDataUrl(previewPath: string): string | null {
+    if (!previewPath) return null;
+    try {
+      const st = fs.statSync(previewPath);
+      if (!st.isFile() || st.size === 0 || st.size > 5 * 1024 * 1024) return null;
+      const cached = this.previewCache.get(previewPath);
+      if (cached && cached.mtimeMs === st.mtimeMs) {
+        return cached.dataUrl;
+      }
+      const buf = fs.readFileSync(previewPath);
+      const mime = mimeTypeFromPath(previewPath);
+      const dataUrl = `data:${mime};base64,${buf.toString("base64")}`;
+      this.previewCache.set(previewPath, { mtimeMs: st.mtimeMs, dataUrl });
+      return dataUrl;
+    } catch {
+      return null;
+    }
+  }
+
+  hasSticker(stickerId: string): boolean {
+    return Boolean(this.catalog[stickerId]);
+  }
+
+  getCount(): number {
+    return Object.keys(this.catalog).length;
+  }
+
+  listStickers(): StickerEntry[] {
+    return Object.values(this.catalog)
+      .filter((s) => Boolean(s?.id))
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+      .map((entry) => ({
+        ...entry,
+        previewDataUrl: this.readPreviewDataUrl(entry.previewPath),
+      }));
+  }
+
+  formatCatalogForPrompt(maxItems?: number): string {
+    const cfg = this.getConfig();
+    const limit = Math.max(0, Number(maxItems ?? cfg.stickers?.maxCatalogInPrompt ?? 35));
+    if (!limit) return "";
+    const entries = Object.values(this.catalog)
+      .filter((s) => Boolean(s?.id))
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+      .slice(0, limit);
+    if (!entries.length) return "";
+    return entries
+      .map((s) => {
+        const tags = Array.isArray(s.tags) && s.tags.length ? ` [${s.tags.join("/")}]` : "";
+        return `- ${s.id}: ${s.meaning || "自定义表情包"}${tags}`;
+      })
+      .join("\n");
+  }
+
+  private async renderStickerPreviewPng(srcPath: string, outPng: string): Promise<string> {
+    const ext = path.extname(srcPath).toLowerCase();
+    if (ext === ".png" || ext === ".jpg" || ext === ".jpeg") {
+      return srcPath;
+    }
+    const ffmpegBin = this.hubManager.resolveBinary("ffmpeg");
+    try {
+      await execFileAsync(ffmpegBin, ["-y", "-i", srcPath, "-frames:v", "1", outPng], {
+        cwd: this.workspaceDir,
+        timeoutMs: 20000,
+      });
+      if (fs.existsSync(outPng) && fs.statSync(outPng).size > 0) {
+        return outPng;
+      }
+    } catch (err) {
+      this.emitActivity({
+        level: "warn",
+        category: "sticker",
+        title: "ffmpeg 提取表情包预览帧失败",
+        detail: err instanceof Error ? err.message : String(err),
+        meta: { srcPath, ffmpegBin },
+      });
+    }
+    return srcPath;
+  }
+
+  private async tagStickerWithHarness(
+    imagePath: string
+  ): Promise<{ meaning: string; tags: string[] } | null> {
+    if (!imagePath || !fs.existsSync(imagePath)) return null;
+    await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
+    const cfg = this.getConfig();
+    const prompt =
+      "请看这张微信表情包，用极简中文总结它的画面、配文、情绪和适用聊天场景。" +
+      '严格只输出一行合法 JSON（不要 Markdown 代码块）：{"meaning":"15到35字简述画面+配文+适用场景","tags":["情绪词1","场景词2","角色或主题"]}';
+
+    try {
+      const result = await this.providerManager.runWithHarness(cfg.activeHarness, cfg.activeProviderIds, {
+        workspaceDir: this.workspaceDir,
+        prompt,
+        imagePaths: [imagePath],
+        sandboxMode: "read-only",
+        networkAccess: false,
+        timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 90000),
+        ephemeral: true,
+      });
+      const raw = (result.reply || "").trim();
+      const match = raw.match(/\{[\s\S]*\}/);
+      if (!match) return null;
+      const parsed = JSON.parse(match[0]) as { meaning?: unknown; tags?: unknown };
+      return {
+        meaning: typeof parsed.meaning === "string" ? parsed.meaning.trim() : "",
+        tags: Array.isArray(parsed.tags)
+          ? parsed.tags
+              .map((t) => String(t).trim())
+              .filter(Boolean)
+              .slice(0, 5)
+          : [],
+      };
+    } catch (err) {
+      this.emitActivity({
+        level: "warn",
+        category: "sticker",
+        title: "视觉标注表情包失败",
+        detail: err instanceof Error ? err.message : String(err),
+        harness: cfg.activeHarness,
+        meta: { imagePath },
+      });
+      return null;
+    }
+  }
+
+  async stealReceivedSticker(
+    client: IWeChatClient,
+    accountId: string,
+    threadId: string,
+    messageId: string,
+    fromLabel: string,
+    autoSteal: boolean,
+    dryRun: boolean
+  ): Promise<StealStickerResult> {
+    const threadInbox = path.join(this.inboxDir, safeId(threadId));
+    await fsp.mkdir(threadInbox, { recursive: true, mode: 0o700 });
+    const shortHash = createHash("sha256").update(String(messageId)).digest("hex").slice(0, 12);
+    const stamp = Date.now();
+    const tmpOut = path.join(threadInbox, `sticker-${stamp}-${shortHash}.tmp`);
+
+    let finalPath: string | null = null;
+    let assetId: string | null = null;
+    let downloadErrorReason: string | null = null;
+
+    try {
+      const dl = await client.downloadMessageMedia(accountId, threadId, messageId, tmpOut, "best");
+      assetId = dl.assetId || null;
+      if (dl.errorReason) {
+        downloadErrorReason = dl.errorReason;
+      }
+      const candidatePath = dl.filePath || tmpOut;
+      if (candidatePath && fs.existsSync(candidatePath) && fs.statSync(candidatePath).size > 0) {
+        if (candidatePath === tmpOut) {
+          const ext = extFromContentType(dl.contentType, ".bin");
+          const renamed = path.join(threadInbox, `sticker-${stamp}-${shortHash}${ext}`);
+          await fsp.rename(tmpOut, renamed);
+          finalPath = renamed;
+        } else {
+          finalPath = candidatePath;
+        }
+      } else {
+        await fsp.unlink(tmpOut).catch(() => {});
+      }
+    } catch (err) {
+      await fsp.unlink(tmpOut).catch(() => {});
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("sticker_source_dns_not_public")) {
+        downloadErrorReason = "sticker_source_dns_not_public";
+      } else {
+        downloadErrorReason = "download_failed";
+      }
+      this.emitActivity({
+        level: "warn",
+        category: "sticker",
+        title:
+          downloadErrorReason === "sticker_source_dns_not_public"
+            ? "表情包下载受阻：非公网 DNS (Clash Fake-IP)"
+            : "下载对方表情包失败",
+        detail:
+          downloadErrorReason === "sticker_source_dns_not_public"
+            ? "检测到 sticker_source_dns_not_public，请将 +.qpic.cn / +.tc.qq.com / +.weixin.qq.com 加入代理 fake-ip-filter 后重试。"
+            : msg.slice(0, 260),
+        threadId,
+        meta: { messageId, errorReason: downloadErrorReason },
+      });
+      return { ok: false, errorReason: downloadErrorReason };
+    }
+
+    if (!finalPath) {
+      const reason = downloadErrorReason || "download_failed";
+      if (reason === "sticker_source_dns_not_public") {
+        this.emitActivity({
+          level: "warn",
+          category: "sticker",
+          title: "表情包下载受阻：非公网 DNS (Clash Fake-IP)",
+          detail:
+            "检测到 sticker_source_dns_not_public，请将 +.qpic.cn / +.tc.qq.com / +.weixin.qq.com 加入代理 fake-ip-filter 后重试。",
+          threadId,
+          meta: { messageId, errorReason: reason },
+        });
+      }
+      return { ok: false, errorReason: reason };
+    }
+
+    await fsp.mkdir(this.stickersMediaDir, { recursive: true, mode: 0o700 });
+    const previewPng = await this.renderStickerPreviewPng(
+      finalPath,
+      path.join(this.stickersMediaDir, `preview-${shortHash}.png`)
+    );
+
+    let stickerId: string | null = null;
+    if (autoSteal && !dryRun) {
+      let addAttemptSucceeded = false;
+      if (assetId) {
+        try {
+          stickerId = await client.addStickerFromMessage(
+            accountId,
+            messageId,
+            assetId,
+            idempotencyKeyFor(messageId, 0, "codex-steal")
+          );
+          addAttemptSucceeded = true;
+        } catch (err) {
+          this.emitActivity({
+            level: "warn",
+            category: "sticker",
+            title: "直接收藏消息表情包失败，尝试本地文件回退",
+            detail: err instanceof Error ? err.message : String(err),
+            threadId,
+            meta: { messageId },
+          });
+        }
+      }
+
+      if (!stickerId) {
+        try {
+          stickerId = await client.addStickerFromFile(
+            accountId,
+            finalPath,
+            idempotencyKeyFor(messageId, 1, "codex-steal")
+          );
+          addAttemptSucceeded = true;
+        } catch (err) {
+          this.emitActivity({
+            level: "warn",
+            category: "sticker",
+            title: "本地文件收藏表情包回退失败",
+            detail: err instanceof Error ? err.message : String(err),
+            threadId,
+            meta: { messageId },
+          });
+        }
+      }
+
+      if (!stickerId && addAttemptSucceeded) {
+        try {
+          const saved = await client.listSavedStickers(accountId);
+          const newestUnknown = saved.find((it) => it?.id && !this.catalog[it.id]);
+          if (newestUnknown) stickerId = newestUnknown.id;
+        } catch {
+          // Ignore secondary lookup failure
+        }
+      }
+    }
+
+    let meaning = "";
+    let tags: string[] = [];
+    if (stickerId && this.catalog[stickerId]) {
+      meaning = this.catalog[stickerId].meaning || "";
+      tags = this.catalog[stickerId].tags || [];
+    } else {
+      const tagged = await this.tagStickerWithHarness(previewPng);
+      if (tagged) {
+        meaning = tagged.meaning;
+        tags = tagged.tags;
+      }
+      if (stickerId) {
+        const cfg = this.getConfig();
+        this.catalog[stickerId] = {
+          id: stickerId,
+          meaning: meaning || "偷来的微信表情包",
+          tags,
+          from: fromLabel || threadId,
+          previewPath: previewPng,
+          addedAt: Date.now(),
+        };
+        await this.persistCatalog();
+        const updatedList = this.listStickers();
+        this.onCatalogChanged?.(updatedList);
+        this.emitActivity({
+          level: "success",
+          category: "sticker",
+          title: "已自动偷取并标注新表情包",
+          detail: `${this.catalog[stickerId].meaning}${tags.length ? ` [${tags.join("/")}]` : ""}`,
+          threadId,
+          harness: cfg.activeHarness,
+          meta: { stickerId, from: fromLabel || threadId },
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      stickerId,
+      previewPng,
+      meaning,
+      tags,
+    };
+  }
+
+  async syncSavedStickers(
+    client: IWeChatClient,
+    accountId: string,
+    opts: { force?: boolean } = {}
+  ): Promise<StickerEntry[]> {
+    if (this.syncRunning) return this.listStickers();
+    const cfg = this.getConfig();
+    if (!opts.force && cfg.stickers?.enabled === false) {
+      return this.listStickers();
+    }
+
+    this.syncRunning = true;
+    try {
+      await fsp.mkdir(this.stickersMediaDir, { recursive: true, mode: 0o700 });
+      const items = await client.listSavedStickers(accountId);
+      const liveIds = new Set(items.map((it) => it?.id).filter(Boolean));
+
+      let changed = false;
+      let removedCount = 0;
+      let addedCount = 0;
+
+      for (const id of Object.keys(this.catalog)) {
+        if (!liveIds.has(id)) {
+          delete this.catalog[id];
+          changed = true;
+          removedCount += 1;
+        }
+      }
+
+      for (const item of items.slice(0, 30)) {
+        const id = item?.id;
+        if (!id || this.catalog[id]) continue;
+        const outPng = path.join(this.stickersMediaDir, `saved-${safeId(id)}-${Date.now()}.png`);
+        try {
+          const ok = await client.previewSavedSticker(accountId, id, outPng);
+          if (ok && fs.existsSync(outPng) && fs.statSync(outPng).size > 0) {
+            const tagged = await this.tagStickerWithHarness(outPng);
+            this.catalog[id] = {
+              id,
+              meaning: tagged?.meaning || item.caption || "已收藏的微信表情包",
+              tags: tagged?.tags || [],
+              from: "saved",
+              previewPath: outPng,
+              addedAt: Date.now(),
+            };
+            changed = true;
+            addedCount += 1;
+            this.emitActivity({
+              level: "info",
+              category: "sticker",
+              title: "已同步并标注已收藏表情包",
+              detail: `${this.catalog[id].meaning}${this.catalog[id].tags.length ? ` [${this.catalog[id].tags.join("/")}]` : ""}`,
+              harness: cfg.activeHarness,
+              meta: { stickerId: id },
+            });
+          }
+        } catch (err) {
+          this.emitActivity({
+            level: "warn",
+            category: "sticker",
+            title: "预览已收藏表情包失败",
+            detail: err instanceof Error ? err.message : String(err),
+            meta: { stickerId: id },
+          });
+        }
+      }
+
+      if (changed) {
+        await this.persistCatalog();
+      }
+      const stickers = this.listStickers();
+      if (changed) {
+        this.onCatalogChanged?.(stickers);
+      }
+      if (changed || opts.force) {
+        this.emitActivity({
+          level: "success",
+          category: "sticker",
+          title: "表情包库同步完成",
+          detail: `当前共 ${stickers.length} 个表情包（新增 ${addedCount}，移除 ${removedCount}）`,
+          meta: { total: stickers.length, addedCount, removedCount },
+        });
+      }
+      return stickers;
+    } finally {
+      this.syncRunning = false;
+    }
+  }
+}
