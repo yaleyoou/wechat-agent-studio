@@ -692,7 +692,10 @@ export class AgentEngine {
         "=== 当前会话权限级别：主人 (owner) ===",
         "- 当前对话对象是账号主人/管理员，拥有完整工作区与本机工具权限。",
         `- 可按主人明确要求使用 wx CLI 查阅其他聊天记录/朋友圈或跨会话发送消息；${wxHint}`,
-        "- 支持使用 `/remember <备忘>` 写入全局记忆、`/memory` 查看全局记忆、`/reset` 重置本会话上下文。",
+        "- **写入/修改全局记忆（仅主人可用）**：除 `/remember <内容>`、`/memory`、`/reset` 快捷命令外，当主人在自然聊天中明确要求你「记住/写入记忆/改一下记忆/删掉某条记忆」时，直接在回复末尾附带以下控制标记（系统会自动写入 memory.md、同步所有会话，并在发送到微信前剥离标记，绝不暴露给聊天框）：",
+        "  - 新增记忆：`[[REMEMBER:精炼明确的记忆内容]]`（可多条）",
+        "  - 修改或删除已有记忆：`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 替换后内容（留空表示删除）[[/MEMORY_PATCH]]`",
+        "  - 注意：只有主人明确要求记住/修改长期事实时才输出上述标记，普通闲聊不要随意写记忆。",
         "=== 权限说明结束 ===",
       ].join("\n");
     }
@@ -763,7 +766,11 @@ export class AgentEngine {
     if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
       return [];
     }
-    const cleanedRaw = rawReply.replace(/\[\[NO_REPLY\]\]/gi, "").trim();
+    const cleanedRaw = rawReply
+      .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, "")
+      .replace(/\[\[REMEMBER:[^\]]+\]\]/gi, "")
+      .replace(/\[\[NO_REPLY\]\]/gi, "")
+      .trim();
     if (!cleanedRaw) return [];
 
     const cfg = { ...this.getConfig(), ...cfgOverride };
@@ -1110,13 +1117,26 @@ export class AgentEngine {
       }
     }
 
+    const rawText = (result.reply || "").trim();
+    const { cleanedReply, mutated: memoryMutated } = await this.applyOwnerMemoryDirectives(rawText, {
+      threadId,
+      role,
+    });
+
     if (cfg.keepSessionMemory && result.sessionId) {
+      const nextMemoryHash = memoryMutated
+        ? this.memoryManager.loadMemory(
+            cfg.systemPrompt,
+            stickerCatalogText,
+            `${roleNotice}\n---\n${imageGenNotice}`
+          ).hash
+        : memory.hash;
       const prevCount = this.memoryManager.getSessionCount();
       await this.memoryManager.setSession(threadId, {
         sessionId: result.sessionId,
         harness: result.harness || harness,
         providerId: sessionProviderKey,
-        memoryHash: memory.hash,
+        memoryHash: nextMemoryHash,
         sandboxMode: ctx.sandboxMode,
         role,
       });
@@ -1125,7 +1145,102 @@ export class AgentEngine {
       }
     }
 
-    return (result.reply || "").trim();
+    return cleanedReply;
+  }
+
+  private async applyOwnerMemoryDirectives(
+    rawReply: string,
+    context: { threadId: string; role: ThreadRole }
+  ): Promise<{ cleanedReply: string; mutated: boolean }> {
+    const patchRegex = /\[\[MEMORY_PATCH\]\]([\s\S]*?)\[\[\/MEMORY_PATCH\]\]/gi;
+    const rememberRegex = /\[\[REMEMBER:([^\]]+)\]\]/gi;
+
+    const patchOps: Array<{ oldText: string; newText: string }> = [];
+    for (const match of rawReply.matchAll(patchRegex)) {
+      const body = (match[1] || "").trim();
+      if (!body) continue;
+      // Support either "OLD: ... ||| NEW: ..." or multiline "OLD: ...\nNEW: ..."
+      const pipeMatch = body.match(/OLD:\s*([\s\S]*?)\s*\|\|\|\s*NEW:\s*([\s\S]*)$/i);
+      if (pipeMatch) {
+        patchOps.push({ oldText: pipeMatch[1].trim(), newText: pipeMatch[2].trim() });
+        continue;
+      }
+      const lineMatch = body.match(/OLD:\s*([\s\S]*?)\r?\nNEW:\s*([\s\S]*)$/i);
+      if (lineMatch) {
+        patchOps.push({ oldText: lineMatch[1].trim(), newText: lineMatch[2].trim() });
+      }
+    }
+
+    const rememberNotes: string[] = [];
+    for (const match of rawReply.matchAll(rememberRegex)) {
+      const note = (match[1] || "").trim();
+      if (note) rememberNotes.push(note);
+    }
+
+    if (!patchOps.length && !rememberNotes.length) {
+      return { cleanedReply: rawReply.trim(), mutated: false };
+    }
+
+    const cleanedReply = rawReply
+      .replace(patchRegex, "")
+      .replace(rememberRegex, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+    if (context.role !== "owner") {
+      this.emitActivity({
+        level: "warn",
+        category: "system",
+        title: "已拦截非 Owner 角色的对话记忆写入尝试",
+        detail: `role=${context.role}，已静默忽略 ${rememberNotes.length} 条新增与 ${patchOps.length} 条修改指令`,
+        threadId: context.threadId,
+        meta: { role: context.role },
+      });
+      return { cleanedReply, mutated: false };
+    }
+
+    const appliedSummaries: string[] = [];
+    for (const op of patchOps) {
+      const res = await this.memoryManager.patchMemory(op.oldText, op.newText);
+      if (res.ok) {
+        appliedSummaries.push(
+          op.newText
+            ? `修改「${op.oldText.slice(0, 30)}」→「${op.newText.slice(0, 30)}」`
+            : `删除「${op.oldText.slice(0, 30)}」`
+        );
+      } else {
+        this.emitActivity({
+          level: "warn",
+          category: "system",
+          title: "主人对话修改记忆未命中原文",
+          detail: `未找到片段「${op.oldText.slice(0, 60)}」(${res.reason || "unknown"})`,
+          threadId: context.threadId,
+          meta: { role: context.role },
+        });
+      }
+    }
+
+    for (const note of rememberNotes) {
+      const added = await this.memoryManager.appendMemory(note);
+      appliedSummaries.push(`新增 ${added}`);
+    }
+
+    const mutated = appliedSummaries.length > 0;
+    if (mutated) {
+      this.emitStatePatch({ memoryText: this.memoryManager.readMemory() });
+      this.emitActivity({
+        level: "success",
+        category: "system",
+        title: "已通过主人自然对话更新全局记忆",
+        detail: appliedSummaries.join("；"),
+        threadId: context.threadId,
+        meta: { role: context.role, count: appliedSummaries.length },
+      });
+    }
+
+    const finalReply =
+      cleanedReply || (mutated ? "记好啦，已经写进全局记忆并同步到其他会话了" : "");
+    return { cleanedReply: finalReply, mutated };
   }
 
   private async sendActions(

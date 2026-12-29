@@ -388,6 +388,49 @@ export class MemoryManager {
     return line;
   }
 
+  async patchMemory(
+    oldText: string,
+    newText: string
+  ): Promise<{ ok: boolean; reason?: string }> {
+    const target = oldText.trim();
+    if (!target) {
+      return { ok: false, reason: "old_text_empty" };
+    }
+    let existing = "";
+    try {
+      existing = await fsp.readFile(this.memoryPath, "utf8");
+    } catch {
+      return { ok: false, reason: "memory_file_missing" };
+    }
+
+    const replacement = newText.trim();
+    let updated: string | null = null;
+
+    if (existing.includes(target)) {
+      updated = replacement
+        ? existing.replace(target, replacement)
+        : existing.replace(target, "").replace(/\n{3,}/g, "\n\n");
+    } else {
+      // Fallback: match a single line ignoring leading/trailing whitespace
+      const lines = existing.split(/\r?\n/);
+      const idx = lines.findIndex((line) => line.trim() === target);
+      if (idx >= 0) {
+        if (replacement) {
+          lines[idx] = replacement;
+        } else {
+          lines.splice(idx, 1);
+        }
+        updated = lines.join("\n").replace(/\n{3,}/g, "\n\n");
+      }
+    }
+
+    if (updated === null) {
+      return { ok: false, reason: "target_not_found" };
+    }
+    await saveTextAtomic(this.memoryPath, updated.replace(/\s*$/, "") + "\n", 0o600);
+    return { ok: true };
+  }
+
   loadMemory(systemPrompt: string, stickerCatalogText = "", extraContext = ""): LoadedMemory {
     const text = this.readMemory().trim();
     const combined = [systemPrompt || "", text, stickerCatalogText || "", extraContext || ""].join("\n---\n");
