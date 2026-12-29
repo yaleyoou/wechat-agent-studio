@@ -1,0 +1,703 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { HarnessDetection, HarnessId, ProviderProfile } from "../../shared/types.js";
+import type { HarnessRunRequest, HarnessRunResult, IHarnessRunner } from "./interface.js";
+
+export interface LocalCodexConfigInfo {
+  configExists: boolean;
+  authExists: boolean;
+  modelProvider: string;
+  providerDisplayName: string;
+  model: string;
+  reasoningEffort: ProviderProfile["reasoningEffort"];
+  baseUrl: string;
+  wireApi: "responses" | "chat";
+  apiKey: string;
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildRichPath(basePath?: string): string {
+  const home = os.homedir();
+  const preferred = [
+    path.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+  ];
+  const existing = (basePath ?? "").split(path.delimiter).filter(Boolean);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const dir of [...preferred, ...existing]) {
+    if (!seen.has(dir)) {
+      seen.add(dir);
+      result.push(dir);
+    }
+  }
+  return result.join(path.delimiter);
+}
+
+export function resolveCodexBinary(): string | null {
+  const home = os.homedir();
+  const fixedCandidates = [
+    path.join(home, ".local", "bin", "codex"),
+    "/opt/homebrew/bin/codex",
+    "/usr/local/bin/codex",
+  ];
+  for (const candidate of fixedCandidates) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
+  const pathDirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const fallbackShims: string[] = [];
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, "codex");
+    if (!isExecutableFile(candidate)) continue;
+    if (dir.includes(".cmuxterm") || dir.includes("cmux-cli-shims")) {
+      fallbackShims.push(candidate);
+      continue;
+    }
+    return candidate;
+  }
+  return fallbackShims[0] ?? null;
+}
+
+function stripTomlComment(rawLine: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === "#") {
+      return rawLine.slice(0, i);
+    }
+  }
+  return rawLine;
+}
+
+function parseTomlSectionSegments(header: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let inQuote: '"' | "'" | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < header.length; i += 1) {
+    const ch = header[i];
+    if (inQuote) {
+      if (inQuote === '"' && escaped) {
+        current += ch;
+        escaped = false;
+      } else if (inQuote === '"' && ch === "\\") {
+        escaped = true;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    } else if (ch === ".") {
+      const trimmed = current.trim();
+      if (trimmed) segments.push(trimmed);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail) segments.push(tail);
+  return segments;
+}
+
+function parseTomlValue(rawValue: string): unknown {
+  const val = rawValue.trim();
+  if (!val) return "";
+  if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return val.slice(1, -1);
+    }
+  }
+  if (val.startsWith("'") && val.endsWith("'") && val.length >= 2) {
+    return val.slice(1, -1);
+  }
+  if (val === "true") return true;
+  if (val === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(val)) return Number(val);
+  return val;
+}
+
+export function parseSimpleToml(text: string): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
+  let current: Record<string, unknown> = root;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+
+    if (line.startsWith("[") && line.endsWith("]") && !line.startsWith("[[")) {
+      const sectionBody = line.slice(1, -1).trim();
+      const parts = parseTomlSectionSegments(sectionBody);
+      current = root;
+      for (const part of parts) {
+        const existing = current[part];
+        if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+          current = existing as Record<string, unknown>;
+        } else {
+          const next: Record<string, unknown> = {};
+          current[part] = next;
+          current = next;
+        }
+      }
+      continue;
+    }
+
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) continue;
+
+    let key = line.slice(0, eqIdx).trim();
+    if (
+      (key.startsWith('"') && key.endsWith('"')) ||
+      (key.startsWith("'") && key.endsWith("'"))
+    ) {
+      key = key.slice(1, -1);
+    }
+    if (!key) continue;
+
+    const rawValue = line.slice(eqIdx + 1);
+    current[key] = parseTomlValue(rawValue);
+  }
+
+  return root;
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normalizeEffort(value: string): ProviderProfile["reasoningEffort"] {
+  const v = value.trim().toLowerCase();
+  if (v === "low" || v === "medium" || v === "high" || v === "xhigh") {
+    return v;
+  }
+  return "";
+}
+
+export function extractCodexConfigFromToml(
+  tomlText: string,
+  authObj?: Record<string, unknown> | null
+): Omit<LocalCodexConfigInfo, "configExists" | "authExists"> {
+  const parsed = parseSimpleToml(tomlText);
+  const modelProvider = asString(parsed.model_provider);
+  const model = asString(parsed.model);
+  const reasoningEffort = normalizeEffort(asString(parsed.model_reasoning_effort));
+
+  let providerTable: Record<string, unknown> = {};
+  const providersMap = parsed.model_providers;
+  if (providersMap && typeof providersMap === "object" && !Array.isArray(providersMap)) {
+    const mapRec = providersMap as Record<string, unknown>;
+    const candidate =
+      (modelProvider ? mapRec[modelProvider] : undefined) ??
+      mapRec.custom ??
+      Object.values(mapRec).find((v) => v && typeof v === "object" && !Array.isArray(v));
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      providerTable = candidate as Record<string, unknown>;
+    }
+  }
+
+  const providerDisplayName = asString(providerTable.name) || modelProvider || "custom";
+  const baseUrl =
+    asString(providerTable.base_url) ||
+    asString(providerTable.BASE_URL) ||
+    asString(parsed.base_url) ||
+    asString(parsed.BASE_URL);
+
+  const rawWireApi = asString(providerTable.wire_api).toLowerCase();
+  const wireApi: "responses" | "chat" = rawWireApi === "chat" ? "chat" : "responses";
+
+  let apiKey =
+    asString(providerTable.experimental_bearer_token) ||
+    asString(providerTable.api_key) ||
+    asString(providerTable.API_KEY) ||
+    asString(providerTable.OPENAI_API_KEY) ||
+    asString(parsed.experimental_bearer_token) ||
+    asString(parsed.api_key) ||
+    asString(parsed.API_KEY) ||
+    asString(parsed.OPENAI_API_KEY);
+
+  if (!apiKey && authObj) {
+    apiKey =
+      asString(authObj.OPENAI_API_KEY) ||
+      asString(authObj.api_key) ||
+      asString(authObj.API_KEY);
+  }
+
+  return {
+    modelProvider,
+    providerDisplayName,
+    model,
+    reasoningEffort,
+    baseUrl,
+    wireApi,
+    apiKey,
+  };
+}
+
+export function readLocalCodexConfig(): LocalCodexConfigInfo {
+  const codexDir = path.join(os.homedir(), ".codex");
+  const configPath = path.join(codexDir, "config.toml");
+  const authPath = path.join(codexDir, "auth.json");
+
+  const configExists = fs.existsSync(configPath);
+  const authExists = fs.existsSync(authPath);
+
+  let tomlText = "";
+  if (configExists) {
+    try {
+      tomlText = fs.readFileSync(configPath, "utf8");
+    } catch {
+      tomlText = "";
+    }
+  }
+
+  let authObj: Record<string, unknown> | null = null;
+  if (authExists) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(authPath, "utf8")) as unknown;
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        authObj = raw as Record<string, unknown>;
+      }
+    } catch {
+      authObj = null;
+    }
+  }
+
+  const extracted = extractCodexConfigFromToml(tomlText, authObj);
+  return {
+    configExists,
+    authExists,
+    ...extracted,
+  };
+}
+
+function escapeTomlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+function redactSecret(text: string, secret?: string): string {
+  if (!secret || secret.length < 4) return text;
+  return text.split(secret).join("[REDACTED]");
+}
+
+interface SubprocessOutput {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+function spawnCommand(
+  binary: string,
+  args: string[],
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    stdinText?: string;
+    timeoutMs: number;
+  }
+): Promise<SubprocessOutput> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 2000);
+      killTimer.unref?.();
+    }, Math.max(1000, options.timeoutMs));
+    timer.unref?.();
+
+    const cleanupTimers = () => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      reject(err);
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve({ code, signal, stdout, stderr, timedOut });
+    });
+
+    if (options.stdinText !== undefined) {
+      child.stdin.on("error", () => {
+        // Child may exit early before consuming stdin
+      });
+      child.stdin.end(options.stdinText, "utf8");
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+function parseCodexJsonl(stdout: string): { threadId: string | null; fallbackReply: string } {
+  let threadId: string | null = null;
+  let fallbackReply = "";
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(line) as Record<string, unknown>;
+      if (obj.type === "thread.started" && typeof obj.thread_id === "string" && obj.thread_id) {
+        threadId = obj.thread_id;
+      }
+      if (
+        obj.type === "item.completed" &&
+        obj.item &&
+        typeof obj.item === "object" &&
+        !Array.isArray(obj.item)
+      ) {
+        const item = obj.item as Record<string, unknown>;
+        if (item.type === "agent_message" && typeof item.text === "string" && item.text.trim()) {
+          fallbackReply = item.text.trim();
+        }
+      }
+      if (typeof obj.last_agent_message === "string" && obj.last_agent_message.trim()) {
+        fallbackReply = obj.last_agent_message.trim();
+      }
+    } catch {
+      // Ignore non-JSON lines
+    }
+  }
+
+  return { threadId, fallbackReply };
+}
+
+export class CodexRunner implements IHarnessRunner {
+  readonly harness: HarnessId = "codex";
+  private readonly isolatedRoot: string;
+
+  constructor(isolatedRoot?: string) {
+    this.isolatedRoot =
+      isolatedRoot ?? path.join(os.homedir(), ".wechat-agent-studio", "isolated");
+  }
+
+  async detect(): Promise<HarnessDetection> {
+    const binaryPath = resolveCodexBinary();
+    if (!binaryPath) {
+      return {
+        harness: "codex",
+        installed: false,
+        binaryPath: null,
+        version: null,
+        authNote: "未检测到 codex CLI（请确认已安装至 ~/.local/bin/codex 或 PATH）",
+      };
+    }
+
+    let version: string | null = null;
+    try {
+      const res = await spawnCommand(binaryPath, ["--version"], {
+        cwd: os.homedir(),
+        env: { ...process.env, PATH: buildRichPath(process.env.PATH) },
+        timeoutMs: 5000,
+      });
+      const firstLine = (res.stdout || res.stderr)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean);
+      version = firstLine ?? null;
+    } catch {
+      version = null;
+    }
+
+    const localCfg = readLocalCodexConfig();
+    let authNote: string;
+    if (localCfg.configExists && (localCfg.baseUrl || localCfg.apiKey)) {
+      const modelNote = localCfg.model ? `，默认模型 ${localCfg.model}` : "";
+      authNote = `已检测到 ~/.codex/config.toml${modelNote}（支持独立 Provider 隔离）`;
+    } else if (localCfg.authExists) {
+      authNote = "已检测到 ~/.codex/auth.json 凭证（支持独立 Provider 隔离）";
+    } else {
+      authNote = "未检测到 ~/.codex 凭据，可在 Studio 中配置独立 Provider";
+    }
+
+    return {
+      harness: "codex",
+      installed: true,
+      binaryPath,
+      version,
+      authNote,
+    };
+  }
+
+  private ensureIsolatedCodexHome(provider: ProviderProfile): string {
+    const safeId = provider.id.replace(/[^a-zA-Z0-9._-]/g, "_") || "custom";
+    const isolatedDir = path.join(this.isolatedRoot, "codex", safeId);
+    fs.mkdirSync(isolatedDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(isolatedDir, 0o700);
+
+    const wireApi = provider.wireApi === "chat" ? "chat" : "responses";
+    const lines: string[] = ['model_provider = "custom"'];
+    if (provider.model?.trim()) {
+      lines.push(`model = ${escapeTomlString(provider.model.trim())}`);
+    }
+    lines.push("");
+    lines.push("[model_providers.custom]");
+    lines.push('name = "Custom"');
+    lines.push(`base_url = ${escapeTomlString(provider.baseUrl.trim())}`);
+    lines.push(`wire_api = ${escapeTomlString(wireApi)}`);
+    lines.push("requires_openai_auth = false");
+    if (provider.apiKey?.trim()) {
+      lines.push(`experimental_bearer_token = ${escapeTomlString(provider.apiKey.trim())}`);
+    }
+    lines.push("");
+
+    const configPath = path.join(isolatedDir, "config.toml");
+    fs.writeFileSync(configPath, lines.join("\n"), { encoding: "utf8", mode: 0o600 });
+    fs.chmodSync(configPath, 0o600);
+
+    const authPath = path.join(isolatedDir, "auth.json");
+    const authPayload = JSON.stringify({ OPENAI_API_KEY: provider.apiKey?.trim() ?? "" }, null, 2);
+    fs.writeFileSync(authPath, `${authPayload}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.chmodSync(authPath, 0o600);
+
+    const userSkillsDir = path.join(os.homedir(), ".codex", "skills");
+    const isolatedSkillsDir = path.join(isolatedDir, "skills");
+    if (fs.existsSync(userSkillsDir)) {
+      let linkExists = false;
+      try {
+        fs.lstatSync(isolatedSkillsDir);
+        linkExists = true;
+      } catch {
+        linkExists = false;
+      }
+      if (!linkExists) {
+        try {
+          fs.symlinkSync(userSkillsDir, isolatedSkillsDir, "dir");
+        } catch {
+          // Best-effort symlink
+        }
+      }
+    }
+
+    return isolatedDir;
+  }
+
+  private buildArgs(
+    req: HarnessRunRequest,
+    outFile: string,
+    resumeSessionId: string | null
+  ): string[] {
+    const args: string[] = ["exec"];
+    if (resumeSessionId) {
+      args.push("resume");
+    } else {
+      args.push("--cd", req.workspaceDir, "--sandbox", req.sandboxMode);
+    }
+
+    args.push("--skip-git-repo-check", "--json", "-c", `sandbox_mode="${req.sandboxMode}"`);
+
+    if (req.sandboxMode === "workspace-write" && req.networkAccess) {
+      args.push("-c", "sandbox_workspace_write.network_access=true");
+    }
+    if (req.provider.reasoningEffort) {
+      args.push("-c", `model_reasoning_effort="${req.provider.reasoningEffort}"`);
+    }
+    if (req.provider.model?.trim()) {
+      args.push("--model", req.provider.model.trim());
+    }
+    if (req.ephemeral) {
+      args.push("--ephemeral");
+    }
+    if (req.imagePaths?.length) {
+      for (const imgPath of req.imagePaths) {
+        args.push("--image", imgPath);
+      }
+    }
+
+    args.push("-o", outFile);
+    if (resumeSessionId) {
+      args.push(resumeSessionId);
+    }
+    args.push("-");
+    return args;
+  }
+
+  private async runOnce(
+    binaryPath: string,
+    req: HarnessRunRequest,
+    env: NodeJS.ProcessEnv,
+    resumeSessionId: string | null
+  ): Promise<{ reply: string; sessionId: string | null }> {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "was-codex-"));
+    const outFile = path.join(tmpDir, "last-message.txt");
+    try {
+      const args = this.buildArgs(req, outFile, resumeSessionId);
+      const res = await spawnCommand(binaryPath, args, {
+        cwd: req.workspaceDir,
+        env,
+        stdinText: req.prompt,
+        timeoutMs: req.timeoutMs,
+      });
+
+      if (res.timedOut) {
+        throw new Error(`Codex CLI 执行超时（>${Math.round(req.timeoutMs / 1000)}s）`);
+      }
+
+      const { threadId, fallbackReply } = parseCodexJsonl(res.stdout);
+      let reply = "";
+      if (fs.existsSync(outFile)) {
+        try {
+          reply = fs.readFileSync(outFile, "utf8").trim();
+        } catch {
+          reply = "";
+        }
+      }
+      if (!reply) {
+        reply = fallbackReply;
+      }
+
+      if (res.code !== 0) {
+        const detail = redactSecret((res.stderr || res.stdout).trim(), req.provider.apiKey).slice(
+          0,
+          800
+        );
+        throw new Error(
+          `Codex CLI 退出码 ${res.code ?? "null"}${detail ? `: ${detail}` : ""}`
+        );
+      }
+
+      return {
+        reply,
+        sessionId: threadId ?? resumeSessionId,
+      };
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
+  async run(req: HarnessRunRequest): Promise<HarnessRunResult> {
+    const binaryPath = resolveCodexBinary();
+    if (!binaryPath) {
+      throw new Error("未找到 codex CLI 可执行文件，请先安装 Codex CLI。");
+    }
+
+    const started = Date.now();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: buildRichPath(process.env.PATH),
+      ...(req.extraEnv ?? {}),
+    };
+
+    if (!req.provider.useSystemDefault) {
+      const isolatedDir = this.ensureIsolatedCodexHome(req.provider);
+      env.CODEX_HOME = isolatedDir;
+    }
+
+    const wantResume = Boolean(req.sessionId && !req.ephemeral);
+    if (wantResume && req.sessionId) {
+      try {
+        const resumed = await this.runOnce(binaryPath, req, env, req.sessionId);
+        return {
+          reply: resumed.reply,
+          sessionId: resumed.sessionId,
+          elapsedMs: Date.now() - started,
+          harness: "codex",
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("超时")) {
+          throw err;
+        }
+        // Automatically retry once as a fresh session on resume failure
+      }
+    }
+
+    const fresh = await this.runOnce(binaryPath, req, env, null);
+    return {
+      reply: fresh.reply,
+      sessionId: req.ephemeral ? null : fresh.sessionId,
+      elapsedMs: Date.now() - started,
+      harness: "codex",
+    };
+  }
+}

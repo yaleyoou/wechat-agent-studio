@@ -1,0 +1,648 @@
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type {
+  HarnessDetection,
+  HarnessId,
+  ProviderProfile,
+  ProviderTestResult,
+} from "../../shared/types.js";
+import { AgyRunner, hasAgyOAuthToken } from "./agy-runner.js";
+import { ClaudeRunner } from "./claude-runner.js";
+import {
+  CodexRunner,
+  extractCodexConfigFromToml,
+  readLocalCodexConfig,
+} from "./codex-runner.js";
+import type {
+  HarnessRunRequest,
+  HarnessRunResult,
+  IHarnessRunner,
+  IProviderManager,
+} from "./interface.js";
+
+export interface ProviderManagerOptions {
+  /** Directory for isolated per-provider runtime homes (e.g. <userData>/isolated) */
+  isolatedRoot?: string;
+  /** Optional path to persist providers.json (0600) when callbacks are not provided */
+  storeFilePath?: string;
+  /** Optional custom loader callback (takes precedence over storeFilePath) */
+  loadProviders?: () => ProviderProfile[];
+  /** Optional custom saver callback (takes precedence over storeFilePath) */
+  saveProviders?: (providers: ProviderProfile[]) => void;
+  /** Optional runner overrides */
+  runners?: Partial<Record<HarnessId, IHarnessRunner>>;
+}
+
+const SYSTEM_DEFAULT_IDS = new Set<string>(["codex-system", "claude-system", "agy-system"]);
+
+export function createDefaultProviders(now = Date.now()): ProviderProfile[] {
+  return [
+    {
+      id: "codex-system",
+      harness: "codex",
+      name: "Codex CLI (系统默认 ~/.codex)",
+      useSystemDefault: true,
+      baseUrl: "",
+      apiKey: "",
+      model: "",
+      reasoningEffort: "",
+      wireApi: "responses",
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "claude-system",
+      harness: "claude",
+      name: "Claude Code (系统默认 ~/.claude)",
+      useSystemDefault: true,
+      baseUrl: "",
+      apiKey: "",
+      model: "",
+      reasoningEffort: "",
+      wireApi: "anthropic",
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "agy-system",
+      harness: "agy",
+      name: "Antigravity (本机 OAuth)",
+      useSystemDefault: true,
+      baseUrl: "",
+      apiKey: "",
+      model: "",
+      reasoningEffort: "",
+      wireApi: "agy-oauth",
+      agyMode: "auto",
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+export const DEFAULT_PROVIDERS: ProviderProfile[] = createDefaultProviders(0);
+
+function cloneProfile(p: ProviderProfile): ProviderProfile {
+  return {
+    ...p,
+    ...(p.extraModels ? { extraModels: { ...p.extraModels } } : {}),
+  };
+}
+
+function normalizeUrlForCompare(url: string): string {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function normalizeEffort(value: unknown): ProviderProfile["reasoningEffort"] {
+  if (typeof value !== "string") return "";
+  const v = value.trim().toLowerCase();
+  if (v === "low" || v === "medium" || v === "high" || v === "xhigh") {
+    return v;
+  }
+  return "";
+}
+
+function asTrimmedString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function redactSecret(text: string, secret?: string): string {
+  if (!secret || secret.length < 4) return text;
+  return text.split(secret).join("[REDACTED]");
+}
+
+function resolveSqliteBinary(): string | null {
+  const candidates = ["/usr/bin/sqlite3", "/opt/homebrew/bin/sqlite3", "/usr/local/bin/sqlite3"];
+  for (const candidate of candidates) {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+interface CcSwitchRow {
+  id: string;
+  app_type: string;
+  name: string;
+  is_current: number | boolean;
+  settings_config: string;
+}
+
+export class ProviderManager implements IProviderManager {
+  private readonly storeFilePath: string;
+  private readonly loadCb?: () => ProviderProfile[];
+  private readonly saveCb?: (providers: ProviderProfile[]) => void;
+  private readonly runners: Record<HarnessId, IHarnessRunner>;
+  private providers: ProviderProfile[];
+
+  constructor(options: ProviderManagerOptions = {}) {
+    const defaultBaseDir = path.join(os.homedir(), ".wechat-agent-studio");
+    const isolatedRoot = options.isolatedRoot ?? path.join(defaultBaseDir, "isolated");
+    this.storeFilePath = options.storeFilePath ?? path.join(defaultBaseDir, "providers.json");
+    this.loadCb = options.loadProviders;
+    this.saveCb = options.saveProviders;
+
+    this.runners = {
+      codex: options.runners?.codex ?? new CodexRunner(isolatedRoot),
+      claude: options.runners?.claude ?? new ClaudeRunner(isolatedRoot),
+      agy: options.runners?.agy ?? new AgyRunner(),
+    };
+
+    this.providers = this.loadInitialProviders();
+  }
+
+  private loadInitialProviders(): ProviderProfile[] {
+    let loaded: ProviderProfile[] = [];
+    if (this.loadCb) {
+      try {
+        const res = this.loadCb();
+        if (Array.isArray(res)) loaded = res.map(cloneProfile);
+      } catch {
+        loaded = [];
+      }
+    } else if (fs.existsSync(this.storeFilePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.storeFilePath, "utf8")) as unknown;
+        if (Array.isArray(parsed)) {
+          loaded = (parsed as ProviderProfile[]).map(cloneProfile);
+        }
+      } catch {
+        loaded = [];
+      }
+    }
+
+    const defaults = createDefaultProviders();
+    const existingIds = new Set(loaded.map((p) => p.id));
+    let mutated = false;
+    for (const def of defaults) {
+      if (!existingIds.has(def.id)) {
+        loaded.push(def);
+        mutated = true;
+      }
+    }
+
+    if (mutated && (this.saveCb || fs.existsSync(path.dirname(this.storeFilePath)))) {
+      try {
+        this.persist(loaded);
+      } catch {
+        // Best-effort initial seed save
+      }
+    }
+
+    return loaded;
+  }
+
+  private persist(list: ProviderProfile[] = this.providers): void {
+    const snapshot = list.map(cloneProfile);
+    if (this.saveCb) {
+      this.saveCb(snapshot);
+      return;
+    }
+
+    const dir = path.dirname(this.storeFilePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmpPath = `${this.storeFilePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, `${JSON.stringify(snapshot, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.chmodSync(tmpPath, 0o600);
+    fs.renameSync(tmpPath, this.storeFilePath);
+    fs.chmodSync(this.storeFilePath, 0o600);
+  }
+
+  listProviders(): ProviderProfile[] {
+    return this.providers.map(cloneProfile);
+  }
+
+  getProvider(id: string): ProviderProfile | undefined {
+    const found = this.providers.find((p) => p.id === id);
+    return found ? cloneProfile(found) : undefined;
+  }
+
+  getActiveProvider(harness: HarnessId, activeIds: Record<HarnessId, string>): ProviderProfile {
+    const wantedId = activeIds?.[harness];
+    if (wantedId) {
+      const exact = this.providers.find((p) => p.id === wantedId && p.harness === harness);
+      if (exact) return cloneProfile(exact);
+    }
+
+    const systemId = `${harness}-system`;
+    const systemDef = this.providers.find((p) => p.id === systemId && p.harness === harness);
+    if (systemDef) return cloneProfile(systemDef);
+
+    const anyForHarness = this.providers.find((p) => p.harness === harness);
+    if (anyForHarness) return cloneProfile(anyForHarness);
+
+    const fallback = createDefaultProviders().find((p) => p.harness === harness)!;
+    this.providers.push(fallback);
+    this.persist();
+    return cloneProfile(fallback);
+  }
+
+  upsertProvider(
+    profile: Omit<ProviderProfile, "createdAt" | "updatedAt"> & { createdAt?: number }
+  ): ProviderProfile {
+    const now = Date.now();
+    const id = profile.id?.trim() || `${profile.harness}-${crypto.randomUUID().slice(0, 8)}`;
+    const idx = this.providers.findIndex((p) => p.id === id);
+    const existing = idx >= 0 ? this.providers[idx] : undefined;
+
+    const cleanExtraModels =
+      profile.extraModels &&
+      (profile.extraModels.haiku || profile.extraModels.sonnet || profile.extraModels.opus)
+        ? {
+            ...(profile.extraModels.haiku?.trim()
+              ? { haiku: profile.extraModels.haiku.trim() }
+              : {}),
+            ...(profile.extraModels.sonnet?.trim()
+              ? { sonnet: profile.extraModels.sonnet.trim() }
+              : {}),
+            ...(profile.extraModels.opus?.trim()
+              ? { opus: profile.extraModels.opus.trim() }
+              : {}),
+          }
+        : undefined;
+
+    const record: ProviderProfile = {
+      id,
+      harness: profile.harness,
+      name: profile.name.trim() || id,
+      useSystemDefault: Boolean(profile.useSystemDefault),
+      baseUrl: (profile.baseUrl ?? "").trim(),
+      apiKey: (profile.apiKey ?? "").trim(),
+      model: (profile.model ?? "").trim(),
+      reasoningEffort: normalizeEffort(profile.reasoningEffort),
+      ...(cleanExtraModels ? { extraModels: cleanExtraModels } : {}),
+      ...(profile.wireApi ? { wireApi: profile.wireApi } : {}),
+      ...(profile.agyMode ? { agyMode: profile.agyMode } : {}),
+      ...(profile.extraSettingsJson?.trim()
+        ? { extraSettingsJson: profile.extraSettingsJson.trim() }
+        : {}),
+      createdAt: existing?.createdAt ?? profile.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    if (idx >= 0) {
+      this.providers[idx] = record;
+    } else {
+      this.providers.push(record);
+    }
+
+    this.persist();
+    return cloneProfile(record);
+  }
+
+  deleteProvider(id: string): void {
+    if (SYSTEM_DEFAULT_IDS.has(id)) {
+      throw new Error(`不能删除内置系统默认 Provider (${id})`);
+    }
+    const next = this.providers.filter((p) => p.id !== id);
+    if (next.length !== this.providers.length) {
+      this.providers = next;
+      this.persist();
+    }
+  }
+
+  async detectAll(): Promise<HarnessDetection[]> {
+    return Promise.all([
+      this.runners.codex.detect(),
+      this.runners.claude.detect(),
+      this.runners.agy.detect(),
+    ]);
+  }
+
+  private upsertImportedProfile(
+    candidate: Omit<ProviderProfile, "id" | "createdAt" | "updatedAt"> & { preferredId?: string }
+  ): ProviderProfile {
+    const candidateNameLower = candidate.name.trim().toLowerCase();
+    const candidateUrlNorm = normalizeUrlForCompare(candidate.baseUrl);
+    const candidateModel = candidate.model.trim();
+
+    const match = this.providers.find((existing) => {
+      if (existing.harness !== candidate.harness) return false;
+      if (candidate.preferredId && existing.id === candidate.preferredId) return true;
+      if (existing.name.trim().toLowerCase() === candidateNameLower) return true;
+      if (
+        !existing.useSystemDefault &&
+        !candidate.useSystemDefault &&
+        candidateUrlNorm !== "" &&
+        normalizeUrlForCompare(existing.baseUrl) === candidateUrlNorm &&
+        existing.model.trim() === candidateModel
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    const id =
+      match?.id ??
+      candidate.preferredId ??
+      `imported-${candidate.harness}-${crypto.randomUUID().slice(0, 8)}`;
+
+    // Preserve existing apiKey/name if the matched record already has them and candidate left them blank
+    const effectiveApiKey = candidate.apiKey.trim() || match?.apiKey || "";
+    const effectiveName = match?.name || candidate.name;
+
+    return this.upsertProvider({
+      id,
+      harness: candidate.harness,
+      name: effectiveName,
+      useSystemDefault: candidate.useSystemDefault,
+      baseUrl: candidate.baseUrl,
+      apiKey: effectiveApiKey,
+      model: candidate.model,
+      reasoningEffort: candidate.reasoningEffort,
+      extraModels: candidate.extraModels ?? match?.extraModels,
+      wireApi: candidate.wireApi ?? match?.wireApi,
+      agyMode: candidate.agyMode ?? match?.agyMode,
+      extraSettingsJson: candidate.extraSettingsJson ?? match?.extraSettingsJson,
+      createdAt: match?.createdAt,
+    });
+  }
+
+  async importFromLocalSystem(): Promise<{ imported: ProviderProfile[]; notes: string[] }> {
+    const importedMap = new Map<string, ProviderProfile>();
+    const notes: string[] = [];
+
+    // 1. Non-destructively read ~/.codex/config.toml (+ optional ~/.codex/auth.json)
+    try {
+      const codexCfg = readLocalCodexConfig();
+      if (codexCfg.configExists && (codexCfg.baseUrl || codexCfg.apiKey || codexCfg.model)) {
+        const displayLabel = codexCfg.providerDisplayName || codexCfg.modelProvider || "config.toml";
+        const saved = this.upsertImportedProfile({
+          harness: "codex",
+          name: `本机 Codex (${displayLabel})`,
+          useSystemDefault: false,
+          baseUrl: codexCfg.baseUrl,
+          apiKey: codexCfg.apiKey,
+          model: codexCfg.model,
+          reasoningEffort: codexCfg.reasoningEffort,
+          wireApi: codexCfg.wireApi,
+        });
+        importedMap.set(saved.id, saved);
+        notes.push(
+          `Codex: 已从 ~/.codex/config.toml 导入「${saved.name}」（model=${saved.model || "默认"}, baseUrl=${saved.baseUrl || "默认"}, 凭据=${saved.apiKey ? "已读取" : "未发现"}）`
+        );
+      } else {
+        notes.push("Codex: 未在 ~/.codex/config.toml 发现自定义 Provider 配置");
+      }
+    } catch (err) {
+      notes.push(`Codex: 读取 ~/.codex/config.toml 失败（${err instanceof Error ? err.message : String(err)}）`);
+    }
+
+    // 2. Non-destructively read ~/.claude/settings.json
+    try {
+      const claudeSettingsPath = path.join(os.homedir(), ".claude", "settings.json");
+      if (fs.existsSync(claudeSettingsPath)) {
+        const raw = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8")) as Record<
+          string,
+          unknown
+        >;
+        const envObj =
+          raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+            ? (raw.env as Record<string, unknown>)
+            : {};
+        const baseUrl = asTrimmedString(envObj.ANTHROPIC_BASE_URL);
+        const apiKey =
+          asTrimmedString(envObj.ANTHROPIC_AUTH_TOKEN) ||
+          asTrimmedString(envObj.ANTHROPIC_API_KEY);
+        const haiku = asTrimmedString(envObj.ANTHROPIC_DEFAULT_HAIKU_MODEL);
+        const sonnet = asTrimmedString(envObj.ANTHROPIC_DEFAULT_SONNET_MODEL);
+        const opus = asTrimmedString(envObj.ANTHROPIC_DEFAULT_OPUS_MODEL);
+        const primaryModel = asTrimmedString(envObj.ANTHROPIC_MODEL) || sonnet || opus || haiku;
+
+        if (baseUrl || apiKey || primaryModel) {
+          const saved = this.upsertImportedProfile({
+            harness: "claude",
+            name: "本机 Claude (settings.json)",
+            useSystemDefault: false,
+            baseUrl,
+            apiKey,
+            model: primaryModel,
+            reasoningEffort: normalizeEffort(raw.effortLevel),
+            extraModels: haiku || sonnet || opus ? { haiku, sonnet, opus } : undefined,
+            wireApi: "anthropic",
+          });
+          importedMap.set(saved.id, saved);
+          const proxyHint = baseUrl.includes("127.0.0.1") || baseUrl.includes("localhost")
+            ? "（本地代理地址）"
+            : "";
+          notes.push(
+            `Claude: 已从 ~/.claude/settings.json 导入「${saved.name}」（baseUrl=${saved.baseUrl || "默认"}${proxyHint}, model=${saved.model || "默认"}, 凭据=${saved.apiKey ? "已读取" : "未发现"}）`
+          );
+        } else {
+          notes.push("Claude: ~/.claude/settings.json 中未发现自定义 env Provider");
+        }
+      } else {
+        notes.push("Claude: 未发现 ~/.claude/settings.json");
+      }
+    } catch (err) {
+      notes.push(`Claude: 读取 ~/.claude/settings.json 失败（${err instanceof Error ? err.message : String(err)}）`);
+    }
+
+    // 3. Non-destructively read ~/.cc-switch/cc-switch.db active claude & codex entries
+    try {
+      const ccSwitchDbPath = path.join(os.homedir(), ".cc-switch", "cc-switch.db");
+      if (fs.existsSync(ccSwitchDbPath)) {
+        const sqliteBin = resolveSqliteBinary();
+        if (!sqliteBin) {
+          notes.push("cc-switch: 检测到 ~/.cc-switch/cc-switch.db，但系统未安装 sqlite3 命令");
+        } else {
+          const sql =
+            "SELECT id, app_type, name, is_current, settings_config FROM providers WHERE app_type IN ('claude', 'codex') AND is_current = 1 ORDER BY sort_index ASC;";
+          const rawJson = execFileSync(sqliteBin, ["-readonly", "-json", ccSwitchDbPath, sql], {
+            encoding: "utf8",
+            timeout: 5000,
+            maxBuffer: 4 * 1024 * 1024,
+          }).trim();
+
+          const rows = rawJson ? (JSON.parse(rawJson) as CcSwitchRow[]) : [];
+          let ccCount = 0;
+
+          for (const row of rows) {
+            if (!row.settings_config) continue;
+            let sc: Record<string, unknown>;
+            try {
+              const parsed = JSON.parse(row.settings_config) as unknown;
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+              sc = parsed as Record<string, unknown>;
+            } catch {
+              continue;
+            }
+
+            const rowLabel = asTrimmedString(row.name) || row.id;
+            if (row.app_type === "claude") {
+              const envObj =
+                sc.env && typeof sc.env === "object" && !Array.isArray(sc.env)
+                  ? (sc.env as Record<string, unknown>)
+                  : {};
+              const baseUrl = asTrimmedString(envObj.ANTHROPIC_BASE_URL);
+              const apiKey =
+                asTrimmedString(envObj.ANTHROPIC_AUTH_TOKEN) ||
+                asTrimmedString(envObj.ANTHROPIC_API_KEY);
+              const haiku = asTrimmedString(envObj.ANTHROPIC_DEFAULT_HAIKU_MODEL);
+              const sonnet = asTrimmedString(envObj.ANTHROPIC_DEFAULT_SONNET_MODEL);
+              const opus = asTrimmedString(envObj.ANTHROPIC_DEFAULT_OPUS_MODEL);
+              const model = asTrimmedString(envObj.ANTHROPIC_MODEL) || sonnet || opus || haiku;
+
+              if (baseUrl || apiKey || model) {
+                const saved = this.upsertImportedProfile({
+                  harness: "claude",
+                  name: `${rowLabel} (cc-switch)`,
+                  useSystemDefault: false,
+                  baseUrl,
+                  apiKey,
+                  model,
+                  reasoningEffort: normalizeEffort(sc.effortLevel),
+                  extraModels: haiku || sonnet || opus ? { haiku, sonnet, opus } : undefined,
+                  wireApi: "anthropic",
+                });
+                importedMap.set(saved.id, saved);
+                ccCount += 1;
+                notes.push(
+                  `cc-switch [claude]: 已导入当前启用配置「${saved.name}」（baseUrl=${saved.baseUrl || "默认"}, model=${saved.model || "默认"}, 凭据=${saved.apiKey ? "已读取" : "未发现"}）`
+                );
+              }
+            } else if (row.app_type === "codex") {
+              const configToml = typeof sc.config === "string" ? sc.config : "";
+              const authObj =
+                sc.auth && typeof sc.auth === "object" && !Array.isArray(sc.auth)
+                  ? (sc.auth as Record<string, unknown>)
+                  : null;
+              const extracted = extractCodexConfigFromToml(configToml, authObj);
+
+              if (extracted.baseUrl || extracted.apiKey || extracted.model) {
+                const saved = this.upsertImportedProfile({
+                  harness: "codex",
+                  name: `${rowLabel} (cc-switch)`,
+                  useSystemDefault: false,
+                  baseUrl: extracted.baseUrl,
+                  apiKey: extracted.apiKey,
+                  model: extracted.model,
+                  reasoningEffort: extracted.reasoningEffort,
+                  wireApi: extracted.wireApi,
+                });
+                importedMap.set(saved.id, saved);
+                ccCount += 1;
+                notes.push(
+                  `cc-switch [codex]: 已导入/合并当前启用配置「${saved.name}」（baseUrl=${saved.baseUrl || "默认"}, model=${saved.model || "默认"}, 凭据=${saved.apiKey ? "已读取" : "未发现"}）`
+                );
+              }
+            }
+          }
+
+          if (ccCount === 0) {
+            notes.push("cc-switch: 已扫描 ~/.cc-switch/cc-switch.db，未发现活跃的 claude/codex 条目");
+          }
+        }
+      }
+    } catch (err) {
+      notes.push(`cc-switch: 读取 ~/.cc-switch/cc-switch.db 失败（${err instanceof Error ? err.message : String(err)}）`);
+    }
+
+    // 4. Check Antigravity (agy) OAuth status and create/update profile
+    try {
+      const agyDetection = await this.runners.agy.detect();
+      const oauthReady = hasAgyOAuthToken();
+      if (agyDetection.installed || oauthReady) {
+        const saved = this.upsertImportedProfile({
+          preferredId: "agy-system",
+          harness: "agy",
+          name: "Antigravity (本机 OAuth)",
+          useSystemDefault: true,
+          baseUrl: "",
+          apiKey: "",
+          model: "",
+          reasoningEffort: "",
+          wireApi: "agy-oauth",
+          agyMode: "auto",
+        });
+        importedMap.set(saved.id, saved);
+        notes.push(
+          oauthReady
+            ? `Antigravity: 已检测到本机 OAuth 凭证并更新「${saved.name}」`
+            : `Antigravity: 已检测到 agy CLI，但尚未登录 OAuth（请运行 agy login）`
+        );
+      } else {
+        notes.push("Antigravity: 未检测到 agy CLI 或本机 OAuth 凭证");
+      }
+    } catch (err) {
+      notes.push(`Antigravity: 检测失败（${err instanceof Error ? err.message : String(err)}）`);
+    }
+
+    return {
+      imported: Array.from(importedMap.values()),
+      notes,
+    };
+  }
+
+  async runWithHarness(
+    harness: HarnessId,
+    activeIds: Record<HarnessId, string>,
+    req: Omit<HarnessRunRequest, "provider">
+  ): Promise<HarnessRunResult> {
+    const provider = this.getActiveProvider(harness, activeIds);
+    const runner = this.runners[harness];
+    if (!runner) {
+      throw new Error(`不支持的 Harness: ${harness}`);
+    }
+    return runner.run({
+      ...req,
+      provider,
+    });
+  }
+
+  async testProvider(providerId: string, workspaceDir: string): Promise<ProviderTestResult> {
+    const provider = this.getProvider(providerId);
+    if (!provider) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: `未找到 Provider: ${providerId}`,
+      };
+    }
+
+    const runner = this.runners[provider.harness];
+    if (!runner) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: `不支持的 Harness: ${provider.harness}`,
+      };
+    }
+
+    const started = Date.now();
+    try {
+      const res = await runner.run({
+        provider,
+        workspaceDir,
+        prompt: "请只回复两个字：联通",
+        sandboxMode: "read-only",
+        networkAccess: false,
+        timeoutMs: 30_000,
+        ephemeral: true,
+      });
+      const preview = res.reply.replace(/\s+/g, " ").trim().slice(0, 120);
+      return {
+        ok: true,
+        latencyMs: Date.now() - started,
+        replyPreview: preview || "(空响应)",
+      };
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        error: redactSecret(rawMsg, provider.apiKey).slice(0, 500),
+      };
+    }
+  }
+}

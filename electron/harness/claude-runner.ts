@@ -1,0 +1,521 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { HarnessDetection, HarnessId, ProviderProfile } from "../../shared/types.js";
+import { buildRichPath } from "./codex-runner.js";
+import type { HarnessRunRequest, HarnessRunResult, IHarnessRunner } from "./interface.js";
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveClaudeBinary(): string | null {
+  const home = os.homedir();
+  const fixedCandidates = [
+    path.join(home, ".local", "bin", "claude"),
+    "/opt/homebrew/bin/claude",
+    "/usr/local/bin/claude",
+  ];
+  for (const candidate of fixedCandidates) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
+  const pathDirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const fallbackShims: string[] = [];
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, "claude");
+    if (!isExecutableFile(candidate)) continue;
+    if (dir.includes(".cmuxterm") || dir.includes("cmux-cli-shims")) {
+      fallbackShims.push(candidate);
+      continue;
+    }
+    return candidate;
+  }
+  return fallbackShims[0] ?? null;
+}
+
+function redactSecret(text: string, secret?: string): string {
+  if (!secret || secret.length < 4) return text;
+  return text.split(secret).join("[REDACTED]");
+}
+
+interface SubprocessOutput {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+function spawnCommand(
+  binary: string,
+  args: string[],
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    stdinText?: string;
+    timeoutMs: number;
+  }
+): Promise<SubprocessOutput> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 2000);
+      killTimer.unref?.();
+    }, Math.max(1000, options.timeoutMs));
+    timer.unref?.();
+
+    const cleanupTimers = () => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      reject(err);
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve({ code, signal, stdout, stderr, timedOut });
+    });
+
+    if (options.stdinText !== undefined) {
+      child.stdin.on("error", () => {
+        // Child may exit early before reading stdin
+      });
+      child.stdin.end(options.stdinText, "utf8");
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+function formatPromptWithImages(prompt: string, imagePaths?: string[]): string {
+  if (!imagePaths?.length) return prompt;
+  const resolved = imagePaths.map((p) => path.resolve(p));
+  const imageSection = [
+    "[附带图片文件 - 如需查看图片内容请使用 Read 工具读取以下绝对路径]",
+    ...resolved.map((p) => `- ${p}`),
+  ].join("\n");
+  return `${prompt}\n\n${imageSection}`;
+}
+
+interface ParsedClaudeJson {
+  reply: string;
+  sessionId: string | null;
+  isError: boolean;
+  errorMessage: string | null;
+}
+
+function extractClaudeRecord(obj: Record<string, unknown>): ParsedClaudeJson {
+  const sessionId =
+    typeof obj.session_id === "string" && obj.session_id
+      ? obj.session_id
+      : typeof obj.sessionId === "string" && obj.sessionId
+        ? obj.sessionId
+        : null;
+
+  const isError = obj.is_error === true || obj.subtype === "error";
+  const resultText =
+    typeof obj.result === "string"
+      ? obj.result
+      : typeof obj.response === "string"
+        ? obj.response
+        : typeof obj.text === "string"
+          ? obj.text
+          : "";
+
+  const errorText =
+    typeof obj.error === "string"
+      ? obj.error
+      : isError && resultText
+        ? resultText
+        : null;
+
+  return {
+    reply: resultText.trim(),
+    sessionId,
+    isError,
+    errorMessage: errorText,
+  };
+}
+
+function parseClaudeOutput(stdout: string): ParsedClaudeJson {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return { reply: "", sessionId: null, isError: false, errorMessage: null };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return extractClaudeRecord(parsed as Record<string, unknown>);
+    }
+    if (Array.isArray(parsed)) {
+      for (let i = parsed.length - 1; i >= 0; i -= 1) {
+        const entry = parsed[i];
+        if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          const rec = entry as Record<string, unknown>;
+          if (rec.type === "result" || typeof rec.result === "string") {
+            return extractClaudeRecord(rec);
+          }
+        }
+      }
+    }
+  } catch {
+    // Try scanning line-by-line from the end for a JSON result line
+    const lines = trimmed.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line.startsWith("{") || !line.endsWith("}")) continue;
+      try {
+        const rec = JSON.parse(line) as unknown;
+        if (rec && typeof rec === "object" && !Array.isArray(rec)) {
+          return extractClaudeRecord(rec as Record<string, unknown>);
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  return { reply: trimmed, sessionId: null, isError: false, errorMessage: null };
+}
+
+export class ClaudeRunner implements IHarnessRunner {
+  readonly harness: HarnessId = "claude";
+  private readonly isolatedRoot: string;
+
+  constructor(isolatedRoot?: string) {
+    this.isolatedRoot =
+      isolatedRoot ?? path.join(os.homedir(), ".wechat-agent-studio", "isolated");
+  }
+
+  async detect(): Promise<HarnessDetection> {
+    const binaryPath = resolveClaudeBinary();
+    if (!binaryPath) {
+      return {
+        harness: "claude",
+        installed: false,
+        binaryPath: null,
+        version: null,
+        authNote: "未检测到 claude CLI（请确认已安装至 ~/.local/bin/claude 或 PATH）",
+      };
+    }
+
+    let version: string | null = null;
+    try {
+      const env: NodeJS.ProcessEnv = { ...process.env, PATH: buildRichPath(process.env.PATH) };
+      delete env.CLAUDECODE;
+      delete env.CLAUDE_CODE_ENTRYPOINT;
+      const res = await spawnCommand(binaryPath, ["--version"], {
+        cwd: os.homedir(),
+        env,
+        timeoutMs: 5000,
+      });
+      const firstLine = (res.stdout || res.stderr)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean);
+      version = firstLine ?? null;
+    } catch {
+      version = null;
+    }
+
+    let authNote = "未检测到 ~/.claude/settings.json，可使用独立 Provider 配置";
+    const settingsPath = path.join(os.homedir(), ".claude", "settings.json");
+    if (fs.existsSync(settingsPath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+        const envObj =
+          raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+            ? (raw.env as Record<string, unknown>)
+            : {};
+        const baseUrl =
+          typeof envObj.ANTHROPIC_BASE_URL === "string" ? envObj.ANTHROPIC_BASE_URL.trim() : "";
+        const hasToken = Boolean(
+          (typeof envObj.ANTHROPIC_AUTH_TOKEN === "string" && envObj.ANTHROPIC_AUTH_TOKEN.trim()) ||
+            (typeof envObj.ANTHROPIC_API_KEY === "string" && envObj.ANTHROPIC_API_KEY.trim())
+        );
+        if (baseUrl) {
+          authNote = `已检测到 ~/.claude/settings.json（${baseUrl}${hasToken ? "，含认证凭据" : ""}）`;
+        } else if (hasToken) {
+          authNote = "已检测到 ~/.claude/settings.json 认证凭据";
+        } else {
+          authNote = "已检测到 ~/.claude/settings.json（使用默认 Anthropic 或本机登录）";
+        }
+      } catch {
+        authNote = "已检测到 ~/.claude/settings.json（解析失败，可使用独立 Provider）";
+      }
+    }
+
+    return {
+      harness: "claude",
+      installed: true,
+      binaryPath,
+      version,
+      authNote,
+    };
+  }
+
+  private buildIsolatedEnvOverrides(provider: ProviderProfile): Record<string, string> {
+    const overrides: Record<string, string> = {};
+    if (provider.baseUrl?.trim()) {
+      overrides.ANTHROPIC_BASE_URL = provider.baseUrl.trim();
+    }
+    if (provider.apiKey?.trim()) {
+      overrides.ANTHROPIC_AUTH_TOKEN = provider.apiKey.trim();
+      overrides.ANTHROPIC_API_KEY = provider.apiKey.trim();
+    }
+
+    const primaryModel = provider.model?.trim() || "";
+    if (primaryModel) {
+      overrides.ANTHROPIC_MODEL = primaryModel;
+    }
+
+    const haiku = provider.extraModels?.haiku?.trim() || primaryModel;
+    const sonnet = provider.extraModels?.sonnet?.trim() || primaryModel;
+    const opus = provider.extraModels?.opus?.trim() || primaryModel;
+
+    if (haiku) {
+      overrides.ANTHROPIC_DEFAULT_HAIKU_MODEL = haiku;
+      overrides.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME = haiku;
+    }
+    if (sonnet) {
+      overrides.ANTHROPIC_DEFAULT_SONNET_MODEL = sonnet;
+      overrides.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = sonnet;
+    }
+    if (opus) {
+      overrides.ANTHROPIC_DEFAULT_OPUS_MODEL = opus;
+      overrides.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME = opus;
+    }
+
+    return overrides;
+  }
+
+  private writeIsolatedSettingsFile(
+    provider: ProviderProfile,
+    envOverrides: Record<string, string>
+  ): string | null {
+    let extraSettings: Record<string, unknown> = {};
+    if (provider.extraSettingsJson?.trim()) {
+      try {
+        const parsed = JSON.parse(provider.extraSettingsJson) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          extraSettings = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore malformed extraSettingsJson
+      }
+    }
+
+    const hasEnv = Object.keys(envOverrides).length > 0;
+    const hasExtra = Object.keys(extraSettings).length > 0;
+    if (!hasEnv && !hasExtra) return null;
+
+    const safeId = provider.id.replace(/[^a-zA-Z0-9._-]/g, "_") || "custom";
+    const isolatedDir = path.join(this.isolatedRoot, "claude", safeId);
+    fs.mkdirSync(isolatedDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(isolatedDir, 0o700);
+
+    const existingExtraEnv =
+      extraSettings.env && typeof extraSettings.env === "object" && !Array.isArray(extraSettings.env)
+        ? (extraSettings.env as Record<string, unknown>)
+        : {};
+
+    const merged: Record<string, unknown> = {
+      ...extraSettings,
+      ...(hasEnv || Object.keys(existingExtraEnv).length > 0
+        ? { env: { ...existingExtraEnv, ...envOverrides } }
+        : {}),
+    };
+
+    const settingsPath = path.join(isolatedDir, "settings.json");
+    fs.writeFileSync(settingsPath, `${JSON.stringify(merged, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.chmodSync(settingsPath, 0o600);
+    return settingsPath;
+  }
+
+  private buildArgs(
+    req: HarnessRunRequest,
+    settingsFilePath: string | null,
+    resumeSessionId: string | null
+  ): string[] {
+    const args: string[] = ["-p", "--output-format", "json"];
+
+    if (req.sandboxMode === "read-only") {
+      args.push("--permission-mode", "plan");
+    } else {
+      args.push("--permission-mode", "acceptEdits");
+      args.push("--allowedTools", "Read,Glob,Grep,Edit,Write,Bash");
+    }
+
+    args.push("--add-dir", req.workspaceDir);
+
+    if (settingsFilePath) {
+      args.push("--settings", settingsFilePath);
+    }
+    if (req.provider.model?.trim()) {
+      args.push("--model", req.provider.model.trim());
+    }
+    if (req.provider.reasoningEffort) {
+      args.push("--effort", req.provider.reasoningEffort);
+    }
+    if (req.ephemeral) {
+      args.push("--no-session-persistence");
+    } else if (resumeSessionId) {
+      args.push("--resume", resumeSessionId);
+    }
+
+    return args;
+  }
+
+  private async runOnce(
+    binaryPath: string,
+    req: HarnessRunRequest,
+    env: NodeJS.ProcessEnv,
+    settingsFilePath: string | null,
+    resumeSessionId: string | null
+  ): Promise<{ reply: string; sessionId: string | null }> {
+    const args = this.buildArgs(req, settingsFilePath, resumeSessionId);
+    const stdinPrompt = formatPromptWithImages(req.prompt, req.imagePaths);
+
+    const res = await spawnCommand(binaryPath, args, {
+      cwd: req.workspaceDir,
+      env,
+      stdinText: stdinPrompt,
+      timeoutMs: req.timeoutMs,
+    });
+
+    if (res.timedOut) {
+      throw new Error(`Claude Code CLI 执行超时（>${Math.round(req.timeoutMs / 1000)}s）`);
+    }
+
+    const parsed = parseClaudeOutput(res.stdout);
+    if (parsed.isError) {
+      const detail = redactSecret(
+        parsed.errorMessage || parsed.reply || res.stderr || "Claude Code 返回错误",
+        req.provider.apiKey
+      ).slice(0, 800);
+      throw new Error(`Claude Code CLI 错误: ${detail}`);
+    }
+
+    if (res.code !== 0) {
+      const detail = redactSecret((res.stderr || res.stdout).trim(), req.provider.apiKey).slice(
+        0,
+        800
+      );
+      throw new Error(
+        `Claude Code CLI 退出码 ${res.code ?? "null"}${detail ? `: ${detail}` : ""}`
+      );
+    }
+
+    return {
+      reply: parsed.reply,
+      sessionId: parsed.sessionId ?? resumeSessionId,
+    };
+  }
+
+  async run(req: HarnessRunRequest): Promise<HarnessRunResult> {
+    const binaryPath = resolveClaudeBinary();
+    if (!binaryPath) {
+      throw new Error("未找到 claude CLI 可执行文件，请先安装 Claude Code。");
+    }
+
+    const started = Date.now();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: buildRichPath(process.env.PATH),
+      ...(req.extraEnv ?? {}),
+    };
+    delete env.CLAUDECODE;
+    delete env.CLAUDE_CODE_ENTRYPOINT;
+
+    let settingsFilePath: string | null = null;
+    if (!req.provider.useSystemDefault) {
+      const overrides = this.buildIsolatedEnvOverrides(req.provider);
+      Object.assign(env, overrides);
+      // Also layer overrides via a 0600 --settings file so ~/.claude/settings.json
+      // (e.g. a local proxy URL) cannot shadow this provider's isolated env vars,
+      // while never modifying ~/.claude/settings.json or putting keys in argv.
+      settingsFilePath = this.writeIsolatedSettingsFile(req.provider, overrides);
+    } else if (req.provider.extraSettingsJson?.trim()) {
+      settingsFilePath = this.writeIsolatedSettingsFile(req.provider, {});
+    }
+
+    const wantResume = Boolean(req.sessionId && !req.ephemeral);
+    if (wantResume && req.sessionId) {
+      try {
+        const resumed = await this.runOnce(binaryPath, req, env, settingsFilePath, req.sessionId);
+        return {
+          reply: resumed.reply,
+          sessionId: resumed.sessionId,
+          elapsedMs: Date.now() - started,
+          harness: "claude",
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("超时")) {
+          throw err;
+        }
+        // Automatically retry once as a fresh session on resume failure
+      }
+    }
+
+    const fresh = await this.runOnce(binaryPath, req, env, settingsFilePath, null);
+    return {
+      reply: fresh.reply,
+      sessionId: req.ephemeral ? null : fresh.sessionId,
+      elapsedMs: Date.now() - started,
+      harness: "claude",
+    };
+  }
+}

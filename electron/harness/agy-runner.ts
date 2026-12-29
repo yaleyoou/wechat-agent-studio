@@ -1,0 +1,440 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { HarnessDetection, HarnessId } from "../../shared/types.js";
+import { buildRichPath } from "./codex-runner.js";
+import type { HarnessRunRequest, HarnessRunResult, IHarnessRunner } from "./interface.js";
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveAgyBinary(): string | null {
+  const home = os.homedir();
+  const fixedCandidates = [
+    path.join(home, ".local", "bin", "agy"),
+    "/Applications/cmux.app/Contents/Resources/bin/agy",
+    "/opt/homebrew/bin/agy",
+    "/usr/local/bin/agy",
+  ];
+  for (const candidate of fixedCandidates) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
+  const pathDirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const fallbackShims: string[] = [];
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, "agy");
+    if (!isExecutableFile(candidate)) continue;
+    if (dir.includes(".cmuxterm") || dir.includes("cmux-cli-shims")) {
+      fallbackShims.push(candidate);
+      continue;
+    }
+    return candidate;
+  }
+  return fallbackShims[0] ?? null;
+}
+
+export function hasAgyOAuthToken(): boolean {
+  const tokenPath = path.join(
+    os.homedir(),
+    ".gemini",
+    "antigravity-cli",
+    "antigravity-oauth-token"
+  );
+  try {
+    const stat = fs.statSync(tokenPath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+interface SubprocessOutput {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+function spawnCommand(
+  binary: string,
+  args: string[],
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+  }
+): Promise<SubprocessOutput> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 2000);
+      killTimer.unref?.();
+    }, Math.max(1000, options.timeoutMs));
+    timer.unref?.();
+
+    const cleanupTimers = () => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      reject(err);
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve({ code, signal, stdout, stderr, timedOut });
+    });
+  });
+}
+
+function formatPromptWithImages(prompt: string, imagePaths?: string[]): string {
+  if (!imagePaths?.length) return prompt;
+  const resolved = imagePaths.map((p) => path.resolve(p));
+  const imageSection = [
+    "[附带图片文件 - 如需查看图片内容请读取以下绝对路径]",
+    ...resolved.map((p) => `- ${p}`),
+  ].join("\n");
+  return `${prompt}\n\n${imageSection}`;
+}
+
+interface ParsedAgyJson {
+  reply: string;
+  sessionId: string | null;
+  isError: boolean;
+  errorMessage: string | null;
+}
+
+function extractAgyRecord(obj: Record<string, unknown>): ParsedAgyJson {
+  const sessionId =
+    typeof obj.conversation_id === "string" && obj.conversation_id
+      ? obj.conversation_id
+      : typeof obj.conversationId === "string" && obj.conversationId
+        ? obj.conversationId
+        : typeof obj.session_id === "string" && obj.session_id
+          ? obj.session_id
+          : typeof obj.sessionId === "string" && obj.sessionId
+            ? obj.sessionId
+            : null;
+
+  const rawReply =
+    typeof obj.response === "string"
+      ? obj.response
+      : typeof obj.result === "string"
+        ? obj.result
+        : typeof obj.text === "string"
+          ? obj.text
+          : typeof obj.output === "string"
+            ? obj.output
+            : typeof obj.message === "string"
+              ? obj.message
+              : "";
+
+  const status = typeof obj.status === "string" ? obj.status.toUpperCase() : "";
+  const hasExplicitError =
+    obj.is_error === true ||
+    (typeof obj.error === "string" && obj.error.trim().length > 0) ||
+    (status !== "" && status !== "SUCCESS" && status !== "OK");
+
+  const errorMessage =
+    typeof obj.error === "string" && obj.error.trim()
+      ? obj.error.trim()
+      : hasExplicitError
+        ? rawReply.trim() || `status=${status || "ERROR"}`
+        : null;
+
+  return {
+    reply: rawReply.trim(),
+    sessionId,
+    isError: hasExplicitError,
+    errorMessage,
+  };
+}
+
+function parseAgyOutput(stdout: string): ParsedAgyJson {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return { reply: "", sessionId: null, isError: false, errorMessage: null };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return extractAgyRecord(parsed as Record<string, unknown>);
+    }
+  } catch {
+    // Scan lines backwards for a JSON object if banner/log text preceded JSON output
+    const lines = trimmed.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line.startsWith("{") || !line.endsWith("}")) continue;
+      try {
+        const rec = JSON.parse(line) as unknown;
+        if (rec && typeof rec === "object" && !Array.isArray(rec)) {
+          return extractAgyRecord(rec as Record<string, unknown>);
+        }
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  // Graceful fallback to plain stdout text
+  return { reply: trimmed, sessionId: null, isError: false, errorMessage: null };
+}
+
+function looksLikeSharedServerError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("shared server") ||
+    lower.includes("cli server") ||
+    lower.includes("language server") ||
+    lower.includes("connection refused") ||
+    lower.includes("failed to connect to server")
+  );
+}
+
+export class AgyRunner implements IHarnessRunner {
+  readonly harness: HarnessId = "agy";
+
+  async detect(): Promise<HarnessDetection> {
+    const binaryPath = resolveAgyBinary();
+    if (!binaryPath) {
+      return {
+        harness: "agy",
+        installed: false,
+        binaryPath: null,
+        version: null,
+        authNote: "未检测到 agy CLI（请确认已安装至 ~/.local/bin/agy 或 PATH）",
+      };
+    }
+
+    let version: string | null = null;
+    const env = { ...process.env, PATH: buildRichPath(process.env.PATH) };
+    try {
+      const verRes = await spawnCommand(binaryPath, ["--version"], {
+        cwd: os.homedir(),
+        env,
+        timeoutMs: 5000,
+      });
+      const firstLine = (verRes.stdout || verRes.stderr)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean);
+      if (verRes.code === 0 && firstLine && !firstLine.toLowerCase().startsWith("usage")) {
+        version = firstLine;
+      } else {
+        const helpRes = await spawnCommand(binaryPath, ["--help"], {
+          cwd: os.homedir(),
+          env,
+          timeoutMs: 5000,
+        });
+        if (helpRes.code === 0 || (helpRes.stdout || helpRes.stderr).includes("Usage of agy")) {
+          version = "installed";
+        }
+      }
+    } catch {
+      version = null;
+    }
+
+    const oauthReady = hasAgyOAuthToken();
+    const authNote = oauthReady
+      ? "已检测到 Antigravity 本机 OAuth 凭证（~/.gemini/antigravity-cli/antigravity-oauth-token）"
+      : "未检测到 Antigravity OAuth 凭证，请先在终端运行 `agy login`";
+
+    return {
+      harness: "agy",
+      installed: true,
+      binaryPath,
+      version,
+      authNote,
+    };
+  }
+
+  private buildArgs(
+    req: HarnessRunRequest,
+    resumeSessionId: string | null,
+    useNoServer: boolean
+  ): string[] {
+    const mode = req.provider.agyMode || (req.sandboxMode === "read-only" ? "plan" : "auto");
+    const timeoutSec = Math.max(5, Math.ceil(req.timeoutMs / 1000));
+    const args: string[] = [
+      "--output-format",
+      "json",
+      "--mode",
+      mode,
+      "--add-dir",
+      req.workspaceDir,
+      "--print-timeout",
+      `${timeoutSec}s`,
+    ];
+
+    if (useNoServer) {
+      args.push("--no-server");
+    }
+    if (req.sandboxMode === "read-only") {
+      args.push("--sandbox");
+    }
+    if (req.provider.model?.trim()) {
+      args.push("--model", req.provider.model.trim());
+    }
+    if (req.provider.reasoningEffort) {
+      args.push("--effort", req.provider.reasoningEffort);
+    }
+    if (resumeSessionId) {
+      args.push("--resume", resumeSessionId);
+    }
+    if (req.provider.extraSettingsJson?.trim()) {
+      args.push("--settings", req.provider.extraSettingsJson.trim());
+    }
+
+    // In Go's flag package, `-p` / `--print` consumes a string argument;
+    // passing `--print=<prompt>` ensures prompts starting with `-` or containing newlines are never misparsed.
+    const finalPrompt = formatPromptWithImages(req.prompt, req.imagePaths);
+    args.push(`--print=${finalPrompt}`);
+    return args;
+  }
+
+  private async runOnce(
+    binaryPath: string,
+    req: HarnessRunRequest,
+    env: NodeJS.ProcessEnv,
+    resumeSessionId: string | null,
+    useNoServer: boolean
+  ): Promise<{ reply: string; sessionId: string | null }> {
+    const args = this.buildArgs(req, resumeSessionId, useNoServer);
+    const res = await spawnCommand(binaryPath, args, {
+      cwd: req.workspaceDir,
+      env,
+      timeoutMs: req.timeoutMs,
+    });
+
+    if (res.timedOut) {
+      throw new Error(`Antigravity CLI (agy) 执行超时（>${Math.round(req.timeoutMs / 1000)}s）`);
+    }
+
+    const parsed = parseAgyOutput(res.stdout);
+    if (parsed.isError) {
+      const detail = (parsed.errorMessage || res.stderr || res.stdout).trim().slice(0, 800);
+      throw new Error(`Antigravity CLI (agy) 错误: ${detail}`);
+    }
+
+    if (res.code !== 0) {
+      const detail = (res.stderr || res.stdout).trim().slice(0, 800);
+      throw new Error(
+        `Antigravity CLI (agy) 退出码 ${res.code ?? "null"}${detail ? `: ${detail}` : ""}`
+      );
+    }
+
+    return {
+      reply: parsed.reply,
+      sessionId: parsed.sessionId ?? resumeSessionId,
+    };
+  }
+
+  private async runWithServerFallback(
+    binaryPath: string,
+    req: HarnessRunRequest,
+    env: NodeJS.ProcessEnv,
+    resumeSessionId: string | null
+  ): Promise<{ reply: string; sessionId: string | null }> {
+    try {
+      return await this.runOnce(binaryPath, req, env, resumeSessionId, false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("超时") && looksLikeSharedServerError(msg)) {
+        return await this.runOnce(binaryPath, req, env, resumeSessionId, true);
+      }
+      throw err;
+    }
+  }
+
+  async run(req: HarnessRunRequest): Promise<HarnessRunResult> {
+    const binaryPath = resolveAgyBinary();
+    if (!binaryPath) {
+      throw new Error("未找到 agy CLI 可执行文件，请先安装 Antigravity CLI。");
+    }
+
+    const started = Date.now();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: buildRichPath(process.env.PATH),
+      ...(req.extraEnv ?? {}),
+    };
+
+    const wantResume = Boolean(req.sessionId && !req.ephemeral);
+    if (wantResume && req.sessionId) {
+      try {
+        const resumed = await this.runWithServerFallback(binaryPath, req, env, req.sessionId);
+        return {
+          reply: resumed.reply,
+          sessionId: resumed.sessionId,
+          elapsedMs: Date.now() - started,
+          harness: "agy",
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("超时")) {
+          throw err;
+        }
+        // Automatically retry once as a fresh session on resume failure
+      }
+    }
+
+    const fresh = await this.runWithServerFallback(binaryPath, req, env, null);
+    return {
+      reply: fresh.reply,
+      sessionId: req.ephemeral ? null : fresh.sessionId,
+      elapsedMs: Date.now() - started,
+      harness: "agy",
+    };
+  }
+}
