@@ -349,7 +349,10 @@ export class AgyRunner implements IHarnessRunner {
     resumeSessionId: string | null,
     useNoServer: boolean
   ): string[] {
-    const mode = req.provider.agyMode || (req.sandboxMode === "read-only" ? "plan" : "auto");
+    const mode =
+      req.sandboxMode === "danger-full-access"
+        ? "auto"
+        : req.provider.agyMode || (req.sandboxMode === "read-only" ? "plan" : "auto");
     const timeoutSec = Math.max(5, Math.ceil(req.timeoutMs / 1000));
     const args: string[] = [
       "--output-format",
@@ -365,7 +368,9 @@ export class AgyRunner implements IHarnessRunner {
     if (useNoServer) {
       args.push("--no-server");
     }
-    if (req.sandboxMode === "read-only") {
+    if (req.sandboxMode === "danger-full-access") {
+      args.push("--dangerously-skip-permissions");
+    } else if (req.sandboxMode === "read-only") {
       args.push("--sandbox");
     }
     if (req.provider.model?.trim()) {

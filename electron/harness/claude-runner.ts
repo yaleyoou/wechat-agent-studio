@@ -468,7 +468,10 @@ export class ClaudeRunner implements IHarnessRunner {
   ): string[] {
     const args: string[] = ["-p", "--output-format", "json"];
 
-    if (req.sandboxMode === "read-only") {
+    if (req.sandboxMode === "danger-full-access") {
+      args.push("--dangerously-skip-permissions");
+      args.push("--permission-mode", "bypassPermissions");
+    } else if (req.sandboxMode === "read-only") {
       args.push("--permission-mode", "plan");
       args.push("--allowedTools", "Read");
     } else {

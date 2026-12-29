@@ -69,7 +69,12 @@
       "target": [
         "dir"
       ],
-      "identity": null
+      "identity": null,
+      "extendInfo": {
+        "NSScreenCaptureUsageDescription": "WeChat Agent Studio 需要屏幕录制权限，以便主人通过微信远程查看屏幕截图。",
+        "NSAppleEventsUsageDescription": "WeChat Agent Studio 需要自动化权限，以便主人通过微信远程操控本机应用与系统设置。",
+        "NSBluetoothAlwaysUsageDescription": "WeChat Agent Studio 需要蓝牙权限，以便主人通过微信查询或断开蓝牙设备。"
+      }
     }
   }
 }

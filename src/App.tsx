@@ -57,6 +57,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       agy: "",
     },
     sandboxMode: "workspace-write",
+    ownerFullAccess: true,
     networkAccess: true,
     allowAllDirect: false,
     allowDirectThreads: [],

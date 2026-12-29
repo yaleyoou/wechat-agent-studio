@@ -6,24 +6,30 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
   Eye,
   EyeOff,
+  FolderLock,
   Heart,
   Image as ImageIcon,
   Loader2,
   MessageCircle,
+  Monitor,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Send,
+  ShieldCheck,
   Sparkles,
+  Terminal,
   Volume2,
   X,
 } from "lucide-react";
 import type {
   AgentConfig,
+  MacPermissionsStatus,
   ThreadRole,
   WeChatChat,
   WeChatMoment,
@@ -242,6 +248,8 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   const [saving, setSaving] = useState(false);
   const [showImgKey, setShowImgKey] = useState(false);
   const [togglingOpenAtLogin, setTogglingOpenAtLogin] = useState(false);
+  const [macPerms, setMacPerms] = useState<MacPermissionsStatus | null>(null);
+  const [checkingPerms, setCheckingPerms] = useState(false);
 
   // Progressive disclosure states
   const [advancedTimingOpen, setAdvancedTimingOpen] = useState(false);
@@ -392,12 +400,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
       openAtLogin: undefined,
       desktopNotifications: undefined,
       notificationSound: undefined,
+      ownerFullAccess: undefined,
     };
     const nextRest = {
       ...agentConfig,
       openAtLogin: undefined,
       desktopNotifications: undefined,
       notificationSound: undefined,
+      ownerFullAccess: undefined,
     };
     if (JSON.stringify(prevRest) === JSON.stringify(nextRest)) {
       setDraft((cur) => ({
@@ -405,6 +415,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         openAtLogin: agentConfig.openAtLogin,
         desktopNotifications: agentConfig.desktopNotifications,
         notificationSound: agentConfig.notificationSound,
+        ownerFullAccess: agentConfig.ownerFullAccess,
       }));
       return;
     }
@@ -412,11 +423,62 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   }, [agentConfig]);
 
   const handleToggleDesktopSwitch = async (
-    field: "desktopNotifications" | "notificationSound",
+    field: "desktopNotifications" | "notificationSound" | "ownerFullAccess",
     next: boolean,
   ) => {
     setDraft((prev) => ({ ...prev, [field]: next }));
     await onUpdateAgentConfig({ [field]: next });
+  };
+
+  const refreshMacPermissions = useCallback(async () => {
+    if (!window.studio?.checkMacPermissions) return;
+    setCheckingPerms(true);
+    try {
+      const status = await window.studio.checkMacPermissions();
+      setMacPerms(status);
+    } catch {
+      // ignore
+    } finally {
+      setCheckingPerms(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (subTab !== "desktop") return;
+    void refreshMacPermissions();
+    const onFocus = () => void refreshMacPermissions();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [subTab, refreshMacPermissions]);
+
+  const handleRequestMacPermission = async (
+    kind: "screen" | "accessibility" | "fullDisk" | "automation",
+  ) => {
+    if (!window.studio?.requestMacPermission) {
+      onNotify("info", "预览模式：将打开 macOS 系统设置对应权限页");
+      return;
+    }
+    try {
+      const next = await window.studio.requestMacPermission(kind);
+      setMacPerms(next);
+      const label =
+        kind === "screen"
+          ? "屏幕录制"
+          : kind === "accessibility"
+            ? "辅助功能"
+            : kind === "fullDisk"
+              ? "完全磁盘访问权限"
+              : "自动化";
+      onNotify(
+        "info",
+        `已打开 macOS「${label}」设置页，请在列表中勾选 WeChat Agent Studio`,
+      );
+    } catch (err) {
+      onNotify(
+        "error",
+        `打开系统设置失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   };
 
   const handleTestNotification = async () => {
@@ -874,10 +936,10 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <div className="text-[13px] font-medium text-primary">
-                          沙箱权限模式
+                          好友沙箱权限模式
                         </div>
                         <div className="text-[12px] text-muted">
-                          控制本地 CLI 运行时的文件系统写入范围
+                          控制信任好友 (Friend) 的工作区写入范围；主人 (Owner) 默认在「生图与桌面」开启无沙箱全权模式
                         </div>
                       </div>
                       <div className="studio-segment">
@@ -2258,6 +2320,180 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   checked={Boolean(draft.openAtLogin)}
                   onChange={(next) => void handleToggleOpenAtLogin(next)}
                 />
+              </section>
+
+              {/* Owner Full Access & macOS System Permissions Card */}
+              <section className="studio-card overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ShieldCheck className="w-4 h-4 text-amber-tone shrink-0" />
+                    <span className="text-[13.5px] font-medium text-primary truncate">
+                      主人 (Owner) 操控本机与 macOS 系统授权
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshMacPermissions()}
+                    disabled={checkingPerms}
+                    className="studio-btn studio-btn-ghost h-7 px-2.5 text-[12px] shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingPerms ? "animate-spin" : ""}`} />
+                    <span>重新检测</span>
+                  </button>
+                </div>
+
+                <div className="px-5 py-2 divide-y divide-[var(--border-hairline)]">
+                  <SwitchRow
+                    title="主人 (Owner) 全权控制本机（Full Access）"
+                    desc="开启后，Owner 会话与后台 Subagent 免确认、无沙箱运行（Codex --dangerously-bypass-approvals-and-sandbox / Claude & AGY 跳过权限弹窗），且允许回传本机任意截图与文件；Friend / Guest 仍保持严格沙箱隔离（即时生效）"
+                    checked={draft.ownerFullAccess !== false}
+                    onChange={(v) => void handleToggleDesktopSwitch("ownerFullAccess", v)}
+                  />
+
+                  {(!macPerms || macPerms.platform === "darwin") && (
+                    <div className="py-3.5 space-y-2.5">
+                      <div className="text-[12.5px] text-muted leading-relaxed">
+                        macOS 要求为本应用一次性授予以下系统隐私权限，子进程（Codex / Claude / AGY）会自动继承，之后微信指挥操控电脑无需再弹窗授权：
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {/* Screen Recording */}
+                        <div className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <Monitor className="w-4 h-4 text-accent shrink-0" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[13px] font-medium text-primary">
+                                  屏幕录制
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                                    macPerms?.screenRecording === "granted"
+                                      ? "bg-[var(--emerald-soft)] text-emerald-tone"
+                                      : "bg-[var(--amber-soft)] text-amber-tone"
+                                  }`}
+                                >
+                                  {macPerms?.screenRecording === "granted" ? "已授权" : "未授权"}
+                                </span>
+                              </div>
+                              <div className="text-[12px] text-muted truncate mt-0.5">
+                                截屏、查看当前电脑画面
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestMacPermission("screen")}
+                            className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
+                          >
+                            <span>{macPerms?.screenRecording === "granted" ? "设置" : "去授权"}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        {/* Accessibility */}
+                        <div className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <Terminal className="w-4 h-4 text-accent shrink-0" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[13px] font-medium text-primary">
+                                  辅助功能
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                                    macPerms?.accessibility
+                                      ? "bg-[var(--emerald-soft)] text-emerald-tone"
+                                      : "bg-[var(--amber-soft)] text-amber-tone"
+                                  }`}
+                                >
+                                  {macPerms?.accessibility ? "已授权" : "未授权"}
+                                </span>
+                              </div>
+                              <div className="text-[12px] text-muted truncate mt-0.5">
+                                控制窗口、键盘快捷键与鼠标
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestMacPermission("accessibility")}
+                            className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
+                          >
+                            <span>{macPerms?.accessibility ? "设置" : "去授权"}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        {/* Full Disk Access */}
+                        <div className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <FolderLock className="w-4 h-4 text-accent shrink-0" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[13px] font-medium text-primary">
+                                  完全磁盘访问
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                                    macPerms?.fullDiskAccess
+                                      ? "bg-[var(--emerald-soft)] text-emerald-tone"
+                                      : "bg-[var(--amber-soft)] text-amber-tone"
+                                  }`}
+                                >
+                                  {macPerms?.fullDiskAccess ? "已授权" : "未授权"}
+                                </span>
+                              </div>
+                              <div className="text-[12px] text-muted truncate mt-0.5">
+                                免弹窗读写桌面、文稿与下载
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestMacPermission("fullDisk")}
+                            className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
+                          >
+                            <span>{macPerms?.fullDiskAccess ? "设置" : "去授权"}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        {/* Automation */}
+                        <div className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <Sparkles className="w-4 h-4 text-accent shrink-0" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[13px] font-medium text-primary">
+                                  自动化控制
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-surface-3 text-secondary">
+                                  按应用授权
+                                </span>
+                              </div>
+                              <div className="text-[12px] text-muted truncate mt-0.5">
+                                AppleScript 控制应用与系统设置
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestMacPermission("automation")}
+                            className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
+                          >
+                            <span>去设置</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="text-[12px] text-faint">
+                        提示：在系统设置中勾选「屏幕录制」或「完全磁盘访问」后，macOS 可能会提示重启一次 WeChat Agent Studio 才能生效。
+                      </p>
+                    </div>
+                  )}
+                </div>
               </section>
             </>
           )}

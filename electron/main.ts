@@ -2,17 +2,20 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   ipcMain,
   Menu,
   nativeImage,
   Notification,
   shell,
+  systemPreferences,
   Tray,
 } from "electron";
 import type {
@@ -24,6 +27,7 @@ import type {
   HarnessId,
   HubConfig,
   IncomingNotificationPayload,
+  MacPermissionsStatus,
   MessageFileActionResult,
   MessageFileInfoResult,
   ProviderProfile,
@@ -1814,6 +1818,114 @@ function registerIpcHandlers(): void {
     emitActivity("info", "system", flag ? "已开启登录系统时自动启动" : "已关闭登录系统时自动启动");
     return { ok: true, openAtLogin: flag };
   });
+
+  const readMacPermissionsStatus = (): MacPermissionsStatus => {
+    if (process.platform !== "darwin") {
+      return {
+        platform: process.platform,
+        screenRecording: "granted",
+        accessibility: true,
+        fullDiskAccess: true,
+      };
+    }
+
+    let screenRecording: MacPermissionsStatus["screenRecording"] = "unknown";
+    try {
+      const raw = systemPreferences.getMediaAccessStatus("screen");
+      if (
+        raw === "granted" ||
+        raw === "denied" ||
+        raw === "restricted" ||
+        raw === "not-determined"
+      ) {
+        screenRecording = raw;
+      }
+    } catch {
+      screenRecording = "unknown";
+    }
+
+    let accessibility = false;
+    try {
+      accessibility = systemPreferences.isTrustedAccessibilityClient(false);
+    } catch {
+      accessibility = false;
+    }
+
+    // Standard read-only probe of macOS FDA-protected user directories (never modifies anything)
+    let fullDiskAccess = false;
+    const fdaProbePaths = [
+      path.join(os.homedir(), "Library", "Safari"),
+      path.join(os.homedir(), "Library", "Messages"),
+    ];
+    for (const p of fdaProbePaths) {
+      try {
+        if (fs.existsSync(p)) {
+          fs.readdirSync(p);
+          fullDiskAccess = true;
+          break;
+        }
+      } catch {
+        // EPERM / EACCES means Full Disk Access is not granted
+      }
+    }
+
+    const appPath = app.isPackaged
+      ? path.resolve(process.execPath, "..", "..", "..")
+      : process.execPath;
+
+    return {
+      platform: process.platform,
+      screenRecording,
+      accessibility,
+      fullDiskAccess,
+      appPath,
+    };
+  };
+
+  ipcMain.handle("studio:checkMacPermissions", async () => readMacPermissionsStatus());
+
+  ipcMain.handle(
+    "studio:requestMacPermission",
+    async (_e, kind: "screen" | "accessibility" | "fullDisk" | "automation") => {
+      if (process.platform !== "darwin") {
+        return readMacPermissionsStatus();
+      }
+
+      if (kind === "screen") {
+        try {
+          // Official Electron API: triggers macOS Screen Recording registration & prompt
+          await desktopCapturer.getSources({
+            types: ["screen"],
+            thumbnailSize: { width: 1, height: 1 },
+          });
+        } catch {
+          // Expected if denied
+        }
+        await shell
+          .openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+          .catch(() => {});
+      } else if (kind === "accessibility") {
+        try {
+          systemPreferences.isTrustedAccessibilityClient(true);
+        } catch {
+          // Non-fatal
+        }
+        await shell
+          .openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+          .catch(() => {});
+      } else if (kind === "fullDisk") {
+        await shell
+          .openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+          .catch(() => {});
+      } else if (kind === "automation") {
+        await shell
+          .openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+          .catch(() => {});
+      }
+
+      return readMacPermissionsStatus();
+    }
+  );
 
   ipcMain.handle("studio:testNotification", async () => {
     maybeNotifyIncoming(

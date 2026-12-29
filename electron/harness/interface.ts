@@ -6,6 +6,7 @@ import type {
   ImageGenConfig,
   ProviderProfile,
   ProviderTestResult,
+  SandboxMode,
 } from "../../shared/types.js";
 
 export interface HarnessRunRequest {
@@ -14,7 +15,7 @@ export interface HarnessRunRequest {
   prompt: string;
   sessionId?: string | null;
   imagePaths?: string[];
-  sandboxMode: "workspace-write" | "read-only";
+  sandboxMode: SandboxMode;
   networkAccess: boolean;
   timeoutMs: number;
   ephemeral?: boolean;

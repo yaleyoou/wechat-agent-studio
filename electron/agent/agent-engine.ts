@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type {
   ActiveSubagentInfo,
@@ -12,6 +13,7 @@ import type {
   HarnessId,
   IncomingNotificationPayload,
   ProviderProfile,
+  SandboxMode,
   SendQuoteTarget,
   StickerEntry,
   ThreadMemoryEpisode,
@@ -97,7 +99,8 @@ interface ThreadIsolationContext {
   threadInbox: string;
   threadOutbox: string;
   mediaAllowedRoot: string | null;
-  sandboxMode: "workspace-write" | "read-only";
+  unrestrictedMediaPaths?: boolean;
+  sandboxMode: SandboxMode;
   networkAccess: boolean;
   allowMediaReturn: boolean;
   allowImageGen: boolean;
@@ -908,14 +911,16 @@ export class AgentEngine {
   ): ThreadIsolationContext {
     const threadKey = safeId(threadId);
     if (role === "owner") {
+      const fullAccess = cfg.ownerFullAccess !== false;
       return {
         role,
         runWorkspaceDir: this.workspaceDir,
         threadInbox: path.join(this.inboxDir, threadKey),
         threadOutbox: path.join(this.outboxDir, threadKey),
         mediaAllowedRoot: this.workspaceDir,
-        sandboxMode: cfg.sandboxMode || "workspace-write",
-        networkAccess: cfg.networkAccess !== false,
+        unrestrictedMediaPaths: fullAccess,
+        sandboxMode: fullAccess ? "danger-full-access" : (cfg.sandboxMode || "workspace-write"),
+        networkAccess: fullAccess ? true : cfg.networkAccess !== false,
         allowMediaReturn: true,
         allowImageGen: Boolean(cfg.imageGen?.enabled),
         extraEnv: this.resolveOwnerWxEnv(),
@@ -1325,9 +1330,19 @@ export class AgentEngine {
       const wxHint = accountId
         ? `当前 wx 命令：\`"${wxBin}"\`（活动账号：\`${accountId}\`，AGENT_WECHAT_URL / AGENT_WECHAT_TOKEN_FILE / AGENT_WECHAT_ACCOUNT 已自动注入，执行时无需额外加 --server-name，直接运行 \`"${wxBin}" --json ...\` 即可）。`
         : `当前 wx 命令：\`"${wxBin}"\`。`;
+      const fullAccessLines =
+        ctx.sandboxMode === "danger-full-access"
+          ? [
+              "- **本机全权操控已开启（Full Access / 无沙箱免确认）**：当前 CLI 进程已开放完整本机权限，可直接执行 Shell、AppleScript（`osascript`）、`screencapture`、蓝牙/网络/窗口/应用控制及任意目录文件读写，**无需向主人申请命令授权**。",
+              "- **本机截图与文件回传**：主人要求看屏幕/截屏或发电脑上任意文件时，可直接截屏保存到 `/tmp/was-screen-<时间戳>.png` 并通过 `[[IMAGE:/tmp/was-screen-<时间戳>.png]]` 回传，或通过 `[[FILE:/绝对路径]]` 发送本机文件。",
+              "- 若执行 `screencapture` 或 `System Events` 时被 macOS 系统级隐私权限拦住（如尚未在系统设置勾选「屏幕录制」或「辅助功能」），请直接简短告知主人在「WeChat Agent Studio → 自动化与朋友圈 → 生图与桌面 → macOS 本机操控授权」里一键开启对应开关即可。",
+            ]
+          : [
+              "- 当前对话对象是账号主人/管理员，拥有完整工作区与本机工具权限。",
+            ];
       return [
         "=== 当前会话权限级别：主人 (owner) ===",
-        "- 当前对话对象是账号主人/管理员，拥有完整工作区与本机工具权限。",
+        ...fullAccessLines,
         `- 可按主人明确要求使用 wx CLI 查阅其他聊天记录/朋友圈或跨会话发送消息；${wxHint}`,
         "- **写入/修改全局记忆（仅主人可用）**：除 `/remember <内容>`、`/memory`、`/reset` 快捷命令外，当主人在自然聊天中明确要求你「记住/写入记忆/改一下记忆/删掉某条记忆」时，直接在回复末尾附带以下控制标记（系统会自动写入 memory.md、同步所有会话，并在发送到微信前剥离标记，绝不暴露给聊天框）：",
         "  - 新增记忆：`[[REMEMBER:精炼明确的记忆内容]]`（可多条）",
@@ -1374,25 +1389,38 @@ export class AgentEngine {
 
   private isSafeWorkspaceFile(
     candidatePath: string,
-    opts: { allowedRoot?: string | null; allowMediaReturn?: boolean } = {}
+    opts: {
+      allowedRoot?: string | null;
+      allowMediaReturn?: boolean;
+      unrestrictedOwnerPaths?: boolean;
+    } = {}
   ): string | null {
     if (opts.allowMediaReturn === false || opts.allowedRoot === null) {
       return null;
     }
     try {
-      const raw = candidatePath.trim();
+      let raw = candidatePath.trim();
       if (!raw) return null;
+      if (opts.unrestrictedOwnerPaths) {
+        if (raw === "~") {
+          raw = os.homedir();
+        } else if (raw.startsWith("~/") || raw.startsWith(`~${path.sep}`)) {
+          raw = path.join(os.homedir(), raw.slice(2));
+        }
+      }
       const rootDir = opts.allowedRoot || this.workspaceDir;
       const target = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(rootDir, raw);
       const resolved = fs.realpathSync(target);
-      const allowedRootReal = fs.realpathSync(rootDir);
-      if (resolved !== allowedRootReal && !resolved.startsWith(allowedRootReal + path.sep)) {
-        return null;
-      }
-      if (fs.existsSync(this.toolsDir)) {
-        const toolsRoot = fs.realpathSync(this.toolsDir);
-        if (resolved === toolsRoot || resolved.startsWith(toolsRoot + path.sep)) {
+      if (!opts.unrestrictedOwnerPaths) {
+        const allowedRootReal = fs.realpathSync(rootDir);
+        if (resolved !== allowedRootReal && !resolved.startsWith(allowedRootReal + path.sep)) {
           return null;
+        }
+        if (fs.existsSync(this.toolsDir)) {
+          const toolsRoot = fs.realpathSync(this.toolsDir);
+          if (resolved === toolsRoot || resolved.startsWith(toolsRoot + path.sep)) {
+            return null;
+          }
         }
       }
       const base = path.basename(resolved).toLowerCase();
@@ -1510,6 +1538,7 @@ export class AgentEngine {
           const safePath = this.isSafeWorkspaceFile(rawVal, {
             allowedRoot: mediaAllowedRoot,
             allowMediaReturn,
+            unrestrictedOwnerPaths: Boolean(iso?.unrestrictedMediaPaths),
           });
           if (safePath) {
             mediaInSeg.push({ kind, filePath: safePath });

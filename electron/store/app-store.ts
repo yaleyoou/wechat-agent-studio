@@ -350,6 +350,7 @@ export function createDefaultAgentConfig(): AgentConfig {
       agy: "agy-system",
     },
     sandboxMode: "workspace-write",
+    ownerFullAccess: true,
     networkAccess: true,
     allowAllDirect: false,
     allowDirectThreads: [],
@@ -514,6 +515,10 @@ export class AppStore {
         agy: patch.activeProviderIds?.agy || base.activeProviderIds.agy,
       },
       sandboxMode,
+      ownerFullAccess:
+        typeof patch.ownerFullAccess === "boolean"
+          ? patch.ownerFullAccess
+          : base.ownerFullAccess !== false,
       networkAccess: typeof patch.networkAccess === "boolean" ? patch.networkAccess : base.networkAccess,
       allowAllDirect: typeof patch.allowAllDirect === "boolean" ? patch.allowAllDirect : base.allowAllDirect,
       allowDirectThreads:

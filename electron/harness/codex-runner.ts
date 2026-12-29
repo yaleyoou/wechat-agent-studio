@@ -662,16 +662,24 @@ export class CodexRunner implements IHarnessRunner {
     resumeSessionId: string | null
   ): string[] {
     const args: string[] = ["exec"];
+    const isFullAccess = req.sandboxMode === "danger-full-access";
     if (resumeSessionId) {
       args.push("resume");
     } else {
-      args.push("--cd", req.workspaceDir, "--sandbox", req.sandboxMode);
+      args.push("--cd", req.workspaceDir);
+      if (!isFullAccess) {
+        args.push("--sandbox", req.sandboxMode);
+      }
     }
 
-    args.push("--skip-git-repo-check", "--json", "-c", `sandbox_mode="${req.sandboxMode}"`);
-
-    if (req.sandboxMode === "workspace-write" && req.networkAccess) {
-      args.push("-c", "sandbox_workspace_write.network_access=true");
+    args.push("--skip-git-repo-check", "--json");
+    if (isFullAccess) {
+      args.push("--dangerously-bypass-approvals-and-sandbox");
+    } else {
+      args.push("-c", `sandbox_mode="${req.sandboxMode}"`);
+      if (req.sandboxMode === "workspace-write" && req.networkAccess) {
+        args.push("-c", "sandbox_workspace_write.network_access=true");
+      }
     }
     if (req.isolateCodingInstructions) {
       args.push("-c", "project_doc_max_bytes=0");

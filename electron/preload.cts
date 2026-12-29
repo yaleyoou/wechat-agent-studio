@@ -144,6 +144,9 @@ const api: StudioApi = {
   importLocalSticker: () => ipcRenderer.invoke("studio:importLocalSticker"),
   removeSticker: (stickerId: string) => ipcRenderer.invoke("studio:removeSticker", stickerId),
   setOpenAtLogin: (enabled: boolean) => ipcRenderer.invoke("studio:setOpenAtLogin", enabled),
+  checkMacPermissions: () => ipcRenderer.invoke("studio:checkMacPermissions"),
+  requestMacPermission: (kind: "screen" | "accessibility" | "fullDisk" | "automation") =>
+    ipcRenderer.invoke("studio:requestMacPermission", kind),
   testNotification: () => ipcRenderer.invoke("studio:testNotification"),
   reportActiveView: (state: { tab: string; threadId: string | null }) =>
     ipcRenderer.send("studio:reportActiveView", state),

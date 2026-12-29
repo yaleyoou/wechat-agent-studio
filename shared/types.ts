@@ -5,6 +5,16 @@ export type HarnessId = "codex" | "claude" | "agy";
 
 export type ThreadRole = "owner" | "friend" | "guest";
 
+export type SandboxMode = "danger-full-access" | "workspace-write" | "read-only";
+
+export interface MacPermissionsStatus {
+  platform: string;
+  screenRecording: "granted" | "denied" | "restricted" | "not-determined" | "unknown";
+  accessibility: boolean;
+  fullDiskAccess: boolean;
+  appPath?: string;
+}
+
 export type HubMode = "embedded" | "external";
 
 export interface HubConfig {
@@ -302,6 +312,7 @@ export interface AgentConfig {
   activeHarness: HarnessId;
   activeProviderIds: Record<HarnessId, string>;
   sandboxMode: "workspace-write" | "read-only";
+  ownerFullAccess?: boolean;
   networkAccess: boolean;
   allowAllDirect: boolean;
   allowDirectThreads: string[];
@@ -555,6 +566,10 @@ export interface StudioApi {
   }>;
   removeSticker: (stickerId: string) => Promise<StickerEntry[]>;
   setOpenAtLogin: (enabled: boolean) => Promise<{ ok: boolean; openAtLogin: boolean }>;
+  checkMacPermissions: () => Promise<MacPermissionsStatus>;
+  requestMacPermission: (
+    kind: "screen" | "accessibility" | "fullDisk" | "automation"
+  ) => Promise<MacPermissionsStatus>;
   testNotification: () => Promise<{ ok: boolean }>;
   reportActiveView: (state: { tab: string; threadId: string | null }) => void;
   setDockBadge: (count: number) => void;

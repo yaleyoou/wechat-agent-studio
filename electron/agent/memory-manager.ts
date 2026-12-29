@@ -7,6 +7,7 @@ import type {
   ActivityEvent,
   AgentConfig,
   HarnessId,
+  SandboxMode,
   ThreadMemoryEpisode,
   ThreadMemoryRecord,
   ThreadRole,
@@ -254,7 +255,7 @@ export interface ThreadSessionEntry {
   harness: HarnessId;
   providerId: string;
   memoryHash: string | null;
-  sandboxMode: "workspace-write" | "read-only";
+  sandboxMode: SandboxMode;
   role?: ThreadRole;
   turnCount?: number;
   contextTokens?: number;
@@ -340,8 +341,12 @@ export class MemoryManager {
       const harnessRaw = obj.harness;
       const harness: HarnessId =
         harnessRaw === "codex" || harnessRaw === "claude" || harnessRaw === "agy" ? harnessRaw : "codex";
-      const sandboxMode: "workspace-write" | "read-only" =
-        obj.sandboxMode === "workspace-write" ? "workspace-write" : "read-only";
+      const sandboxMode: SandboxMode =
+        obj.sandboxMode === "danger-full-access" ||
+        obj.sandboxMode === "workspace-write" ||
+        obj.sandboxMode === "read-only"
+          ? obj.sandboxMode
+          : "read-only";
       const roleRaw = obj.role;
       const role: ThreadRole | undefined =
         roleRaw === "owner" || roleRaw === "friend" || roleRaw === "guest" ? roleRaw : undefined;
@@ -818,7 +823,7 @@ export class MemoryManager {
     current: {
       harness: HarnessId;
       providerId: string;
-      sandboxMode: "workspace-write" | "read-only";
+      sandboxMode: SandboxMode;
       role: ThreadRole;
       memoryHash: string;
     }
