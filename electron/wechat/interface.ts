@@ -46,6 +46,11 @@ export interface IWeChatClient {
   setWeChatRemark(accountId: string, threadId: string, remark: string): Promise<void>;
   getChat(accountId: string, threadId: string): Promise<WeChatChat>;
   listMessages(accountId: string, threadId: string, limit?: number): Promise<WeChatMessage[]>;
+  listMessagesPage(
+    accountId: string,
+    threadId: string,
+    opts?: { limit?: number; cursor?: string | null; search?: string }
+  ): Promise<{ items: WeChatMessage[]; nextCursor: string | null }>;
   getMessage(accountId: string, messageId: string): Promise<WeChatMessage>;
   sendText(accountId: string, threadId: string, text: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
   sendImage(accountId: string, threadId: string, filePath: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;

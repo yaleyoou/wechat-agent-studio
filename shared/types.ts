@@ -225,6 +225,12 @@ export interface ImageGenConfig {
   defaultQuality: "low" | "medium" | "high";
 }
 
+export interface ThreadModelOverride {
+  harness?: HarnessId;
+  providerId?: string;
+  model?: string;
+}
+
 export interface AgentConfig {
   autoReplyEnabled: boolean;
   dryRun: boolean;
@@ -238,6 +244,11 @@ export interface AgentConfig {
   threadRoles: Record<string, ThreadRole>;
   threadAliases: Record<string, string>;
   accountAliases?: Record<string, string>;
+  pausedThreads?: Record<string, number>;
+  manualSendPauseMinutes?: number;
+  threadOverrides?: Record<string, ThreadModelOverride>;
+  desktopNotifications?: boolean;
+  openAtLogin?: boolean;
   groupRequireMention: boolean;
   directTriggerPrefix: string;
   selfTriggerThreads: string[];
@@ -325,9 +336,36 @@ export interface StudioApi {
   ) => Promise<{ ok: boolean; syncedToWeChat?: boolean; warning?: string }>;
   markChatRead: (threadId: string) => Promise<{ ok: boolean }>;
   listMessages: (threadId: string, limit?: number) => Promise<WeChatMessage[]>;
+  listMessagesPage: (
+    threadId: string,
+    opts?: { limit?: number; cursor?: string | null; search?: string }
+  ) => Promise<{ items: WeChatMessage[]; nextCursor: string | null }>;
+  getMessageMediaPreview: (
+    threadId: string,
+    messageId: string,
+    kindHint?: "image" | "sticker"
+  ) => Promise<{ ok: boolean; dataUrl?: string; filePath?: string; error?: string }>;
+  transcribeMessageVoice: (
+    messageId: string
+  ) => Promise<{ ok: boolean; text?: string; error?: string }>;
   sendText: (threadId: string, text: string) => Promise<{ ok: boolean; id?: string }>;
+  sendImageFile: (
+    threadId: string,
+    filePath?: string
+  ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+  sendAttachmentFile: (
+    threadId: string,
+    filePath?: string
+  ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+  sendClipboardImage: (
+    threadId: string,
+    dataUrl: string,
+    filename?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   sendSticker: (threadId: string, stickerId: string) => Promise<{ ok: boolean; id?: string }>;
   generateReplyOnce: (threadId: string, promptOverride?: string) => Promise<{ ok: boolean; reply?: string; error?: string }>;
+  pauseThreadAi: (threadId: string, minutes: number | "forever") => Promise<AgentConfig>;
+  abortThreadTurn: (threadId: string) => Promise<{ ok: boolean; aborted: boolean }>;
 
   // Harnesses & Providers (cc-switch style)
   detectHarnesses: () => Promise<HarnessDetection[]>;
@@ -348,14 +386,37 @@ export interface StudioApi {
   triggerProactiveNow: (threadId: string, dryRun?: boolean) => Promise<{ ok: boolean; preview?: string; error?: string }>;
   checkMomentsNow: (dryRun?: boolean) => Promise<{ ok: boolean; summary: string }>;
   listMoments: (limit?: number) => Promise<WeChatMoment[]>;
+  getMomentMediaPreview: (
+    postId: string,
+    index: number
+  ) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   likeMoment: (postId: string) => Promise<{ ok: boolean }>;
   commentMoment: (postId: string, text: string) => Promise<{ ok: boolean }>;
   syncStickers: () => Promise<StickerEntry[]>;
+  updateStickerMeta: (
+    stickerId: string,
+    patch: { meaning?: string; tags?: string[] }
+  ) => Promise<StickerEntry[]>;
+  importLocalSticker: () => Promise<{
+    ok: boolean;
+    sticker?: StickerEntry;
+    canceled?: boolean;
+    error?: string;
+  }>;
+  setOpenAtLogin: (enabled: boolean) => Promise<{ ok: boolean; openAtLogin: boolean }>;
+  openLogsDir: () => Promise<{ ok: boolean; path: string }>;
+  exportDiagnostics: () => Promise<{
+    ok: boolean;
+    filePath?: string;
+    canceled?: boolean;
+    error?: string;
+  }>;
 
   // Push subscriptions from Electron main -> renderer
   onActivity: (cb: (event: ActivityEvent) => void) => () => void;
   onStateChanged: (cb: (patch: Partial<AppSnapshot>) => void) => () => void;
   onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) => () => void;
+  onNavigateToThread: (cb: (threadId: string) => void) => () => void;
 }
 
 declare global {

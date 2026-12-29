@@ -47,11 +47,31 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:renameChat", threadId, name, syncToWeChat),
   markChatRead: (threadId: string) => ipcRenderer.invoke("studio:markChatRead", threadId),
   listMessages: (threadId: string, limit?: number) => ipcRenderer.invoke("studio:listMessages", threadId, limit),
+  listMessagesPage: (
+    threadId: string,
+    opts?: { limit?: number; cursor?: string | null; search?: string }
+  ) => ipcRenderer.invoke("studio:listMessagesPage", threadId, opts),
+  getMessageMediaPreview: (
+    threadId: string,
+    messageId: string,
+    kindHint?: "image" | "sticker"
+  ) => ipcRenderer.invoke("studio:getMessageMediaPreview", threadId, messageId, kindHint),
+  transcribeMessageVoice: (messageId: string) =>
+    ipcRenderer.invoke("studio:transcribeMessageVoice", messageId),
   sendText: (threadId: string, text: string) => ipcRenderer.invoke("studio:sendText", threadId, text),
+  sendImageFile: (threadId: string, filePath?: string) =>
+    ipcRenderer.invoke("studio:sendImageFile", threadId, filePath),
+  sendAttachmentFile: (threadId: string, filePath?: string) =>
+    ipcRenderer.invoke("studio:sendAttachmentFile", threadId, filePath),
+  sendClipboardImage: (threadId: string, dataUrl: string, filename?: string) =>
+    ipcRenderer.invoke("studio:sendClipboardImage", threadId, dataUrl, filename),
   sendSticker: (threadId: string, stickerId: string) =>
     ipcRenderer.invoke("studio:sendSticker", threadId, stickerId),
   generateReplyOnce: (threadId: string, promptOverride?: string) =>
     ipcRenderer.invoke("studio:generateReplyOnce", threadId, promptOverride),
+  pauseThreadAi: (threadId: string, minutes: number | "forever") =>
+    ipcRenderer.invoke("studio:pauseThreadAi", threadId, minutes),
+  abortThreadTurn: (threadId: string) => ipcRenderer.invoke("studio:abortThreadTurn", threadId),
 
   // Harnesses & Providers
   detectHarnesses: () => ipcRenderer.invoke("studio:detectHarnesses"),
@@ -76,9 +96,17 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:triggerProactiveNow", threadId, dryRun),
   checkMomentsNow: (dryRun?: boolean) => ipcRenderer.invoke("studio:checkMomentsNow", dryRun),
   listMoments: (limit?: number) => ipcRenderer.invoke("studio:listMoments", limit),
+  getMomentMediaPreview: (postId: string, index: number) =>
+    ipcRenderer.invoke("studio:getMomentMediaPreview", postId, index),
   likeMoment: (postId: string) => ipcRenderer.invoke("studio:likeMoment", postId),
   commentMoment: (postId: string, text: string) => ipcRenderer.invoke("studio:commentMoment", postId, text),
   syncStickers: () => ipcRenderer.invoke("studio:syncStickers"),
+  updateStickerMeta: (stickerId: string, patch: { meaning?: string; tags?: string[] }) =>
+    ipcRenderer.invoke("studio:updateStickerMeta", stickerId, patch),
+  importLocalSticker: () => ipcRenderer.invoke("studio:importLocalSticker"),
+  setOpenAtLogin: (enabled: boolean) => ipcRenderer.invoke("studio:setOpenAtLogin", enabled),
+  openLogsDir: () => ipcRenderer.invoke("studio:openLogsDir"),
+  exportDiagnostics: () => ipcRenderer.invoke("studio:exportDiagnostics"),
 
   // Push subscriptions
   onActivity: (cb: (event: ActivityEvent) => void) => subscribe<ActivityEvent>("studio:activity", cb),
@@ -86,6 +114,8 @@ const api: StudioApi = {
     subscribe<Partial<AppSnapshot>>("studio:stateChanged", cb),
   onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) =>
     subscribe<{ threadId: string; messageId: string }>("studio:messageCommitted", cb),
+  onNavigateToThread: (cb: (threadId: string) => void) =>
+    subscribe<string>("studio:navigateToThread", cb),
 };
 
 contextBridge.exposeInMainWorld("studio", api);

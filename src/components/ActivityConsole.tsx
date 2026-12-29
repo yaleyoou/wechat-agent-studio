@@ -3,16 +3,21 @@ import {
   ArrowDownToLine,
   ChevronDown,
   ChevronRight,
+  Download,
+  FolderOpen,
+  Loader2,
   Search,
   Terminal,
   Trash2,
   X,
 } from "lucide-react";
-import type { ActivityEvent } from "@shared/types";
+import type { ActivityEvent, AgentConfig } from "@shared/types";
 
 interface ActivityConsoleProps {
   logs: ActivityEvent[];
+  agentConfig?: AgentConfig;
   onClearView: () => void;
+  onNotify?: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
 type CategoryFilter = "all" | ActivityEvent["category"];
@@ -68,15 +73,21 @@ function formatTraceTime(ts: string): string {
 
 export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
   logs,
+  agentConfig,
   onClearView,
+  onNotify,
 }) => {
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [level, setLevel] = useState<LevelFilter>("all");
   const [query, setQuery] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [openingLogsDir, setOpeningLogsDir] = useState(false);
+  const [exportingDiag, setExportingDiag] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const threadAliases = agentConfig?.threadAliases;
 
   const filteredLogs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -84,15 +95,70 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
       if (category !== "all" && ev.category !== category) return false;
       if (level !== "all" && ev.level !== level) return false;
       if (!q) return true;
+      const alias = ev.threadId
+        ? (threadAliases?.[ev.threadId] || "").toLowerCase()
+        : "";
       return (
         ev.title.toLowerCase().includes(q) ||
         (ev.detail || "").toLowerCase().includes(q) ||
         (ev.threadId || "").toLowerCase().includes(q) ||
+        alias.includes(q) ||
         (ev.harness || "").toLowerCase().includes(q) ||
         ev.category.toLowerCase().includes(q)
       );
     });
-  }, [logs, category, level, query]);
+  }, [logs, category, level, query, threadAliases]);
+
+  const handleOpenLogsDir = async () => {
+    if (openingLogsDir) return;
+    if (!window.studio) {
+      onNotify?.("warn", "浏览器预览模式无法打开本地日志目录");
+      return;
+    }
+    setOpeningLogsDir(true);
+    try {
+      const res = await window.studio.openLogsDir();
+      if (!res.ok) {
+        onNotify?.("error", "打开日志目录失败");
+      } else if (res.path) {
+        onNotify?.("info", `已打开日志目录：${res.path}`);
+      }
+    } catch (err) {
+      onNotify?.(
+        "error",
+        `打开日志目录失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setOpeningLogsDir(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    if (exportingDiag) return;
+    if (!window.studio) {
+      onNotify?.("warn", "浏览器预览模式无法导出诊断报告");
+      return;
+    }
+    setExportingDiag(true);
+    try {
+      const res = await window.studio.exportDiagnostics();
+      if (res.canceled) return;
+      if (res.ok && res.filePath) {
+        onNotify?.("success", `脱敏诊断报告已保存至 ${res.filePath}`);
+      } else if (res.ok) {
+        onNotify?.("success", "脱敏诊断报告已导出");
+      } else {
+        onNotify?.("error", res.error || "导出脱敏诊断报告失败");
+      }
+    } catch (err) {
+      onNotify?.(
+        "error",
+        `导出脱敏诊断失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setExportingDiag(false);
+    }
+  };
 
   useEffect(() => {
     if (autoScroll) {
@@ -117,6 +183,36 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0 no-drag">
+          <button
+            type="button"
+            onClick={handleOpenLogsDir}
+            disabled={openingLogsDir}
+            className="studio-btn studio-btn-secondary px-2.5 py-1.5 text-[11.5px]"
+            title="在 Finder 中打开本地持久化日志目录"
+          >
+            {openingLogsDir ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />
+            ) : (
+              <FolderOpen className="w-3.5 h-3.5 text-muted" />
+            )}
+            <span>打开日志目录</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportDiagnostics}
+            disabled={exportingDiag}
+            className="studio-btn studio-btn-secondary px-2.5 py-1.5 text-[11.5px]"
+            title="导出已自动脱敏 API Key 的运行诊断 JSON 报告"
+          >
+            {exportingDiag ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+            ) : (
+              <Download className="w-3.5 h-3.5 text-indigo-400" />
+            )}
+            <span>导出脱敏诊断</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setAutoScroll((v) => !v)}
@@ -187,7 +283,7 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选标题、threadId、错误..."
+                placeholder="筛选标题、备注、threadId、错误..."
                 className="studio-input w-full pl-8 pr-7 py-1.5 text-[12px]"
               />
               {query && (
@@ -289,11 +385,24 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                         <span className="text-[12.5px] text-primary break-words">
                           {ev.title}
                         </span>
-                        {ev.threadId && (
-                          <span className="text-[10.5px] font-mono text-faint bg-surface-2 px-1.5 py-0.5 rounded">
-                            {ev.threadId}
-                          </span>
-                        )}
+                        {ev.threadId && (() => {
+                          const alias = threadAliases?.[ev.threadId]?.trim();
+                          return (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10.5px] bg-surface-2 border border-hairline px-1.5 py-0.5 rounded"
+                              title={alias ? `${alias} (${ev.threadId})` : ev.threadId}
+                            >
+                              {alias && alias !== ev.threadId && (
+                                <span className="font-sans font-medium text-secondary">
+                                  {alias}
+                                </span>
+                              )}
+                              <span className="font-mono text-faint">
+                                {ev.threadId}
+                              </span>
+                            </span>
+                          );
+                        })()}
                       </div>
                       {!expanded && ev.detail && (
                         <div className="text-[11.5px] text-muted truncate mt-0.5 font-mono">

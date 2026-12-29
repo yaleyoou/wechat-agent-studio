@@ -332,6 +332,7 @@ interface SubprocessOutput {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  aborted?: boolean;
 }
 
 function spawnCommand(
@@ -342,9 +343,14 @@ function spawnCommand(
     env: NodeJS.ProcessEnv;
     stdinText?: string;
     timeoutMs: number;
+    signal?: AbortSignal;
   }
 ): Promise<SubprocessOutput> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve({ code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: false, aborted: true });
+      return;
+    }
     const child = spawn(binary, args, {
       cwd: options.cwd,
       env: options.env,
@@ -354,11 +360,11 @@ function spawnCommand(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let aborted = false;
     let settled = false;
     let killTimer: NodeJS.Timeout | undefined;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killChild = () => {
       try {
         child.kill("SIGTERM");
       } catch {
@@ -372,12 +378,24 @@ function spawnCommand(
         }
       }, 2000);
       killTimer.unref?.();
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      killChild();
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killChild();
     }, Math.max(1000, options.timeoutMs));
     timer.unref?.();
 
     const cleanupTimers = () => {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
+      options.signal?.removeEventListener("abort", onAbort);
     };
 
     child.stdout.setEncoding("utf8");
@@ -400,7 +418,7 @@ function spawnCommand(
       if (settled) return;
       settled = true;
       cleanupTimers();
-      resolve({ code, signal, stdout, stderr, timedOut });
+      resolve({ code, signal, stdout, stderr, timedOut, aborted });
     });
 
     if (options.stdinText !== undefined) {
@@ -613,8 +631,12 @@ export class CodexRunner implements IHarnessRunner {
         env,
         stdinText: req.prompt,
         timeoutMs: req.timeoutMs,
+        signal: req.signal,
       });
 
+      if (res.aborted) {
+        throw new Error("ABORTED_BY_USER");
+      }
       if (res.timedOut) {
         throw new Error(`Codex CLI 执行超时（>${Math.round(req.timeoutMs / 1000)}s）`);
       }
@@ -685,7 +707,7 @@ export class CodexRunner implements IHarnessRunner {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("超时")) {
+        if (msg.includes("超时") || msg.includes("ABORTED_BY_USER")) {
           throw err;
         }
         // Automatically retry once as a fresh session on resume failure

@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Check,
+  ImagePlus,
   Loader2,
+  Pencil,
   RefreshCw,
+  Save,
   Search,
   Send,
   Smile,
@@ -38,9 +41,35 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [targetThreadId, setTargetThreadId] = useState("");
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [sentIds, setSentIds] = useState<Record<string, boolean>>({});
+
+  // Edit sticker metadata modal states
+  const [editingSticker, setEditingSticker] = useState<StickerEntry | null>(null);
+  const [editMeaning, setEditMeaning] = useState("");
+  const [editTagsInput, setEditTagsInput] = useState("");
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  const parsedEditTags = useMemo(() => {
+    const raw = editTagsInput
+      .split(/[,，、\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    return Array.from(new Set(raw)).slice(0, 12);
+  }, [editTagsInput]);
+
+  useEffect(() => {
+    if (!editingSticker) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !savingMeta) {
+        setEditingSticker(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editingSticker, savingMeta]);
 
   // Build whitelisted chat options first, then other loaded chats
   const sendTargets = useMemo(() => {
@@ -48,6 +77,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
       ...agentConfig.allowDirectThreads,
       ...agentConfig.allowGroupThreads,
     ]);
+    const aliases = agentConfig.threadAliases || {};
     const list: Array<{ id: string; label: string; whitelisted: boolean }> = [];
     const seen = new Set<string>();
 
@@ -57,7 +87,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
         (c.kind !== "group" && agentConfig.allowAllDirect);
       list.push({
         id: c.id,
-        label: c.displayName || c.id,
+        label: aliases[c.id]?.trim() || c.displayName || c.id,
         whitelisted: wl,
       });
       seen.add(c.id);
@@ -65,7 +95,11 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
 
     for (const id of whitelistSet) {
       if (!seen.has(id)) {
-        list.push({ id, label: id, whitelisted: true });
+        list.push({
+          id,
+          label: aliases[id]?.trim() || id,
+          whitelisted: true,
+        });
       }
     }
 
@@ -97,6 +131,75 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
       await onSyncStickers();
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleImportLocal = async () => {
+    if (importing) return;
+    if (!window.studio) {
+      onNotify("warn", "浏览器预览模式无法导入本地图片");
+      return;
+    }
+    setImporting(true);
+    try {
+      const res = await window.studio.importLocalSticker();
+      if (res.canceled) return;
+      if (res.ok) {
+        if (!res.sticker) {
+          await onSyncStickers();
+        }
+        onNotify(
+          "success",
+          res.sticker?.meaning
+            ? `已导入表情包「${res.sticker.meaning}」`
+            : "已导入本地图片到表情库",
+        );
+      } else {
+        onNotify("error", res.error || "导入本地图片失败");
+      }
+    } catch (err) {
+      onNotify(
+        "error",
+        `导入本地图片失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const openEditModal = (sticker: StickerEntry) => {
+    setEditingSticker(sticker);
+    setEditMeaning(sticker.meaning || "");
+    setEditTagsInput((sticker.tags || []).join(", "));
+  };
+
+  const handleSaveMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSticker || savingMeta) return;
+    const cleanMeaning = editMeaning.trim();
+    if (!cleanMeaning) {
+      onNotify("warn", "请填写表情含义描述");
+      return;
+    }
+    if (!window.studio) {
+      onNotify("warn", "浏览器预览模式无法保存表情标注");
+      return;
+    }
+    setSavingMeta(true);
+    try {
+      await window.studio.updateStickerMeta(editingSticker.id, {
+        meaning: cleanMeaning,
+        tags: parsedEditTags,
+      });
+      setEditingSticker(null);
+      onNotify("success", "表情包标注已更新");
+    } catch (err) {
+      onNotify(
+        "error",
+        `保存标注失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setSavingMeta(false);
     }
   };
 
@@ -164,6 +267,21 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
             <span>
               自动偷图：{agentConfig.stickers.autoSteal ? "开" : "关"}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleImportLocal}
+            disabled={importing}
+            className="studio-btn studio-btn-secondary px-3 py-1.5 text-[12px]"
+            title="选择本地 PNG/JPG/GIF/WebP 图片添加到微信收藏表情库"
+          >
+            {importing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ImagePlus className="w-3.5 h-3.5 text-indigo-400" />
+            )}
+            <span>导入本地图片</span>
           </button>
 
           <button
@@ -243,19 +361,34 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
               </p>
             </div>
             {stickers.length === 0 && (
-              <button
-                type="button"
-                onClick={handleSync}
-                disabled={syncing}
-                className="studio-btn studio-btn-primary px-3.5 py-2 text-[12.5px]"
-              >
-                {syncing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                )}
-                <span>立即同步微信收藏表情</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleImportLocal}
+                  disabled={importing}
+                  className="studio-btn studio-btn-secondary px-3.5 py-2 text-[12.5px]"
+                >
+                  {importing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5 text-indigo-400" />
+                  )}
+                  <span>导入本地图片</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSync}
+                  disabled={syncing}
+                  className="studio-btn studio-btn-primary px-3.5 py-2 text-[12.5px]"
+                >
+                  {syncing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>立即同步微信收藏表情</span>
+                </button>
+              </div>
             )}
           </div>
         ) : (
@@ -310,7 +443,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-hairline">
+                    <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-hairline">
                       <span
                         className="text-[10.5px] font-mono text-faint truncate"
                         title={`来源: ${sticker.from}`}
@@ -318,26 +451,38 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                         {sticker.from || "收藏"} · {formatDate(sticker.addedAt)}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => handleSendSticker(sticker)}
-                        disabled={isSending || !targetThreadId}
-                        className={`studio-btn px-2 py-1 text-[11px] shrink-0 ${
-                          isSent
-                            ? "bg-emerald-500/15 text-emerald-500 border border-emerald-500/25"
-                            : "studio-btn-secondary"
-                        }`}
-                        title="发送此表情包到当前选中的会话"
-                      >
-                        {isSending ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : isSent ? (
-                          <Check className="w-3 h-3" />
-                        ) : (
-                          <Send className="w-3 h-3" />
-                        )}
-                        <span>{isSent ? "已发" : "发送"}</span>
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(sticker)}
+                          className="studio-btn studio-btn-ghost p-1.5 text-muted hover:text-primary"
+                          title="编辑标注"
+                          aria-label="编辑标注"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleSendSticker(sticker)}
+                          disabled={isSending || !targetThreadId}
+                          className={`studio-btn px-2 py-1 text-[11px] shrink-0 ${
+                            isSent
+                              ? "bg-emerald-500/15 text-emerald-500 border border-emerald-500/25"
+                              : "studio-btn-secondary"
+                          }`}
+                          title="发送此表情包到当前选中的会话"
+                        >
+                          {isSending ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : isSent ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                          <span>{isSent ? "已发" : "发送"}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -346,6 +491,132 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
           </div>
         )}
       </div>
+
+      {/* Edit Sticker Metadata Modal */}
+      {editingSticker && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+          onClick={() => !savingMeta && setEditingSticker(null)}
+        >
+          <form
+            onSubmit={handleSaveMeta}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-2xl bg-surface border border-strong overflow-hidden animate-fade-up"
+            style={{ boxShadow: "var(--shadow-modal)" }}
+          >
+            <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Pencil className="w-4 h-4 text-indigo-400 shrink-0" />
+                <h3 className="text-[13.5px] font-semibold text-primary truncate">
+                  编辑表情标注
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={savingMeta}
+                onClick={() => setEditingSticker(null)}
+                className="text-faint hover:text-primary p-1 rounded-md hover:bg-[var(--bg-hover)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Sticker Preview Row */}
+              <div className="flex items-center gap-3.5 p-3 rounded-xl bg-surface-2/60 border border-hairline">
+                <div className="w-16 h-16 rounded-lg sticker-stage bg-surface border border-hairline flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
+                  {editingSticker.previewDataUrl ? (
+                    <img
+                      src={editingSticker.previewDataUrl}
+                      alt={editingSticker.meaning}
+                      className="max-w-full max-h-full object-contain"
+                    />
+                  ) : (
+                    <Smile className="w-7 h-7 text-faint opacity-60" />
+                  )}
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="text-[11.5px] text-muted">
+                    来源：{editingSticker.from || "收藏"} · {formatDate(editingSticker.addedAt)}
+                  </div>
+                  <div className="text-[10.5px] font-mono text-faint truncate">
+                    ID: {editingSticker.id}
+                  </div>
+                </div>
+              </div>
+
+              {/* Meaning */}
+              <div className="space-y-1.5">
+                <label className="text-[12px] font-medium text-secondary">
+                  表情含义描述
+                </label>
+                <textarea
+                  rows={2}
+                  value={editMeaning}
+                  onChange={(e) => setEditMeaning(e.target.value)}
+                  placeholder="描述这个表情包的含义与适用语境，便于 AI 在聊天中准确选用..."
+                  autoFocus
+                  className="studio-input w-full px-3 py-2 text-[12.5px] resize-none"
+                />
+              </div>
+
+              {/* Tags */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[12px] font-medium text-secondary">
+                    标签列表
+                  </label>
+                  <span className="text-[11px] text-faint">
+                    逗号或空格分隔（最多 12 个）
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={editTagsInput}
+                  onChange={(e) => setEditTagsInput(e.target.value)}
+                  placeholder="例如：开心, 偷笑, 撒娇, 猫咪"
+                  className="studio-input w-full px-3 py-2 text-[12.5px]"
+                />
+                {parsedEditTags.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {parsedEditTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-1.5 py-0.5 rounded bg-indigo-500/12 border border-indigo-500/25 text-[10.5px] text-indigo-400"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-hairline bg-sidebar/30 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingMeta}
+                onClick={() => setEditingSticker(null)}
+                className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={savingMeta || !editMeaning.trim()}
+                className="studio-btn studio-btn-primary px-3.5 py-1.5 text-[12px]"
+              >
+                {savingMeta ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>保存标注</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

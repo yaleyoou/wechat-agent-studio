@@ -1,7 +1,20 @@
-import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  shell,
+  Tray,
+} from "electron";
 import type {
   ActivityEvent,
   AgentConfig,
@@ -21,10 +34,15 @@ import { HubManager } from "./wechat/index.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_RENDERER_HTML = path.resolve(__dirname, "../../dist/index.html");
 const PRELOAD_PATH = path.resolve(__dirname, "./preload.cjs");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 const MAX_RECENT_LOGS = 250;
+const LOG_RETENTION_DAYS = 14;
+const PAUSE_FOREVER_TS = 4_102_444_800_000; // 2100-01-01
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
 let store: AppStore;
 let hubManager: HubManager;
 let providerManager: ProviderManager;
@@ -35,9 +53,331 @@ let cachedAccounts: WeChatAccount[] = [];
 let cachedHarnesses: HarnessDetection[] = [];
 const recentLogs: ActivityEvent[] = [];
 
+function resolveIconPath(filename: string): string | null {
+  const candidates: string[] = [];
+  const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (typeof resPath === "string" && resPath) {
+    candidates.push(path.join(resPath, "icons", filename));
+  }
+  candidates.push(path.join(REPO_ROOT, "resources", "icons", filename));
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+function getLogsDir(): string {
+  const dir = path.join(store.baseDir, "logs");
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  return dir;
+}
+
+function todayLogFilename(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `studio-${y}-${m}-${d}.jsonl`;
+}
+
+function redactSensitive(text: string): string {
+  let out = text
+    .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, "[REDACTED_KEY]")
+    .replace(/\bwxk_[A-Za-z0-9_-]{12,}\b/g, "[REDACTED_TOKEN]")
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi, "$1[REDACTED]");
+  if (providerManager) {
+    for (const p of providerManager.listProviders()) {
+      if (p.apiKey && p.apiKey.length >= 8) {
+        out = out.split(p.apiKey).join("[REDACTED_KEY]");
+      }
+    }
+  }
+  return out;
+}
+
+function persistActivityLog(evt: ActivityEvent): void {
+  if (!store) return;
+  try {
+    const dir = getLogsDir();
+    const safeEvt: ActivityEvent = {
+      ...evt,
+      title: redactSensitive(evt.title),
+      ...(evt.detail ? { detail: redactSensitive(evt.detail) } : {}),
+    };
+    const filePath = path.join(dir, todayLogFilename());
+    void fsp
+      .appendFile(filePath, `${JSON.stringify(safeEvt)}\n`, { encoding: "utf8", mode: 0o600 })
+      .catch(() => {});
+  } catch {
+    // Non-fatal disk logging failure
+  }
+}
+
+function hydrateRecentLogsFromDisk(): void {
+  if (!store) return;
+  try {
+    const dir = getLogsDir();
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => /^studio-\d{4}-\d{2}-\d{2}\.jsonl$/.test(f))
+      .sort();
+
+    // Prune logs older than retention window
+    const cutoffMs = Date.now() - LOG_RETENTION_DAYS * 86_400_000;
+    for (const f of files) {
+      const full = path.join(dir, f);
+      try {
+        if (fs.statSync(full).mtimeMs < cutoffMs) {
+          fs.unlinkSync(full);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const recentFiles = files.slice(-2);
+    const loaded: ActivityEvent[] = [];
+    for (const f of recentFiles) {
+      const full = path.join(dir, f);
+      if (!fs.existsSync(full)) continue;
+      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/).filter(Boolean);
+      for (const line of lines.slice(-MAX_RECENT_LOGS)) {
+        try {
+          const parsed = JSON.parse(line) as ActivityEvent;
+          if (parsed && parsed.id && parsed.ts && parsed.title) {
+            loaded.push(parsed);
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    }
+    const tail = loaded.slice(-180);
+    recentLogs.splice(0, recentLogs.length, ...tail);
+  } catch {
+    // ignore hydrate failures
+  }
+}
+
 function pushToRenderer(channel: string, payload: unknown): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send(channel, payload);
+}
+
+function showAndFocusWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createWindow();
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+  if (process.platform === "darwin") {
+    app.focus({ steal: true });
+  }
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return;
+  const hubSt = hubManager?.getStatus();
+  const agentSt = agentEngine?.getRuntimeState();
+  const cfg = store?.getAgentConfig();
+  const activeAcc =
+    cachedAccounts.find((a) => a.id === hubSt?.activeAccountId) ||
+    cachedAccounts.find((a) => a.authenticated) ||
+    null;
+
+  const accountLabel = activeAcc
+    ? `${activeAcc.alias || activeAcc.ownUsername || activeAcc.id}${activeAcc.authenticated ? " · 在线" : " · 待扫码"}`
+    : hubSt?.healthy
+      ? "内置引擎就绪 · 待登录"
+      : "微信未连接";
+  const aiRunning = Boolean(agentSt?.running);
+
+  tray.setToolTip(`WeChat Agent Studio · ${accountLabel} · AI ${aiRunning ? "接管中" : "已暂停"}`);
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: `WeChat Agent Studio (${accountLabel})`,
+      enabled: false,
+    },
+    { type: "separator" },
+    {
+      label: "打开主窗口",
+      click: () => showAndFocusWindow(),
+    },
+    {
+      label: aiRunning ? "✓ AI 自动回复：运行中（点击暂停）" : "○ AI 自动回复：已暂停（点击开启）",
+      click: async () => {
+        const next = !agentEngine.getRuntimeState().running;
+        store.updateAgentConfig({ autoReplyEnabled: next });
+        if (next) {
+          await agentEngine.start();
+        } else {
+          await agentEngine.stop();
+        }
+        emitState({
+          agentConfig: store.getAgentConfig(),
+          agentState: agentEngine.getRuntimeState(),
+        });
+        updateTrayMenu();
+      },
+    },
+    {
+      label: cfg?.desktopNotifications !== false ? "✓ 新消息桌面通知" : "○ 新消息桌面通知",
+      click: () => {
+        const nextVal = !(store.getAgentConfig().desktopNotifications !== false);
+        const nextCfg = store.updateAgentConfig({ desktopNotifications: nextVal });
+        emitState({ agentConfig: nextCfg });
+        updateTrayMenu();
+      },
+    },
+    {
+      label: cfg?.openAtLogin ? "✓ 登录系统时自动启动" : "○ 登录系统时自动启动",
+      click: () => {
+        const nextVal = !Boolean(store.getAgentConfig().openAtLogin);
+        try {
+          app.setLoginItemSettings({ openAtLogin: nextVal });
+        } catch {
+          // ignore on unsupported dev launch
+        }
+        const nextCfg = store.updateAgentConfig({ openAtLogin: nextVal });
+        emitState({ agentConfig: nextCfg });
+        updateTrayMenu();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "打开日志目录",
+      click: () => {
+        void shell.openPath(getLogsDir());
+      },
+    },
+    {
+      label: "彻底退出 WeChat Agent Studio",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(menu);
+}
+
+function setupTray(): void {
+  if (tray) return;
+  const iconFile = resolveIconPath("trayTemplate.png");
+  const icon = iconFile ? nativeImage.createFromPath(iconFile) : nativeImage.createEmpty();
+  if (process.platform === "darwin") {
+    icon.setTemplateImage(true);
+  }
+  tray = new Tray(icon);
+  tray.on("click", () => {
+    if (process.platform !== "darwin") {
+      showAndFocusWindow();
+    }
+  });
+  tray.on("double-click", () => showAndFocusWindow());
+  updateTrayMenu();
+}
+
+function maybeNotifyIncoming(info: { threadId: string; peerLabel: string; preview: string }): void {
+  if (!store || store.getAgentConfig().desktopNotifications === false) return;
+  if (!Notification.isSupported()) return;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+    return;
+  }
+  try {
+    const n = new Notification({
+      title: `微信新消息 · ${info.peerLabel}`,
+      body: info.preview.slice(0, 120),
+      silent: false,
+    });
+    n.on("click", () => {
+      showAndFocusWindow();
+      pushToRenderer("studio:navigateToThread", info.threadId);
+    });
+    n.show();
+  } catch {
+    // Non-fatal notification failure
+  }
+}
+
+function applyManualSendAutoPause(threadId: string): void {
+  if (!store || !threadId) return;
+  const cfg = store.getAgentConfig();
+  const mins = Number(cfg.manualSendPauseMinutes ?? 0);
+  if (!Number.isFinite(mins) || mins <= 0) return;
+
+  const isWhitelisted =
+    cfg.allowAllDirect ||
+    cfg.allowDirectThreads.includes(threadId) ||
+    cfg.allowGroupThreads.includes(threadId);
+  if (!isWhitelisted) return;
+
+  const until = Date.now() + mins * 60_000;
+  const curUntil = cfg.pausedThreads?.[threadId] || 0;
+  if (curUntil >= PAUSE_FOREVER_TS) return; // Keep manual indefinite pause
+
+  const nextPaused: Record<string, number> = {
+    ...(cfg.pausedThreads || {}),
+    [threadId]: Math.max(curUntil, until),
+  };
+  const nextCfg = store.updateAgentConfig({ pausedThreads: nextPaused });
+  agentEngine?.abortThreadTurn(threadId);
+  emitState({ agentConfig: nextCfg });
+  emitActivity(
+    "info",
+    "chat",
+    `你已手动回复，本会话自动暂停 AI 接管 ${mins} 分钟（可随时恢复）`,
+    undefined,
+    { threadId }
+  );
+}
+
+function mimeFromFilePath(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+  };
+  return map[ext] || "image/png";
+}
+
+function readImageDataUrl(filePath: string): string | null {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size === 0 || st.size > 12 * 1024 * 1024) return null;
+    const buf = fs.readFileSync(filePath);
+    return `data:${mimeFromFilePath(filePath)};base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+function convertToPngViaFfmpeg(srcPath: string, outPng: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const ffmpegBin = hubManager.resolveBinary("ffmpeg");
+    execFile(
+      ffmpegBin,
+      ["-y", "-i", srcPath, "-frames:v", "1", outPng],
+      { timeout: 15_000 },
+      (err) => {
+        resolve(!err && fs.existsSync(outPng) && fs.statSync(outPng).size > 0);
+      }
+    );
+  });
 }
 
 function emitActivity(
@@ -64,11 +404,15 @@ function recordActivity(evt: ActivityEvent): void {
   if (recentLogs.length > MAX_RECENT_LOGS) {
     recentLogs.splice(0, recentLogs.length - MAX_RECENT_LOGS);
   }
+  persistActivityLog(evt);
   pushToRenderer("studio:activity", evt);
 }
 
 function emitState(patch: Partial<AppSnapshot>): void {
   pushToRenderer("studio:stateChanged", patch);
+  if (patch.hubStatus || patch.accounts || patch.agentState || patch.agentConfig) {
+    updateTrayMenu();
+  }
 }
 
 function requireClientAndAccount(): {
@@ -160,6 +504,13 @@ function createWindow(): BrowserWindow {
   } else {
     void win.loadFile(DIST_RENDERER_HTML);
   }
+
+  win.on("close", (event) => {
+    if (process.platform === "darwin" && !isQuitting && tray) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
 
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
@@ -396,24 +747,215 @@ function registerIpcHandlers(): void {
     return client.listMessages(accountId, threadId, limit);
   });
 
+  ipcMain.handle(
+    "studio:listMessagesPage",
+    async (_e, threadId: string, opts?: { limit?: number; cursor?: string | null; search?: string }) => {
+      const { client, accountId } = requireClientAndAccount();
+      return client.listMessagesPage(accountId, threadId, opts);
+    }
+  );
+
+  ipcMain.handle(
+    "studio:getMessageMediaPreview",
+    async (_e, threadId: string, messageId: string, kindHint?: "image" | "sticker") => {
+      try {
+        const { client, accountId } = requireClientAndAccount();
+        const cacheDir = path.join(store.workspaceDir, "ui-cache", "media");
+        fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+        const key = createHash("sha256").update(`${threadId}:${messageId}`).digest("hex").slice(0, 20);
+
+        // Return cached file immediately if present
+        for (const ext of [".png", ".jpg", ".gif", ".webp"]) {
+          const cached = path.join(cacheDir, `${key}${ext}`);
+          if (fs.existsSync(cached)) {
+            const dataUrl = readImageDataUrl(cached);
+            if (dataUrl) return { ok: true, dataUrl, filePath: cached };
+          }
+        }
+
+        const rawTarget = path.join(cacheDir, `${key}.bin`);
+        const dl = await client.downloadMessageMedia(
+          accountId,
+          threadId,
+          messageId,
+          rawTarget,
+          kindHint === "sticker" ? "best" : "best"
+        );
+        if (!dl.filePath || !fs.existsSync(dl.filePath)) {
+          return { ok: false, error: dl.errorReason || "媒体下载失败" };
+        }
+
+        const ct = (dl.contentType || "").toLowerCase();
+        const ext = ct.includes("gif")
+          ? ".gif"
+          : ct.includes("webp")
+            ? ".webp"
+            : ct.includes("jpeg") || ct.includes("jpg")
+              ? ".jpg"
+              : ".png";
+        const finalPath = path.join(cacheDir, `${key}${ext}`);
+        try {
+          fs.renameSync(dl.filePath, finalPath);
+        } catch {
+          fs.copyFileSync(dl.filePath, finalPath);
+        }
+
+        let dataUrl = readImageDataUrl(finalPath);
+        if (!dataUrl) {
+          const pngFallback = path.join(cacheDir, `${key}.png`);
+          const converted = await convertToPngViaFfmpeg(finalPath, pngFallback);
+          if (converted) {
+            dataUrl = readImageDataUrl(pngFallback);
+            if (dataUrl) return { ok: true, dataUrl, filePath: pngFallback };
+          }
+          return { ok: false, error: "媒体文件过大或格式无法预览" };
+        }
+        return { ok: true, dataUrl, filePath: finalPath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle("studio:transcribeMessageVoice", async (_e, messageId: string) => {
+    try {
+      const { client, accountId } = requireClientAndAccount();
+      const text = await client.transcribeVoice(accountId, messageId);
+      if (!text || !text.trim()) {
+        return { ok: false, error: "暂未识别出语音文字" };
+      }
+      return { ok: true, text: text.trim() };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   ipcMain.handle("studio:sendText", async (_e, threadId: string, text: string) => {
     const { client, accountId } = requireClientAndAccount();
     const res = await client.sendText(accountId, threadId, text, `studio-manual-${randomUUID()}`);
     void client.markChatRead(accountId, threadId).catch(() => {});
+    applyManualSendAutoPause(threadId);
     emitActivity("success", "chat", "手动发送消息", text.slice(0, 60), { threadId });
     return { ok: true, id: res.id };
   });
+
+  ipcMain.handle("studio:sendImageFile", async (_e, threadId: string, filePath?: string) => {
+    try {
+      const { client, accountId } = requireClientAndAccount();
+      let targetPath = (filePath || "").trim();
+      if (!targetPath) {
+        const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+          title: "选择要发送的图片",
+          properties: ["openFile"],
+          filters: [{ name: "图片文件", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }],
+        });
+        if (picked.canceled || !picked.filePaths[0]) {
+          return { ok: false, canceled: true };
+        }
+        targetPath = picked.filePaths[0];
+      }
+      await client.sendImage(accountId, threadId, targetPath, `studio-img-${randomUUID()}`);
+      void client.markChatRead(accountId, threadId).catch(() => {});
+      applyManualSendAutoPause(threadId);
+      emitActivity("success", "chat", "手动发送图片", path.basename(targetPath), { threadId });
+      return { ok: true, filePath: targetPath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("studio:sendAttachmentFile", async (_e, threadId: string, filePath?: string) => {
+    try {
+      const { client, accountId } = requireClientAndAccount();
+      let targetPath = (filePath || "").trim();
+      if (!targetPath) {
+        const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+          title: "选择要发送的文件",
+          properties: ["openFile"],
+        });
+        if (picked.canceled || !picked.filePaths[0]) {
+          return { ok: false, canceled: true };
+        }
+        targetPath = picked.filePaths[0];
+      }
+      await client.sendFile(accountId, threadId, targetPath, `studio-file-${randomUUID()}`);
+      void client.markChatRead(accountId, threadId).catch(() => {});
+      applyManualSendAutoPause(threadId);
+      emitActivity("success", "chat", "手动发送文件", path.basename(targetPath), { threadId });
+      return { ok: true, filePath: targetPath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle(
+    "studio:sendClipboardImage",
+    async (_e, threadId: string, dataUrl: string, filename?: string) => {
+      try {
+        const { client, accountId } = requireClientAndAccount();
+        const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl || "");
+        if (!match) {
+          return { ok: false, error: "剪贴板图片格式无效" };
+        }
+        const subtype = match[1].toLowerCase();
+        const ext = subtype.includes("jpeg") || subtype.includes("jpg") ? ".jpg" : subtype.includes("gif") ? ".gif" : ".png";
+        const buf = Buffer.from(match[2], "base64");
+        if (buf.length === 0 || buf.length > 20 * 1024 * 1024) {
+          return { ok: false, error: "图片为空或超过 20MB 限制" };
+        }
+        const dir = path.join(store.workspaceDir, "outbox", "manual-paste");
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const base = (filename || `paste-${Date.now()}`).replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.[^.]+$/, "");
+        const outPath = path.join(dir, `${base}-${Date.now()}${ext}`);
+        fs.writeFileSync(outPath, buf, { mode: 0o600 });
+        await client.sendImage(accountId, threadId, outPath, `studio-paste-${randomUUID()}`);
+        void client.markChatRead(accountId, threadId).catch(() => {});
+        applyManualSendAutoPause(threadId);
+        emitActivity("success", "chat", "发送剪贴板截图", path.basename(outPath), { threadId });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
 
   ipcMain.handle("studio:sendSticker", async (_e, threadId: string, stickerId: string) => {
     const { client, accountId } = requireClientAndAccount();
     const res = await client.sendSticker(accountId, threadId, stickerId, `studio-sticker-${randomUUID()}`);
     void client.markChatRead(accountId, threadId).catch(() => {});
+    applyManualSendAutoPause(threadId);
     emitActivity("success", "sticker", "发送表情包", stickerId, { threadId });
     return { ok: true, id: res.id };
   });
 
   ipcMain.handle("studio:generateReplyOnce", async (_e, threadId: string, promptOverride?: string) => {
     return agentEngine.generateReplyOnce(threadId, promptOverride);
+  });
+
+  ipcMain.handle("studio:pauseThreadAi", async (_e, threadId: string, minutes: number | "forever") => {
+    const cleanId = String(threadId || "").trim();
+    const current = store.getAgentConfig();
+    const nextPaused: Record<string, number> = { ...(current.pausedThreads || {}) };
+    if (minutes === "forever") {
+      nextPaused[cleanId] = PAUSE_FOREVER_TS;
+      agentEngine.abortThreadTurn(cleanId);
+      emitActivity("info", "chat", "已手动暂停本会话 AI 接管", "直到手动恢复", { threadId: cleanId });
+    } else if (typeof minutes === "number" && minutes > 0) {
+      nextPaused[cleanId] = Date.now() + minutes * 60_000;
+      agentEngine.abortThreadTurn(cleanId);
+      emitActivity("info", "chat", `已暂停本会话 AI 接管 ${minutes} 分钟`, undefined, { threadId: cleanId });
+    } else {
+      delete nextPaused[cleanId];
+      emitActivity("success", "chat", "已恢复本会话 AI 自动接管", undefined, { threadId: cleanId });
+    }
+    const nextCfg = store.updateAgentConfig({ pausedThreads: nextPaused });
+    emitState({ agentConfig: nextCfg });
+    return nextCfg;
+  });
+
+  ipcMain.handle("studio:abortThreadTurn", async (_e, threadId: string) => {
+    const aborted = agentEngine.abortThreadTurn(String(threadId || "").trim());
+    return { ok: true, aborted };
   });
 
   // Harnesses & Providers
@@ -547,6 +1089,31 @@ function registerIpcHandlers(): void {
     return client.listMoments(accountId, limit);
   });
 
+  ipcMain.handle("studio:getMomentMediaPreview", async (_e, postId: string, index: number) => {
+    try {
+      const { client, accountId } = requireClientAndAccount();
+      const cacheDir = path.join(store.workspaceDir, "ui-cache", "moments");
+      fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+      const key = `${postId.replace(/[^a-zA-Z0-9_-]/g, "_")}-${index}`;
+      const cached = path.join(cacheDir, `${key}.jpg`);
+      if (fs.existsSync(cached)) {
+        const dataUrl = readImageDataUrl(cached);
+        if (dataUrl) return { ok: true, dataUrl };
+      }
+      const downloaded = await client.downloadMomentMedia(accountId, postId, index, cached, true);
+      if (!downloaded || !fs.existsSync(downloaded)) {
+        return { ok: false, error: "朋友圈配图下载失败" };
+      }
+      const dataUrl = readImageDataUrl(downloaded);
+      if (!dataUrl) {
+        return { ok: false, error: "朋友圈配图无法预览" };
+      }
+      return { ok: true, dataUrl };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   ipcMain.handle("studio:likeMoment", async (_e, postId: string) => {
     const { client, accountId } = requireClientAndAccount();
     await client.likeMoment(accountId, postId);
@@ -566,10 +1133,111 @@ function registerIpcHandlers(): void {
     emitState({ stickers, agentState: agentEngine.getRuntimeState() });
     return stickers;
   });
+
+  ipcMain.handle(
+    "studio:updateStickerMeta",
+    async (_e, stickerId: string, patch: { meaning?: string; tags?: string[] }) => {
+      const stickers = await agentEngine.updateStickerMeta(stickerId, patch);
+      emitState({ stickers, agentState: agentEngine.getRuntimeState() });
+      return stickers;
+    }
+  );
+
+  ipcMain.handle("studio:importLocalSticker", async () => {
+    try {
+      const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+        title: "选择本地图片添加为微信收藏表情",
+        properties: ["openFile"],
+        filters: [{ name: "表情图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+      });
+      if (picked.canceled || !picked.filePaths[0]) {
+        return { ok: false, canceled: true };
+      }
+      const sticker = await agentEngine.importLocalSticker(picked.filePaths[0]);
+      emitState({ stickers: agentEngine.listStickers(), agentState: agentEngine.getRuntimeState() });
+      return { ok: true, sticker };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("studio:setOpenAtLogin", async (_e, enabled: boolean) => {
+    const flag = Boolean(enabled);
+    try {
+      app.setLoginItemSettings({ openAtLogin: flag });
+    } catch {
+      // Best-effort in dev mode
+    }
+    const nextCfg = store.updateAgentConfig({ openAtLogin: flag });
+    emitState({ agentConfig: nextCfg });
+    updateTrayMenu();
+    emitActivity("info", "system", flag ? "已开启登录系统时自动启动" : "已关闭登录系统时自动启动");
+    return { ok: true, openAtLogin: flag };
+  });
+
+  ipcMain.handle("studio:openLogsDir", async () => {
+    const dir = getLogsDir();
+    await shell.openPath(dir);
+    return { ok: true, path: dir };
+  });
+
+  ipcMain.handle("studio:exportDiagnostics", async () => {
+    try {
+      const picked = await dialog.showSaveDialog(mainWindow ?? undefined!, {
+        title: "导出脱敏诊断报告",
+        defaultPath: `wechat-agent-studio-diagnostics-${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: "JSON 文件", extensions: ["json"] }],
+      });
+      if (picked.canceled || !picked.filePath) {
+        return { ok: false, canceled: true };
+      }
+      const cfg = store.getAgentConfig();
+      const sanitizedProviders = providerManager.listProviders().map((p) => ({
+        ...p,
+        apiKey: p.apiKey ? `[REDACTED len=${p.apiKey.length}]` : "",
+      }));
+      const bundle = {
+        exportedAt: new Date().toISOString(),
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        hubConfig: {
+          ...store.getHubConfig(),
+          externalToken: store.getHubConfig().externalToken ? "[REDACTED]" : undefined,
+        },
+        hubStatus: hubManager.getStatus(),
+        accounts: cachedAccounts,
+        harnesses: cachedHarnesses,
+        providers: sanitizedProviders,
+        agentConfig: {
+          ...cfg,
+          imageGen: {
+            ...cfg.imageGen,
+            apiKey: cfg.imageGen.apiKey ? "[REDACTED]" : "",
+          },
+        },
+        agentState: agentEngine.getRuntimeState(),
+        recentLogs: recentLogs.map((l) => ({
+          ...l,
+          title: redactSensitive(l.title),
+          ...(l.detail ? { detail: redactSensitive(l.detail) } : {}),
+        })),
+      };
+      fs.writeFileSync(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      emitActivity("success", "system", "已导出脱敏诊断报告", path.basename(picked.filePath));
+      return { ok: true, filePath: picked.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
 }
 
 async function bootstrapServices(): Promise<void> {
   store = new AppStore();
+  hydrateRecentLogsFromDisk();
 
   hubManager = new HubManager({
     store,
@@ -601,9 +1269,21 @@ async function bootstrapServices(): Promise<void> {
     onActivity: (evt) => recordActivity(evt),
     onStateChanged: (patch) => emitState(patch),
     onMessageCommitted: (payload) => pushToRenderer("studio:messageCommitted", payload),
+    onIncomingWhitelisted: (info) => maybeNotifyIncoming(info),
   });
 
   registerIpcHandlers();
+  setupTray();
+
+  // Sync openAtLogin setting on boot
+  try {
+    const savedOpen = Boolean(store.getAgentConfig().openAtLogin);
+    if (app.isPackaged) {
+      app.setLoginItemSettings({ openAtLogin: savedOpen });
+    }
+  } catch {
+    // ignore
+  }
 
   // Background non-blocking startup checks
   void providerManager
@@ -631,16 +1311,23 @@ async function bootstrapServices(): Promise<void> {
 
 app.setName("WeChat Agent Studio");
 
-app.whenReady().then(async () => {
-  await bootstrapServices();
-  mainWindow = createWindow();
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow();
-    }
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    showAndFocusWindow();
   });
-});
+
+  app.whenReady().then(async () => {
+    await bootstrapServices();
+    mainWindow = createWindow();
+
+    app.on("activate", () => {
+      showAndFocusWindow();
+    });
+  });
+}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
@@ -650,9 +1337,16 @@ app.on("window-all-closed", () => {
 
 let shuttingDown = false;
 app.on("before-quit", (event) => {
+  isQuitting = true;
   if (shuttingDown) return;
   shuttingDown = true;
   event.preventDefault();
+  try {
+    tray?.destroy();
+    tray = null;
+  } catch {
+    // ignore
+  }
   Promise.allSettled([agentEngine?.stop(), hubManager?.stop()])
     .catch(() => {})
     .finally(() => {

@@ -19,6 +19,7 @@ export interface HarnessRunRequest {
   timeoutMs: number;
   ephemeral?: boolean;
   extraEnv?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 export interface HarnessRunResult {
@@ -48,7 +49,10 @@ export interface IProviderManager {
   runWithHarness(
     harness: HarnessId,
     activeIds: Record<HarnessId, string>,
-    req: Omit<HarnessRunRequest, "provider">
+    req: Omit<HarnessRunRequest, "provider"> & {
+      providerIdOverride?: string;
+      modelOverride?: string;
+    }
   ): Promise<HarnessRunResult>;
   testProvider(providerId: string, workspaceDir: string): Promise<ProviderTestResult>;
 }

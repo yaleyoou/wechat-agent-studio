@@ -799,15 +799,25 @@ export class ProviderManager implements IProviderManager {
   async runWithHarness(
     harness: HarnessId,
     activeIds: Record<HarnessId, string>,
-    req: Omit<HarnessRunRequest, "provider">
+    req: Omit<HarnessRunRequest, "provider"> & {
+      providerIdOverride?: string;
+      modelOverride?: string;
+    }
   ): Promise<HarnessRunResult> {
-    const provider = this.getActiveProvider(harness, activeIds);
+    const baseProvider =
+      (req.providerIdOverride ? this.getProvider(req.providerIdOverride) : undefined) ||
+      this.getActiveProvider(harness, activeIds);
+    const provider: ProviderProfile =
+      req.modelOverride && req.modelOverride.trim()
+        ? { ...cloneProfile(baseProvider), model: req.modelOverride.trim() }
+        : baseProvider;
     const runner = this.runners[harness];
     if (!runner) {
       throw new Error(`不支持的 Harness: ${harness}`);
     }
+    const { providerIdOverride: _p, modelOverride: _m, ...runReq } = req;
     return runner.run({
-      ...req,
+      ...runReq,
       provider,
     });
   }

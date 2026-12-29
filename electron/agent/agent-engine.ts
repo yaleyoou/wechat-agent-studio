@@ -50,6 +50,7 @@ export interface AgentEngineOptions {
   onActivity?: (event: ActivityEvent) => void;
   onStateChanged?: (patch: Partial<AppSnapshot>) => void;
   onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
+  onIncomingWhitelisted?: (info: { threadId: string; peerLabel: string; preview: string }) => void;
 }
 
 interface DebounceItem {
@@ -111,6 +112,11 @@ export class AgentEngine {
   private readonly onActivity?: (event: ActivityEvent) => void;
   private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
   private readonly onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
+  private readonly onIncomingWhitelisted?: (info: {
+    threadId: string;
+    peerLabel: string;
+    preview: string;
+  }) => void;
 
   public readonly memoryManager: MemoryManager;
   public readonly stickerManager: StickerManager;
@@ -122,6 +128,7 @@ export class AgentEngine {
   private readonly processedSet: Set<string>;
   private readonly threadQueues = new Map<string, Promise<unknown>>();
   private readonly inFlightThreads = new Set<string>();
+  private readonly threadAbortControllers = new Map<string, AbortController>();
   private readonly debounceBuffers = new Map<string, DebounceEntry>();
   private readonly latestThreadSeq = new Map<string, number>();
   private readonly suppressedPriorReply = new Set<string>();
@@ -151,6 +158,7 @@ export class AgentEngine {
     this.onActivity = opts.onActivity;
     this.onStateChanged = opts.onStateChanged;
     this.onMessageCommitted = opts.onMessageCommitted;
+    this.onIncomingWhitelisted = opts.onIncomingWhitelisted;
 
     const loadedProcessed = loadJsonFile<unknown>(this.processedFile, []);
     this.processedList = Array.isArray(loadedProcessed)
@@ -918,6 +926,38 @@ export class AgentEngine {
     }
   }
 
+  private isThreadPaused(cfg: AgentConfig, threadId: string): boolean {
+    const until = cfg.pausedThreads?.[threadId];
+    if (!until || !Number.isFinite(until)) return false;
+    return until > Date.now();
+  }
+
+  abortThreadTurn(threadId: string): boolean {
+    let aborted = false;
+    const deb = this.debounceBuffers.get(threadId);
+    if (deb) {
+      if (deb.timer) clearTimeout(deb.timer);
+      this.debounceBuffers.delete(threadId);
+      aborted = true;
+    }
+    const ctrl = this.threadAbortControllers.get(threadId);
+    if (ctrl) {
+      ctrl.abort();
+      this.threadAbortControllers.delete(threadId);
+      aborted = true;
+    }
+    if (aborted) {
+      this.emitActivity({
+        level: "warn",
+        category: "harness",
+        title: "已手动中止本会话 AI 推理/排队",
+        threadId,
+      });
+      this.emitRuntimeState();
+    }
+    return aborted;
+  }
+
   private async callHarnessForThread(
     threadId: string,
     messageBlock: string,
@@ -933,15 +973,23 @@ export class AgentEngine {
     await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
     await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
 
-    const harness = cfg.activeHarness;
+    // Resolve per-thread -> per-role -> global harness/provider/model override
+    const threadOverride = cfg.threadOverrides?.[threadId];
+    const roleOverride = cfg.threadOverrides?.[`role:${role}`];
+    const harness = threadOverride?.harness || roleOverride?.harness || cfg.activeHarness;
+    const providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
+    const modelOverride = threadOverride?.model || roleOverride?.model;
 
-    let activeProviderId = cfg.activeProviderIds?.[harness] || "";
+    let activeProviderId = providerIdOverride || cfg.activeProviderIds?.[harness] || "";
     try {
-      const provider = this.providerManager.getActiveProvider(harness, cfg.activeProviderIds);
+      const provider =
+        (providerIdOverride ? this.providerManager.getProvider(providerIdOverride) : undefined) ||
+        this.providerManager.getActiveProvider(harness, cfg.activeProviderIds);
       activeProviderId = provider.id;
     } catch {
       // Surface provider resolution error inside runWithHarness
     }
+    const sessionProviderKey = modelOverride ? `${activeProviderId}@${modelOverride}` : activeProviderId;
 
     const roleNotice = this.buildRoleNotice(role, ctx);
     const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
@@ -957,7 +1005,7 @@ export class AgentEngine {
     const compat = cfg.keepSessionMemory
       ? this.memoryManager.getCompatibleSession(threadId, {
           harness,
-          providerId: activeProviderId,
+          providerId: sessionProviderKey,
           sandboxMode: ctx.sandboxMode,
           role,
           memoryHash: memory.hash,
@@ -974,7 +1022,7 @@ export class AgentEngine {
         level: "info",
         category: "harness",
         title: "运行时配置或角色变更，已为该会话开启全新上下文",
-        detail: `原因: ${compat.resetReason} (role=${role}, harness=${harness}, provider=${activeProviderId}, sandbox=${ctx.sandboxMode})`,
+        detail: `原因: ${compat.resetReason} (role=${role}, harness=${harness}, provider=${sessionProviderKey}, sandbox=${ctx.sandboxMode})`,
         threadId,
         harness,
         meta: { role, resetReason: compat.resetReason },
@@ -1012,6 +1060,9 @@ export class AgentEngine {
       return enrichedBlock;
     };
 
+    const turnController = new AbortController();
+    this.threadAbortControllers.set(threadId, turnController);
+
     const runAttempt = async (sessionId: string | null, isFresh: boolean, isUpdate: boolean) => {
       return this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
         workspaceDir: ctx.runWorkspaceDir,
@@ -1021,29 +1072,42 @@ export class AgentEngine {
         sandboxMode: ctx.sandboxMode,
         networkAccess: ctx.networkAccess,
         timeoutMs: cfg.turnTimeoutMs || 300000,
+        signal: turnController.signal,
+        ...(providerIdOverride ? { providerIdOverride } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
         ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
       });
     };
 
     let result;
-    if (compat.session) {
-      try {
-        result = await runAttempt(compat.session.sessionId, false, compat.memoryChanged);
-      } catch (err) {
-        this.emitActivity({
-          level: "warn",
-          category: "harness",
-          title: "恢复会话失败，正在自动新建会话重试",
-          detail: err instanceof Error ? err.message : String(err),
-          threadId,
-          harness,
-          meta: { role },
-        });
-        await this.memoryManager.resetSession(threadId);
+    try {
+      if (compat.session) {
+        try {
+          result = await runAttempt(compat.session.sessionId, false, compat.memoryChanged);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes("ABORTED_BY_USER")) {
+            throw err;
+          }
+          this.emitActivity({
+            level: "warn",
+            category: "harness",
+            title: "恢复会话失败，正在自动新建会话重试",
+            detail: msg,
+            threadId,
+            harness,
+            meta: { role },
+          });
+          await this.memoryManager.resetSession(threadId);
+          result = await runAttempt(null, true, false);
+        }
+      } else {
         result = await runAttempt(null, true, false);
       }
-    } else {
-      result = await runAttempt(null, true, false);
+    } finally {
+      if (this.threadAbortControllers.get(threadId) === turnController) {
+        this.threadAbortControllers.delete(threadId);
+      }
     }
 
     if (cfg.keepSessionMemory && result.sessionId) {
@@ -1051,7 +1115,7 @@ export class AgentEngine {
       await this.memoryManager.setSession(threadId, {
         sessionId: result.sessionId,
         harness: result.harness || harness,
-        providerId: activeProviderId,
+        providerId: sessionProviderKey,
         memoryHash: memory.hash,
         sandboxMode: ctx.sandboxMode,
         role,
@@ -1359,6 +1423,15 @@ export class AgentEngine {
   private async processBatch(threadId: string, items: DebounceItem[]): Promise<void> {
     const cfg = this.getConfig();
     if (!cfg.autoReplyEnabled) return;
+    if (this.isThreadPaused(cfg, threadId)) {
+      this.emitActivity({
+        level: "info",
+        category: "chat",
+        title: "本会话 AI 接管暂停中，已跳过自动回复",
+        threadId,
+      });
+      return;
+    }
 
     const hasActionable = items.some((it) => it.isActionable);
     if (!hasActionable) {
@@ -1558,9 +1631,38 @@ export class AgentEngine {
     const decision = this.shouldRespond(cfg, evtData, msg);
     if (!decision.ok) return;
 
+    const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
+
+    // Notify host for optional desktop notification on incoming whitelisted messages
+    if (!decision.isSelfTrigger && direction === "incoming") {
+      const peerLabel = await this.getChatLabel(threadId);
+      const preview =
+        rawBody ||
+        (msg.type === 3
+          ? "[图片]"
+          : msg.type === 34
+            ? "[语音]"
+            : msg.type === 47
+              ? "[表情包]"
+              : "[新消息]");
+      this.onIncomingWhitelisted?.({ threadId, peerLabel, preview });
+    }
+
+    // Respect per-thread temporary/manual pause (do not consume user manual conversation)
+    if (this.isThreadPaused(cfg, threadId)) {
+      this.markProcessed(messageId);
+      this.emitActivity({
+        level: "info",
+        category: "chat",
+        title: "本会话处于 AI 暂停接管状态，交由人工处理",
+        detail: rawBody.slice(0, 60) || undefined,
+        threadId,
+      });
+      return;
+    }
+
     const role = resolveThreadRole(cfg, threadId, decision.isSelfTrigger);
     const iso = this.getThreadIsolationContext(cfg, threadId, role);
-    const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
 
     // Code-level Owner admin commands (/remember, /memory) — allowed ONLY for role === "owner"
     if (rawBody) {
@@ -1979,5 +2081,17 @@ export class AgentEngine {
 
   listStickers(): StickerEntry[] {
     return this.stickerManager.listStickers();
+  }
+
+  async updateStickerMeta(
+    stickerId: string,
+    patch: { meaning?: string; tags?: string[] }
+  ): Promise<StickerEntry[]> {
+    return this.stickerManager.updateStickerMeta(stickerId, patch);
+  }
+
+  async importLocalSticker(filePath: string): Promise<StickerEntry> {
+    await this.ensureDirectories();
+    return this.stickerManager.addLocalImageSticker(filePath);
   }
 }

@@ -737,12 +737,35 @@ export class WeChatClient implements IWeChatClient {
   }
 
   async listMessages(accountId: string, threadId: string, limit = 50): Promise<WeChatMessage[]> {
-    const lim = clamp(limit, 1, 200);
+    const page = await this.listMessagesPage(accountId, threadId, { limit });
+    return page.items;
+  }
+
+  async listMessagesPage(
+    accountId: string,
+    threadId: string,
+    opts?: { limit?: number; cursor?: string | null; search?: string }
+  ): Promise<{ items: WeChatMessage[]; nextCursor: string | null }> {
+    const lim = clamp(opts?.limit ?? 50, 1, 200);
+    const params = new URLSearchParams();
+    params.set("limit", String(lim));
+    if (opts?.cursor && opts.cursor.trim()) {
+      params.set("cursor", opts.cursor.trim());
+    }
+    if (opts?.search && opts.search.trim()) {
+      params.set("search", opts.search.trim());
+    }
     const res = await this.requestJson<Record<string, unknown>>(
       "GET",
-      `/v1/accounts/${enc(accountId)}/threads/${enc(threadId)}/messages?limit=${lim}`
+      `/v1/accounts/${enc(accountId)}/threads/${enc(threadId)}/messages?${params.toString()}`
     );
     const items = Array.isArray(res.items) ? res.items : [];
+    const nextCursor =
+      typeof res.nextCursor === "string" && res.nextCursor.trim()
+        ? res.nextCursor.trim()
+        : typeof res.cursor === "string" && res.cursor.trim()
+          ? res.cursor.trim()
+          : null;
     // Hub returns newest-first (DESC); reverse first to preserve same-second localId order,
     // then stably sort ascending so callers always receive chronological oldest -> newest order.
     const mapped = items
@@ -760,7 +783,7 @@ export class WeChatClient implements IWeChatClient {
       .map(mapMessage)
       .reverse();
 
-    return mapped.sort((a, b) => {
+    mapped.sort((a, b) => {
       const ta = parseMessageTimestampMs(a.createdAt);
       const tb = parseMessageTimestampMs(b.createdAt);
       if (ta !== tb) return ta - tb;
@@ -769,6 +792,8 @@ export class WeChatClient implements IWeChatClient {
       if (la !== null && lb !== null && la !== lb) return la - lb;
       return 0;
     });
+
+    return { items: mapped, nextCursor };
   }
 
   async getMessage(accountId: string, messageId: string): Promise<WeChatMessage> {

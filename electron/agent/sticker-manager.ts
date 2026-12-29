@@ -168,6 +168,112 @@ export class StickerManager {
       }));
   }
 
+  async updateStickerMeta(
+    stickerId: string,
+    patch: { meaning?: string; tags?: string[] }
+  ): Promise<StickerEntry[]> {
+    const id = stickerId.trim();
+    const cur = this.catalog[id];
+    if (!cur) {
+      throw new Error(`未找到表情包: ${id}`);
+    }
+    const nextMeaning =
+      typeof patch.meaning === "string" && patch.meaning.trim()
+        ? patch.meaning.trim()
+        : cur.meaning;
+    const nextTags = Array.isArray(patch.tags)
+      ? patch.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 12)
+      : cur.tags;
+
+    this.catalog[id] = {
+      ...cur,
+      meaning: nextMeaning,
+      tags: nextTags,
+    };
+    await this.persistCatalog();
+    this.emitActivity({
+      level: "success",
+      category: "sticker",
+      title: "已更新表情包标注",
+      detail: `${nextMeaning}${nextTags.length ? ` [${nextTags.join(", ")}]` : ""}`,
+      meta: { stickerId: id },
+    });
+    return this.listStickers();
+  }
+
+  async addLocalImageSticker(filePath: string): Promise<StickerEntry> {
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) {
+      throw new Error("微信尚未连接，无法添加到微信收藏表情");
+    }
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`文件不存在: ${resolved}`);
+    }
+    await fsp.mkdir(this.stickersMediaDir, { recursive: true, mode: 0o700 });
+    const idempotencyKey = idempotencyKeyFor(`local-sticker-${resolved}-${Date.now()}`, 0, "sticker-local");
+    const stickerId = await client.addStickerFromFile(accountId, resolved, idempotencyKey);
+    if (!stickerId) {
+      throw new Error("添加到微信收藏表情失败（未返回 stickerId）");
+    }
+
+    let previewPath = path.join(this.stickersMediaDir, `local-${safeId(stickerId)}-${Date.now()}.png`);
+    let hasPreview = false;
+    try {
+      const ok = await client.previewSavedSticker(accountId, stickerId, previewPath);
+      if (ok && fs.existsSync(previewPath)) hasPreview = true;
+    } catch {
+      // Fallback to copying/converting local file below
+    }
+    if (!hasPreview) {
+      try {
+        const rendered = await this.renderStickerPreviewPng(resolved, previewPath);
+        if (rendered !== previewPath) {
+          fs.copyFileSync(rendered, previewPath);
+        }
+        hasPreview = fs.existsSync(previewPath);
+      } catch {
+        // ignore
+      }
+    }
+
+    const baseLabel = path.basename(resolved, path.extname(resolved)).slice(0, 40) || "自定义表情包";
+    let meaning = baseLabel;
+    let tags: string[] = ["自定义"];
+    if (hasPreview) {
+      try {
+        const desc = await this.tagStickerWithHarness(previewPath);
+        if (desc?.meaning) meaning = desc.meaning;
+        if (desc?.tags?.length) tags = desc.tags;
+      } catch {
+        // Keep filename fallback if vision description fails
+      }
+    }
+
+    const entry: StickerEntry = {
+      id: stickerId,
+      meaning,
+      tags,
+      from: "local-import",
+      previewPath: hasPreview ? previewPath : "",
+      addedAt: Date.now(),
+    };
+    this.catalog[stickerId] = entry;
+    await this.persistCatalog();
+    this.emitActivity({
+      level: "success",
+      category: "sticker",
+      title: "已导入本地图片到微信表情库",
+      detail: meaning,
+      meta: { stickerId },
+    });
+    return {
+      ...entry,
+      previewDataUrl: this.readPreviewDataUrl(entry.previewPath),
+    };
+  }
+
   formatCatalogForPrompt(maxItems?: number): string {
     const cfg = this.getConfig();
     const limit = Math.max(0, Number(maxItems ?? cfg.stickers?.maxCatalogInPrompt ?? 35));

@@ -11,6 +11,7 @@ import type {
   ProviderProfile,
   StickerEntry,
   StickersConfig,
+  ThreadModelOverride,
   ThreadRole,
 } from "../../shared/types.js";
 
@@ -119,6 +120,53 @@ function normalizeThreadAliases(
     const val = typeof rawVal === "string" ? rawVal.trim() : "";
     if (key && val) {
       out[key] = val;
+    }
+  }
+  return out;
+}
+
+function normalizePausedThreads(
+  value: unknown,
+  fallback: Record<string, number>
+): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ...fallback };
+  }
+  const out: Record<string, number> = {};
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    const key = rawKey.trim();
+    const n = Number(rawVal);
+    if (key && Number.isFinite(n) && n > 0) {
+      out[key] = n;
+    }
+  }
+  return out;
+}
+
+function normalizeThreadOverrides(
+  value: unknown,
+  fallback: Record<string, ThreadModelOverride>
+): Record<string, ThreadModelOverride> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ...fallback };
+  }
+  const out: Record<string, ThreadModelOverride> = {};
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    const key = rawKey.trim();
+    if (!key || !rawVal || typeof rawVal !== "object" || Array.isArray(rawVal)) continue;
+    const obj = rawVal as Record<string, unknown>;
+    const entry: ThreadModelOverride = {};
+    if (obj.harness === "codex" || obj.harness === "claude" || obj.harness === "agy") {
+      entry.harness = obj.harness;
+    }
+    if (typeof obj.providerId === "string" && obj.providerId.trim()) {
+      entry.providerId = obj.providerId.trim();
+    }
+    if (typeof obj.model === "string" && obj.model.trim()) {
+      entry.model = obj.model.trim();
+    }
+    if (entry.harness || entry.providerId || entry.model) {
+      out[key] = entry;
     }
   }
   return out;
@@ -257,6 +305,11 @@ export function createDefaultAgentConfig(): AgentConfig {
     threadRoles: {},
     threadAliases: {},
     accountAliases: {},
+    pausedThreads: {},
+    manualSendPauseMinutes: 10,
+    threadOverrides: {},
+    desktopNotifications: true,
+    openAtLogin: false,
     groupRequireMention: true,
     directTriggerPrefix: "",
     selfTriggerThreads: ["filehelper"],
@@ -425,6 +478,24 @@ export class AppStore {
         patch.accountAliases !== undefined
           ? normalizeThreadAliases(patch.accountAliases, {})
           : { ...(base.accountAliases || {}) },
+      pausedThreads:
+        patch.pausedThreads !== undefined
+          ? normalizePausedThreads(patch.pausedThreads, {})
+          : { ...(base.pausedThreads || {}) },
+      manualSendPauseMinutes:
+        typeof patch.manualSendPauseMinutes === "number" && Number.isFinite(patch.manualSendPauseMinutes)
+          ? Math.max(0, Math.min(1440, Math.floor(patch.manualSendPauseMinutes)))
+          : (base.manualSendPauseMinutes ?? 10),
+      threadOverrides:
+        patch.threadOverrides !== undefined
+          ? normalizeThreadOverrides(patch.threadOverrides, {})
+          : { ...(base.threadOverrides || {}) },
+      desktopNotifications:
+        typeof patch.desktopNotifications === "boolean"
+          ? patch.desktopNotifications
+          : (base.desktopNotifications ?? true),
+      openAtLogin:
+        typeof patch.openAtLogin === "boolean" ? patch.openAtLogin : (base.openAtLogin ?? false),
       groupRequireMention:
         typeof patch.groupRequireMention === "boolean" ? patch.groupRequireMention : base.groupRequireMention,
       directTriggerPrefix:

@@ -57,6 +57,11 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     allowGroupThreads: [],
     threadRoles: {},
     threadAliases: {},
+    pausedThreads: {},
+    manualSendPauseMinutes: 10,
+    threadOverrides: {},
+    desktopNotifications: true,
+    openAtLogin: false,
     groupRequireMention: true,
     directTriggerPrefix: "",
     selfTriggerThreads: ["filehelper"],
@@ -174,12 +179,17 @@ export default function App() {
     messageId: string;
     seq: number;
   } | null>(null);
+  const [externalSelect, setExternalSelect] = useState<{
+    threadId: string;
+    seq: number;
+  } | null>(null);
 
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [togglingAgent, setTogglingAgent] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const committedSeqRef = useRef(0);
+  const navigateSeqRef = useRef(0);
 
   const notify = useCallback((level: ToastLevel, text: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -298,11 +308,25 @@ export default function App() {
         .catch(() => {});
     });
 
+    const offNavigate = window.studio.onNavigateToThread
+      ? window.studio.onNavigateToThread((threadId: string) => {
+          const clean = (threadId || "").trim();
+          if (!clean) return;
+          navigateSeqRef.current += 1;
+          setActiveTab("chat");
+          setExternalSelect({
+            threadId: clean,
+            seq: navigateSeqRef.current,
+          });
+        })
+      : () => {};
+
     return () => {
       alive = false;
       offActivity();
       offState();
       offMsg();
+      offNavigate();
     };
   }, [notify]);
 
@@ -481,7 +505,10 @@ export default function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <Sidebar
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={(tab) => {
+            setActiveTab(tab);
+            setExternalSelect(null);
+          }}
           hubConfig={snapshot.hubConfig}
           hubStatus={snapshot.hubStatus}
           accounts={snapshot.accounts}
@@ -517,6 +544,9 @@ export default function App() {
                   chats={chats}
                   loadingChats={loadingChats}
                   lastCommitted={lastCommitted}
+                  stickers={snapshot.stickers}
+                  providers={snapshot.providers}
+                  externalSelect={externalSelect}
                   onRefreshChats={refreshChats}
                   onMarkChatRead={handleMarkChatRead}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
@@ -550,6 +580,7 @@ export default function App() {
                 <AutomationPanel
                   agentConfig={snapshot.agentConfig}
                   chats={chats}
+                  providers={snapshot.providers}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
                   onNotify={notify}
                 />
@@ -569,6 +600,8 @@ export default function App() {
               {activeTab === "logs" && (
                 <ActivityConsole
                   logs={snapshot.recentLogs}
+                  agentConfig={snapshot.agentConfig}
+                  onNotify={notify}
                   onClearView={() =>
                     setSnapshot((prev) => ({ ...prev, recentLogs: [] }))
                   }
