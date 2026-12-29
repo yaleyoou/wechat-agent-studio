@@ -243,6 +243,7 @@ export class MomentsEngine {
       networkAccess: false,
       timeoutMs: Math.min(cfg.turnTimeoutMs || maxDecisionTimeout, maxDecisionTimeout),
       ephemeral: true,
+      isolateCodingInstructions: true,
       extraEnv: { ...ISOLATED_WX_ENV },
     });
 
@@ -333,6 +334,7 @@ export class MomentsEngine {
       networkAccess: false,
       timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 75000),
       ephemeral: true,
+      isolateCodingInstructions: true,
       extraEnv: { ...ISOLATED_WX_ENV },
     });
 

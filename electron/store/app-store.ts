@@ -248,7 +248,7 @@ export function createDefaultProviders(now = Date.now()): ProviderProfile[] {
       baseUrl: "",
       apiKey: "",
       model: "",
-      reasoningEffort: "",
+      reasoningEffort: "low",
       wireApi: "anthropic",
       createdAt: now,
       updatedAt: now,

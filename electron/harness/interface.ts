@@ -18,6 +18,8 @@ export interface HarnessRunRequest {
   networkAccess: boolean;
   timeoutMs: number;
   ephemeral?: boolean;
+  isolateCodingInstructions?: boolean;
+  systemPromptOverride?: string;
   extraEnv?: Record<string, string>;
   signal?: AbortSignal;
 }

@@ -411,12 +411,21 @@ export class ClaudeRunner implements IHarnessRunner {
 
     if (req.sandboxMode === "read-only") {
       args.push("--permission-mode", "plan");
+      args.push("--allowedTools", "Read");
     } else {
       args.push("--permission-mode", "acceptEdits");
       args.push("--allowedTools", "Read,Glob,Grep,Edit,Write,Bash");
     }
 
     args.push("--add-dir", req.workspaceDir);
+
+    if (req.isolateCodingInstructions) {
+      // Skip both user-level (~/.claude/CLAUDE.md) and parent-dir CLAUDE.md files so WeChat chats stay human
+      args.push("--setting-sources", "");
+      if (req.systemPromptOverride?.trim()) {
+        args.push("--system-prompt", req.systemPromptOverride.trim());
+      }
+    }
 
     if (settingsFilePath) {
       args.push("--settings", settingsFilePath);
@@ -511,6 +520,13 @@ export class ClaudeRunner implements IHarnessRunner {
       settingsFilePath = this.writeIsolatedSettingsFile(req.provider, overrides);
     } else if (req.provider.extraSettingsJson?.trim()) {
       settingsFilePath = this.writeIsolatedSettingsFile(req.provider, {});
+    } else if (req.isolateCodingInstructions) {
+      // When skipping user-level CLAUDE.md via --setting-sources project,
+      // explicitly load ~/.claude/settings.json so system-default API proxy/auth still applies.
+      const userSettingsPath = path.join(os.homedir(), ".claude", "settings.json");
+      if (fs.existsSync(userSettingsPath)) {
+        settingsFilePath = userSettingsPath;
+      }
     }
 
     const wantResume = Boolean(req.sessionId && !req.ephemeral);

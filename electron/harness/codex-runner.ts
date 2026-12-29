@@ -523,9 +523,70 @@ export class CodexRunner implements IHarnessRunner {
     };
   }
 
-  private ensureIsolatedCodexHome(provider: ProviderProfile): string {
+  private syncSymlink(source: string, target: string, type: "file" | "dir"): void {
+    if (!fs.existsSync(source)) return;
+    try {
+      const existing = fs.lstatSync(target);
+      if (existing.isSymbolicLink() && fs.readlinkSync(target) === source) {
+        return;
+      }
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      // Target does not exist yet
+    }
+    try {
+      fs.symlinkSync(source, target, type);
+    } catch {
+      // Best-effort symlink
+    }
+  }
+
+  private ensureCleanSystemCodexHome(): string {
+    const userCodexDir = path.join(os.homedir(), ".codex");
+    const cleanDir = path.join(this.isolatedRoot, "codex", "system-chat-clean");
+    fs.mkdirSync(cleanDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(cleanDir, 0o700);
+
+    // Ensure ~/.codex/sessions exists so thread resume remains shared seamlessly
+    const userSessionsDir = path.join(userCodexDir, "sessions");
+    try {
+      fs.mkdirSync(userSessionsDir, { recursive: true, mode: 0o700 });
+    } catch {
+      // Ignore if ~/.codex is not writable
+    }
+
+    // Mirror auth/config/sessions WITHOUT AGENTS.md or coding skills
+    this.syncSymlink(path.join(userCodexDir, "config.toml"), path.join(cleanDir, "config.toml"), "file");
+    this.syncSymlink(path.join(userCodexDir, "auth.json"), path.join(cleanDir, "auth.json"), "file");
+    this.syncSymlink(userSessionsDir, path.join(cleanDir, "sessions"), "dir");
+    this.syncSymlink(
+      path.join(userCodexDir, "models_cache.json"),
+      path.join(cleanDir, "models_cache.json"),
+      "file"
+    );
+
+    for (const blocked of ["AGENTS.md", "AGENTS.override.md", "skills"]) {
+      const blockedPath = path.join(cleanDir, blocked);
+      try {
+        fs.rmSync(blockedPath, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+
+    return cleanDir;
+  }
+
+  private ensureIsolatedCodexHome(
+    provider: ProviderProfile,
+    isolateCodingInstructions = false
+  ): string {
     const safeId = provider.id.replace(/[^a-zA-Z0-9._-]/g, "_") || "custom";
-    const isolatedDir = path.join(this.isolatedRoot, "codex", safeId);
+    const isolatedDir = path.join(
+      this.isolatedRoot,
+      "codex",
+      isolateCodingInstructions ? `${safeId}-chat-clean` : safeId
+    );
     fs.mkdirSync(isolatedDir, { recursive: true, mode: 0o700 });
     fs.chmodSync(isolatedDir, 0o700);
 
@@ -554,23 +615,16 @@ export class CodexRunner implements IHarnessRunner {
     fs.writeFileSync(authPath, `${authPayload}\n`, { encoding: "utf8", mode: 0o600 });
     fs.chmodSync(authPath, 0o600);
 
-    const userSkillsDir = path.join(os.homedir(), ".codex", "skills");
     const isolatedSkillsDir = path.join(isolatedDir, "skills");
-    if (fs.existsSync(userSkillsDir)) {
-      let linkExists = false;
+    if (isolateCodingInstructions) {
       try {
-        fs.lstatSync(isolatedSkillsDir);
-        linkExists = true;
+        fs.rmSync(isolatedSkillsDir, { recursive: true, force: true });
       } catch {
-        linkExists = false;
+        // Ignore cleanup errors
       }
-      if (!linkExists) {
-        try {
-          fs.symlinkSync(userSkillsDir, isolatedSkillsDir, "dir");
-        } catch {
-          // Best-effort symlink
-        }
-      }
+    } else {
+      const userSkillsDir = path.join(os.homedir(), ".codex", "skills");
+      this.syncSymlink(userSkillsDir, isolatedSkillsDir, "dir");
     }
 
     return isolatedDir;
@@ -592,6 +646,12 @@ export class CodexRunner implements IHarnessRunner {
 
     if (req.sandboxMode === "workspace-write" && req.networkAccess) {
       args.push("-c", "sandbox_workspace_write.network_access=true");
+    }
+    if (req.isolateCodingInstructions) {
+      args.push("-c", "project_doc_max_bytes=0");
+      if (!resumeSessionId) {
+        args.push("--no-subagents");
+      }
     }
     if (req.provider.reasoningEffort) {
       args.push("-c", `model_reasoning_effort="${req.provider.reasoningEffort}"`);
@@ -691,8 +751,13 @@ export class CodexRunner implements IHarnessRunner {
     };
 
     if (!req.provider.useSystemDefault) {
-      const isolatedDir = this.ensureIsolatedCodexHome(req.provider);
+      const isolatedDir = this.ensureIsolatedCodexHome(
+        req.provider,
+        Boolean(req.isolateCodingInstructions)
+      );
       env.CODEX_HOME = isolatedDir;
+    } else if (req.isolateCodingInstructions) {
+      env.CODEX_HOME = this.ensureCleanSystemCodexHome();
     }
 
     const wantResume = Boolean(req.sessionId && !req.ephemeral);

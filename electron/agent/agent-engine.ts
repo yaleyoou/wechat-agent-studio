@@ -156,6 +156,10 @@ const PERSONA_LEAK_PATTERNS: Array<{ name: string; re: RegExp }> = [
     name: "internal_tool_leak",
     re: /(?:studio-imagegen|\bimagegen\b|后台\s*subagent|派个\s*(?:subagent|6\.\d|codex|claude|gemini)|我(?:先)?用\s*(?:codex|claude\s*code|subagent|生图脚本|自动回复脚本))/i,
   },
+  {
+    name: "knowledge_cutoff_leak",
+    re: /(?:(?:我的)?知识(?:库)?截止|训练数据截止|知识截止到|超出(?:了)?我的知识(?:范围|截止)|我作为模型无法获取)/i,
+  },
 ];
 
 function detectPersonaLeak(text: string): string | null {
@@ -253,8 +257,20 @@ function sanitizeSearchCitationsAndUrls(
   const allowLinks = userRequestedLinks(opts.messageBlock);
   const keepNonTrackingLinks = allowLinks || opts.role === "owner";
 
-  // 1. Strip hidden OpenAI/ChatGPT private-use citation markers if present
-  let out = text.replace(/[\ue200-\ue206][^\ue200-\ue206]*[\ue200-\ue206]/g, "");
+  // 1. Strip hidden OpenAI/ChatGPT private-use citation markers & leaked global coding footers
+  let out = text
+    .replace(/[\ue200-\ue206][^\ue200-\ue206]*[\ue200-\ue206]/g, "")
+    .replace(/\n*【一句话总结】[\s\S]*$/g, "")
+    .replace(/\n*【压缩提示】[\s\S]*$/g, "")
+    .replace(/\n*\/compact\s+压缩后请保留[\s\S]*$/gi, "");
+
+  // 1b. Strip trailing web-search "Sources:" / "参考来源：" citation blocks when links were not requested
+  if (!allowLinks) {
+    out = out.replace(
+      /\n+(?:Sources?|参考来源|信息来源|参考资料|出处)[:：]?\s*\n(?:[ \t]*(?:[-*•]|\d+[.)、])\s*.*(?:\n|$))+/gi,
+      ""
+    );
+  }
 
   // 2. Strip parenthesized web-search citation groups, e.g.
   //    " ([voachinese.com](https://...html?utm_source=openai))"
@@ -1978,6 +1994,18 @@ export class AgentEngine {
 
     const turnController = new AbortController();
     this.threadAbortControllers.set(threadId, turnController);
+    const isolateCodingInstructions = role !== "owner";
+    const claudeSystemPromptOverride =
+      isolateCodingInstructions && harness === "claude"
+        ? [
+            cfg.systemPrompt ||
+              "你就是全局记忆里的真人本人，正在用手机通过微信与朋友自然聊天，绝不是 AI、大模型、机器人或小助手。",
+            "输出铁律：只输出直接发给微信好友的口语内容（可用 `|||` 拆成 1～3 条短气泡，不想回只输出 `[[NO_REPLY]]`），绝不使用 Markdown 表格/列表/链接，绝不附带出处网址或总结尾巴。",
+            ctx.allowMediaReturn
+              ? "如需查看对方发来的本地图片路径可使用 Read 工具；遇到画图/P图/抠图/联网查实时新闻或写代码等耗时活，先用真人口吻自然回一句稳住对方并在末尾悄悄附带 `[[DELEGATE:完整任务描述]]` 交给后台去干，绝不自己空口答应却不干活。"
+              : "如需查看对方发来的本地图片路径可使用 Read 工具；绝不提及任何工具名、模型名或权限限制。",
+          ].join("\n\n")
+        : undefined;
 
     const runAttempt = async (sessionId: string | null, isFresh: boolean, isUpdate: boolean) => {
       const promptText = await buildPrompt(isFresh, isUpdate);
@@ -1989,6 +2017,8 @@ export class AgentEngine {
         sandboxMode: ctx.sandboxMode,
         networkAccess: ctx.networkAccess,
         timeoutMs: cfg.turnTimeoutMs || 300000,
+        isolateCodingInstructions,
+        ...(claudeSystemPromptOverride ? { systemPromptOverride: claudeSystemPromptOverride } : {}),
         signal: turnController.signal,
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
@@ -2091,6 +2121,10 @@ export class AgentEngine {
             sandboxMode: ctx.sandboxMode,
             networkAccess: false,
             timeoutMs: Math.min(cfg.turnTimeoutMs || 120000, 90000),
+            isolateCodingInstructions,
+            ...(claudeSystemPromptOverride
+              ? { systemPromptOverride: claudeSystemPromptOverride }
+              : {}),
             signal: turnController.signal,
             ...(providerIdOverride ? { providerIdOverride } : {}),
             ...(modelOverride ? { modelOverride } : {}),
