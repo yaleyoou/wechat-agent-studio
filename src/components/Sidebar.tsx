@@ -3,7 +3,6 @@ import {
   BookOpenText,
   ChevronRight,
   Cpu,
-  Download,
   Loader2,
   MessageSquare,
   Moon,
@@ -51,12 +50,10 @@ interface SidebarProps {
   errorLogCount: number;
   memoryDirty: boolean;
   togglingAgent: boolean;
-  importingLegacy: boolean;
   theme: "dark" | "light";
   onToggleTheme: () => void;
   onToggleAgentRunning: (next: boolean) => void;
   onOpenAuthModal: () => void;
-  onImportLegacyBot: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -73,12 +70,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   errorLogCount,
   memoryDirty,
   togglingAgent,
-  importingLegacy,
   theme,
   onToggleTheme,
   onToggleAgentRunning,
   onOpenAuthModal,
-  onImportLegacyBot,
 }) => {
   const activeAccount =
     accounts.find((a) => a.id === hubStatus.activeAccountId) ||
@@ -346,33 +341,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       {/* Sidebar Bottom Footer */}
-      <div className="p-2.5 border-t border-hairline flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={onImportLegacyBot}
-          disabled={importingLegacy}
-          className="no-drag flex-1 studio-btn studio-btn-ghost py-1.5 px-2 text-[11.5px] justify-start truncate"
-          title="从旧版微信 Bot 导入白名单、memory.md 与自动化配置"
-        >
-          {importingLegacy ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-          ) : (
-            <Download className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <span className="truncate">导入旧版 Bot 配置</span>
-        </button>
+      <div className="p-2.5 border-t border-hairline flex items-center justify-between gap-2 shrink-0">
+        <span className="px-1.5 text-[11px] font-mono text-faint truncate">
+          Studio · v0.1.0
+        </span>
 
         <button
           type="button"
           onClick={onToggleTheme}
-          className="no-drag studio-btn studio-btn-secondary w-8 h-8 p-0 shrink-0"
+          className="no-drag studio-btn studio-btn-secondary h-8 px-2.5 text-[11.5px] shrink-0"
           title={theme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
           aria-label="切换主题"
         >
           {theme === "dark" ? (
-            <Sun className="w-3.5 h-3.5 text-amber-400" />
+            <>
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <span>浅色</span>
+            </>
           ) : (
-            <Moon className="w-3.5 h-3.5 text-indigo-500" />
+            <>
+              <Moon className="w-3.5 h-3.5 text-indigo-500" />
+              <span>暗色</span>
+            </>
           )}
         </button>
       </div>

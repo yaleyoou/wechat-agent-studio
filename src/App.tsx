@@ -176,7 +176,6 @@ export default function App() {
 
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [togglingAgent, setTogglingAgent] = useState(false);
-  const [importingLegacy, setImportingLegacy] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const committedSeqRef = useRef(0);
@@ -413,26 +412,6 @@ export default function App() {
     }
   }, [notify]);
 
-  const handleImportLegacyBot = async () => {
-    if (!window.studio) {
-      notify("warn", "浏览器预览模式无法读取本地旧版 Bot 配置");
-      return;
-    }
-    setImportingLegacy(true);
-    try {
-      const res = await window.studio.importLegacyBot();
-      await refreshSnapshot();
-      notify(res.imported ? "success" : "info", res.message);
-    } catch (err) {
-      notify(
-        "error",
-        `导入旧版配置失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      setImportingLegacy(false);
-    }
-  };
-
   const handleAfterAuthChange = useCallback(async () => {
     await refreshSnapshot();
     await refreshChats();
@@ -476,12 +455,10 @@ export default function App() {
           errorLogCount={errorLogCount}
           memoryDirty={memoryDirty}
           togglingAgent={togglingAgent}
-          importingLegacy={importingLegacy}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           onToggleAgentRunning={handleToggleAgentRunning}
           onOpenAuthModal={() => setAuthModalOpen(true)}
-          onImportLegacyBot={handleImportLegacyBot}
         />
 
         <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">
