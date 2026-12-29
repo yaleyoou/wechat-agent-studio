@@ -324,6 +324,8 @@ export function createDefaultAgentConfig(): AgentConfig {
     maxRepliesPerMinute: 12,
     maxReplyChars: 2000,
     turnTimeoutMs: 300000,
+    subagentEnabled: true,
+    slowAckDelayMs: 18000,
     keepSessionMemory: true,
     markChatRead: false,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
@@ -496,6 +498,16 @@ export class AppStore {
           : (base.desktopNotifications ?? true),
       openAtLogin:
         typeof patch.openAtLogin === "boolean" ? patch.openAtLogin : (base.openAtLogin ?? false),
+      subagentEnabled:
+        typeof patch.subagentEnabled === "boolean"
+          ? patch.subagentEnabled
+          : (base.subagentEnabled ?? true),
+      slowAckDelayMs:
+        typeof patch.slowAckDelayMs === "number" && Number.isFinite(patch.slowAckDelayMs)
+          ? patch.slowAckDelayMs <= 0
+            ? 0
+            : Math.max(5000, Math.min(120000, Math.floor(patch.slowAckDelayMs)))
+          : (base.slowAckDelayMs ?? 18000),
       groupRequireMention:
         typeof patch.groupRequireMention === "boolean" ? patch.groupRequireMention : base.groupRequireMention,
       directTriggerPrefix:

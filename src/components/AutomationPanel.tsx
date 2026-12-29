@@ -886,6 +886,12 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                 checked={draft.groupRequireMention}
                 onChange={(v) => setDraft({ ...draft, groupRequireMention: v })}
               />
+              <SwitchRow
+                title="启用后台 Subagent 异步执行耗时任务"
+                desc="遇到画图/P图、写代码、深度检索等重任务时，先自然回复“稍等弄完发你”，再派发后台子智能体异步处理并自动回传，不阻塞正常聊天（仅 Owner / Friend 可用）"
+                checked={draft.subagentEnabled !== false}
+                onChange={(v) => setDraft({ ...draft, subagentEnabled: v })}
+              />
             </div>
 
             {/* Sandbox mode */}
@@ -971,6 +977,25 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     setDraft({
                       ...draft,
                       maxRepliesPerMinute: Math.max(1, Number(e.target.value) || 1),
+                    })
+                  }
+                  className="studio-input w-full px-2.5 py-1.5 text-[12.5px] font-mono"
+                />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-[11.5px] text-muted">
+                  慢响应先打招呼延迟 (ms，0 关闭)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120000}
+                  step={1000}
+                  value={draft.slowAckDelayMs ?? 18000}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      slowAckDelayMs: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
                   className="studio-input w-full px-2.5 py-1.5 text-[12.5px] font-mono"

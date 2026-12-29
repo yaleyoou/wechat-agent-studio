@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type {
+  ActiveSubagentInfo,
   ActivityEvent,
   AgentConfig,
   AgentRuntimeState,
@@ -83,6 +84,43 @@ interface DebounceEntry {
   firstAddedAt: number;
 }
 
+interface ActiveSubagentTask {
+  id: string;
+  threadId: string;
+  role: ThreadRole;
+  task: string;
+  startedAt: number;
+  controller: AbortController;
+}
+
+const MAX_SUBAGENTS_PER_THREAD = 2;
+const MAX_SUBAGENTS_TOTAL = 4;
+
+const TRIVIAL_ACK_REGEX =
+  /^(嗯+|哦+|好+|行+|ok+|好的|好滴|行吧|可以|收到|哈哈+|笑死|我肚肚呀?|拜拜|晚安|早安|谢谢|感谢|没啥|没事|等下|稍等|等一下|马上|确实|懂了|了解)[!！。.~～?？]*$/i;
+
+function isSubstantiveForSlowAck(combinedText: string, imagePaths: string[]): boolean {
+  if (imagePaths.length > 0) return true;
+  const text = combinedText.replace(/^\[系统提示：[\s\S]*?\]\s*/i, "").trim();
+  if (!text) return false;
+  if (TRIVIAL_ACK_REGEX.test(text)) return false;
+  if (text.length <= 4 && !/[?？帮画查写做改看Pp图]/.test(text)) return false;
+  return true;
+}
+
+function pickSlowAckPhrase(combinedText: string): string {
+  const isImageTask = /(画|P图|p图|修图|海报|头像|生成.*图|换.*背景)/.test(combinedText);
+  const pool = isImageTask
+    ? ["稍等下 我正在弄图呢 弄完发你", "等我一会儿 正在画呢 马上好"]
+    : [
+        "稍等下 我正在弄 马上好",
+        "等我一会儿 正在看呢 弄完发你",
+        "别急 在搞了 弄完发你",
+        "稍等我一下 我理一理马上回你",
+      ];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
 class RateLimiter {
   private timestamps: number[] = [];
 
@@ -129,6 +167,8 @@ export class AgentEngine {
   private readonly threadQueues = new Map<string, Promise<unknown>>();
   private readonly inFlightThreads = new Set<string>();
   private readonly threadAbortControllers = new Map<string, AbortController>();
+  private readonly activeSubagents = new Map<string, ActiveSubagentTask>();
+  private readonly pendingSubagentNotes = new Map<string, string[]>();
   private readonly debounceBuffers = new Map<string, DebounceEntry>();
   private readonly latestThreadSeq = new Map<string, number>();
   private readonly suppressedPriorReply = new Set<string>();
@@ -248,12 +288,22 @@ export class AgentEngine {
     } catch {
       // Keep fallback provider label if provider list is not yet initialized
     }
+    const activeSubagents: ActiveSubagentInfo[] = Array.from(this.activeSubagents.values()).map(
+      (s) => ({
+        id: s.id,
+        threadId: s.threadId,
+        role: s.role,
+        task: s.task,
+        startedAt: s.startedAt,
+      })
+    );
     return {
       running: this.running,
       activeHarness: cfg.activeHarness,
       activeProviderName,
       inFlightThreads: Array.from(this.inFlightThreads),
       debouncingThreads: Array.from(this.debounceBuffers.keys()),
+      activeSubagents,
       sessionCount: this.memoryManager.getSessionCount(),
       stickerCount: this.stickerManager.getCount(),
       startedAt: this.startedAt,
@@ -338,6 +388,11 @@ export class AgentEngine {
       if (entry.timer) clearTimeout(entry.timer);
     }
     this.debounceBuffers.clear();
+
+    for (const sub of this.activeSubagents.values()) {
+      sub.controller.abort();
+    }
+    this.activeSubagents.clear();
 
     if (this.stopAbortController) {
       this.stopAbortController.abort();
@@ -681,7 +736,23 @@ export class AgentEngine {
     };
   }
 
-  private buildRoleNotice(role: ThreadRole, ctx: ThreadIsolationContext): string {
+  private buildRoleNotice(
+    role: ThreadRole,
+    ctx: ThreadIsolationContext,
+    opts: { isSubagent?: boolean; allowDelegate?: boolean } = {}
+  ): string {
+    const isSubagent = Boolean(opts.isSubagent);
+    const allowDelegate = Boolean(opts.allowDelegate) && !isSubagent;
+    const subagentDelegationLines = allowDelegate
+      ? [
+          "- **耗时任务后台 Subagent 派发（不阻塞主聊天）**：",
+          "  - 当对方托你干需要较长时间的活（如：生图/P图、写代码跑脚本、深度联网查资料、整理长聊天记录/多步骤任务等），**不要让对方干等几十秒**。",
+          "  - 先像真人一样立刻给出一句简短自然的回应稳住对方（如“行 稍等我一会儿 画完发你”“别急 我去查下 弄完发你”），并在回复末尾附带：`[[DELEGATE:给后台 Subagent 的完整任务目标、具体要求与输出格式]]`。",
+          "  - 系统会立刻发出你的文字安抚并把 `[[DELEGATE:...]]` 交给独立后台 Subagent 异步执行（期间主聊天完全不阻塞，可继续正常闲聊），后台做完后会自动把最终成品发回本会话。",
+          "  - 注意：普通闲聊或几秒能答完的直接回复即可，不要滥用派发。",
+        ]
+      : [];
+
     if (role === "owner") {
       const wxBin = this.hubManager.resolveBinary("wx");
       const accountId = this.hubManager.getActiveAccountId();
@@ -696,6 +767,7 @@ export class AgentEngine {
         "  - 新增记忆：`[[REMEMBER:精炼明确的记忆内容]]`（可多条）",
         "  - 修改或删除已有记忆：`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 替换后内容（留空表示删除）[[/MEMORY_PATCH]]`",
         "  - 注意：只有主人明确要求记住/修改长期事实时才输出上述标记，普通闲聊不要随意写记忆。",
+        ...subagentDelegationLines,
         "=== 权限说明结束 ===",
       ].join("\n");
     }
@@ -705,6 +777,7 @@ export class AgentEngine {
         "=== 当前会话权限级别：信任好友 (friend) ===",
         `- 当前对话对象是白名单好友，运行在独立会话工作区 (${ctx.runWorkspaceDir}) 中。`,
         "- 可使用生图/P图、联网检索与当前会话工作区内的文件能力帮助对方；无权访问其他联系人的聊天记录、朋友圈或本机密钥，且不可执行管理员指令。",
+        ...subagentDelegationLines,
         "=== 权限说明结束 ===",
       ].join("\n");
     }
@@ -767,6 +840,7 @@ export class AgentEngine {
       return [];
     }
     const cleanedRaw = rawReply
+      .replace(/\[\[DELEGATE:[\s\S]*?\]\]/gi, "")
       .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, "")
       .replace(/\[\[REMEMBER:[^\]]+\]\]/gi, "")
       .replace(/\[\[NO_REPLY\]\]/gi, "")
@@ -953,11 +1027,23 @@ export class AgentEngine {
       this.threadAbortControllers.delete(threadId);
       aborted = true;
     }
+    let abortedSubCount = 0;
+    for (const [subId, sub] of this.activeSubagents.entries()) {
+      if (sub.threadId === threadId) {
+        sub.controller.abort();
+        this.activeSubagents.delete(subId);
+        abortedSubCount += 1;
+        aborted = true;
+      }
+    }
     if (aborted) {
       this.emitActivity({
         level: "warn",
         category: "harness",
-        title: "已手动中止本会话 AI 推理/排队",
+        title:
+          abortedSubCount > 0
+            ? `已手动中止本会话 AI 推理与 ${abortedSubCount} 个后台 Subagent`
+            : "已手动中止本会话 AI 推理/排队",
         threadId,
       });
       this.emitRuntimeState();
@@ -998,7 +1084,8 @@ export class AgentEngine {
     }
     const sessionProviderKey = modelOverride ? `${activeProviderId}@${modelOverride}` : activeProviderId;
 
-    const roleNotice = this.buildRoleNotice(role, ctx);
+    const allowDelegate = cfg.subagentEnabled !== false && role !== "guest";
+    const roleNotice = this.buildRoleNotice(role, ctx, { allowDelegate });
     const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
     const stickerCatalogText = this.stickerManager.formatCatalogForPrompt(
       cfg.stickers?.maxCatalogInPrompt
@@ -1036,9 +1123,18 @@ export class AgentEngine {
       });
     }
 
-    const enrichedBlock = ctx.allowMediaReturn
-      ? `${messageBlock}\n[本会话文件/图片输出目录: ${ctx.threadOutbox}]`
-      : messageBlock;
+    const recentSubNotes = this.pendingSubagentNotes.get(threadId);
+    if (recentSubNotes?.length) {
+      this.pendingSubagentNotes.delete(threadId);
+    }
+    const subNotesPrefix = recentSubNotes?.length
+      ? `${recentSubNotes.join("\n")}\n\n`
+      : "";
+    const enrichedBlock =
+      subNotesPrefix +
+      (ctx.allowMediaReturn
+        ? `${messageBlock}\n[本会话文件/图片输出目录: ${ctx.threadOutbox}]`
+        : messageBlock);
     const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
 
     const buildPrompt = (isFresh: boolean, isUpdate: boolean): string => {
@@ -1118,9 +1214,18 @@ export class AgentEngine {
     }
 
     const rawText = (result.reply || "").trim();
-    const { cleanedReply, mutated: memoryMutated } = await this.applyOwnerMemoryDirectives(rawText, {
+    const { cleanedReply: afterMemory, mutated: memoryMutated } =
+      await this.applyOwnerMemoryDirectives(rawText, {
+        threadId,
+        role,
+      });
+
+    const { cleanedReply, dispatchedTasks } = await this.extractAndDispatchSubagents(afterMemory, {
       threadId,
       role,
+      isSelfTrigger: selfFlag,
+      originalMessageBlock: messageBlock,
+      imagePaths: validImages,
     });
 
     if (cfg.keepSessionMemory && result.sessionId) {
@@ -1145,7 +1250,276 @@ export class AgentEngine {
       }
     }
 
+    if (!cleanedReply && dispatchedTasks.length > 0) {
+      return "行 等我一会儿 弄完发你";
+    }
     return cleanedReply;
+  }
+
+  private pushSubagentNote(threadId: string, note: string): void {
+    const list = this.pendingSubagentNotes.get(threadId) || [];
+    list.push(note);
+    if (list.length > 3) list.splice(0, list.length - 3);
+    this.pendingSubagentNotes.set(threadId, list);
+  }
+
+  private async extractAndDispatchSubagents(
+    rawReply: string,
+    context: {
+      threadId: string;
+      role: ThreadRole;
+      isSelfTrigger: boolean;
+      originalMessageBlock: string;
+      imagePaths: string[];
+    }
+  ): Promise<{ cleanedReply: string; dispatchedTasks: string[] }> {
+    const delegateRegex = /\[\[DELEGATE:([\s\S]*?)\]\]/gi;
+    const tasks: string[] = [];
+    for (const match of rawReply.matchAll(delegateRegex)) {
+      const task = (match[1] || "").trim();
+      if (task) tasks.push(task);
+    }
+    if (!tasks.length) {
+      return { cleanedReply: rawReply.trim(), dispatchedTasks: [] };
+    }
+
+    const cleanedReply = rawReply
+      .replace(delegateRegex, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+    const cfg = this.getConfig();
+    if (cfg.subagentEnabled === false || context.role === "guest") {
+      this.emitActivity({
+        level: "warn",
+        category: "harness",
+        title: "已拦截不允许的 Subagent 派发请求",
+        detail: `role=${context.role}, subagentEnabled=${cfg.subagentEnabled !== false}，已忽略 ${tasks.length} 项任务`,
+        threadId: context.threadId,
+        meta: { role: context.role },
+      });
+      return { cleanedReply, dispatchedTasks: [] };
+    }
+
+    const peerLabel = await this.getChatLabel(context.threadId);
+    const dispatchedTasks: string[] = [];
+
+    for (const task of tasks) {
+      const perThreadCount = Array.from(this.activeSubagents.values()).filter(
+        (s) => s.threadId === context.threadId
+      ).length;
+      if (
+        perThreadCount >= MAX_SUBAGENTS_PER_THREAD ||
+        this.activeSubagents.size >= MAX_SUBAGENTS_TOTAL
+      ) {
+        this.emitActivity({
+          level: "warn",
+          category: "harness",
+          title: "后台 Subagent 并发已达上限，跳过多余派发",
+          detail: `当前本会话 ${perThreadCount}/${MAX_SUBAGENTS_PER_THREAD}，全局 ${this.activeSubagents.size}/${MAX_SUBAGENTS_TOTAL}：${task.slice(0, 80)}`,
+          threadId: context.threadId,
+          meta: { role: context.role },
+        });
+        continue;
+      }
+      dispatchedTasks.push(task);
+      void this.spawnSubagentTask({
+        threadId: context.threadId,
+        peerLabel,
+        role: context.role,
+        isSelfTrigger: context.isSelfTrigger,
+        task,
+        originalMessageBlock: context.originalMessageBlock,
+        imagePaths: context.imagePaths,
+      });
+    }
+
+    return { cleanedReply, dispatchedTasks };
+  }
+
+  private async spawnSubagentTask(params: {
+    threadId: string;
+    peerLabel: string;
+    role: ThreadRole;
+    isSelfTrigger: boolean;
+    task: string;
+    originalMessageBlock: string;
+    imagePaths: string[];
+  }): Promise<void> {
+    const { threadId, peerLabel, role, isSelfTrigger, task, originalMessageBlock, imagePaths } =
+      params;
+    const subId = `sub-${randomUUID().slice(0, 8)}`;
+    const controller = new AbortController();
+    const stopSignal = this.stopAbortController?.signal;
+    const onStopAbort = () => controller.abort();
+    if (stopSignal) {
+      if (stopSignal.aborted) return;
+      stopSignal.addEventListener("abort", onStopAbort, { once: true });
+    }
+
+    const startedAt = Date.now();
+    this.activeSubagents.set(subId, {
+      id: subId,
+      threadId,
+      role,
+      task: task.slice(0, 120),
+      startedAt,
+      controller,
+    });
+    this.emitRuntimeState();
+
+    const cfg = this.getConfig();
+    const ctx = this.getThreadIsolationContext(cfg, threadId, role);
+    const threadOverride = cfg.threadOverrides?.[threadId];
+    const roleOverride = cfg.threadOverrides?.[`role:${role}`];
+    const harness = threadOverride?.harness || roleOverride?.harness || cfg.activeHarness;
+    const providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
+    const modelOverride = threadOverride?.model || roleOverride?.model;
+
+    this.emitActivity({
+      level: "info",
+      category: "harness",
+      title: `已派发后台 Subagent：${peerLabel}`,
+      detail: `[${role}] ${task.slice(0, 120)}`,
+      threadId,
+      harness,
+      meta: { subId, role },
+    });
+
+    try {
+      await fsp.mkdir(ctx.runWorkspaceDir, { recursive: true, mode: 0o700 });
+      await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
+      await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
+
+      const roleNotice = this.buildRoleNotice(role, ctx, { isSubagent: true, allowDelegate: false });
+      const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
+      const stickerCatalogText = this.stickerManager.formatCatalogForPrompt(
+        cfg.stickers?.maxCatalogInPrompt
+      );
+      const memory = this.memoryManager.loadMemory(
+        cfg.systemPrompt,
+        stickerCatalogText,
+        `${roleNotice}\n---\n${imageGenNotice}`
+      );
+      const instruction = this.memoryManager.buildInstructionBlock({
+        systemPrompt: cfg.systemPrompt,
+        memoryText: memory.text,
+        roleNotice,
+        stickerCatalogText,
+        imageGenNotice,
+        isUpdate: false,
+      });
+
+      const subagentPrompt = [
+        instruction,
+        "---",
+        `[后台 Subagent 执行模式 | 当前时间: ${formatBeijingNow()} | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 角色: ${role}]`,
+        "主聊天已经先告诉对方“稍等/弄完发你”了，现在由你在后台独立彻底完成下面的任务并直接给出最终交差回复：",
+        `- 委派任务：${task}`,
+        `- 触发原始消息：\n${originalMessageBlock}`,
+        ctx.allowMediaReturn ? `[本会话文件/图片输出目录: ${ctx.threadOutbox}]` : "",
+        "要求：",
+        "1. 不要再重复说“稍等”“我马上去弄”之类的开场白，直接真正调用工具把活干完，再像 YxY 本人一样自然交差（例如“搞定啦 看看这版有感觉吗[[IMAGE:...]]”）。",
+        "2. 严禁再次输出 `[[DELEGATE:...]]`。",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
+      const result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+        workspaceDir: ctx.runWorkspaceDir,
+        prompt: subagentPrompt,
+        sessionId: null,
+        imagePaths: validImages,
+        sandboxMode: ctx.sandboxMode,
+        networkAccess: ctx.networkAccess,
+        timeoutMs: Math.max(cfg.turnTimeoutMs || 300000, 300000),
+        signal: controller.signal,
+        ...(providerIdOverride ? { providerIdOverride } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
+        ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
+      });
+
+      if (controller.signal.aborted) return;
+
+      const rawText = (result.reply || "").replace(/\[\[DELEGATE:[\s\S]*?\]\]/gi, "").trim();
+      const { cleanedReply } = await this.applyOwnerMemoryDirectives(rawText, { threadId, role });
+
+      if (!cleanedReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(cleanedReply)) {
+        this.emitActivity({
+          level: "warn",
+          category: "harness",
+          title: `后台 Subagent 完成但无外发内容：${peerLabel}`,
+          detail: task.slice(0, 100),
+          threadId,
+          harness,
+          meta: { subId, role },
+        });
+        return;
+      }
+
+      const actions = this.parseOutgoingActions(cleanedReply, undefined, {
+        threadId,
+        role,
+        isSelfTrigger,
+      });
+      if (!actions.length) {
+        return;
+      }
+
+      await this.sendActions(threadId, subId, actions, {
+        keyPrefix: "subagent-reply",
+        skipFirstDelay: true,
+      });
+
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const preview = formatActionsPreview(actions, 140);
+      this.pushSubagentNote(
+        threadId,
+        `[后台 Subagent 已于 ${formatBeijingNow()} 完成任务「${task.slice(0, 60)}」并已发给对方：${preview}]`
+      );
+      this.emitActivity({
+        level: "success",
+        category: "harness",
+        title: `后台 Subagent 已完成并回传 (${elapsedSec}s)：${peerLabel}`,
+        detail: preview,
+        threadId,
+        harness,
+        meta: { subId, role, elapsedSec },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (controller.signal.aborted || msg.includes("ABORTED_BY_USER")) {
+        return;
+      }
+      this.emitActivity({
+        level: "error",
+        category: "harness",
+        title: `后台 Subagent 执行失败：${peerLabel}`,
+        detail: `${task.slice(0, 60)} — ${msg.slice(0, 220)}`,
+        threadId,
+        harness,
+        meta: { subId, role },
+      });
+      this.pushSubagentNote(
+        threadId,
+        `[后台 Subagent 执行任务「${task.slice(0, 60)}」失败：${msg.slice(0, 120)}]`
+      );
+      try {
+        await this.sendActions(
+          threadId,
+          `${subId}-err`,
+          [{ kind: "text", text: "刚才后台那个活卡了下没跑通 要不你再跟我说下或者我回头再试" }],
+          { keyPrefix: "subagent-err", skipFirstDelay: true }
+        );
+      } catch {
+        // ignore secondary send error
+      }
+    } finally {
+      stopSignal?.removeEventListener("abort", onStopAbort);
+      this.activeSubagents.delete(subId);
+      this.emitRuntimeState();
+    }
   }
 
   private async applyOwnerMemoryDirectives(
@@ -1602,6 +1976,41 @@ export class AgentEngine {
       combinedText;
 
     const startedAt = Date.now();
+    const slowAckDelayMs = Number(cfg.slowAckDelayMs ?? 18_000);
+    let slowAckTimer: NodeJS.Timeout | null = null;
+    if (
+      slowAckDelayMs > 0 &&
+      !cfg.dryRun &&
+      isSubstantiveForSlowAck(combinedText, imagePaths)
+    ) {
+      slowAckTimer = setTimeout(() => {
+        slowAckTimer = null;
+        if (!this.running || this.stopAbortController?.signal.aborted) return;
+        if ((this.latestThreadSeq.get(threadId) || 0) > batchMaxSeq) return;
+        const ackClient = this.hubManager.getClient();
+        const ackAccountId = this.hubManager.getActiveAccountId();
+        if (!ackClient || !ackAccountId) return;
+        const ackPhrase = pickSlowAckPhrase(combinedText);
+        void ackClient
+          .sendText(ackAccountId, threadId, ackPhrase, idempotencyKeyFor(seedId, 99, "slow-ack"))
+          .then((res) => {
+            if (res?.id) {
+              this.onMessageCommitted?.({ threadId, messageId: res.id });
+            }
+            this.emitActivity({
+              level: "info",
+              category: "chat",
+              title: `已发送慢任务等待提示：${peerLabel}`,
+              detail: ackPhrase,
+              threadId,
+              meta: { slowAckDelayMs, role },
+            });
+          })
+          .catch(() => {});
+      }, slowAckDelayMs);
+      slowAckTimer.unref?.();
+    }
+
     let rawReply: string;
     try {
       rawReply = await this.callHarnessForThread(threadId, messageBlock, imagePaths, isSelfTrigger);
@@ -1616,6 +2025,11 @@ export class AgentEngine {
         meta: { seedId, role },
       });
       return;
+    } finally {
+      if (slowAckTimer) {
+        clearTimeout(slowAckTimer);
+        slowAckTimer = null;
+      }
     }
 
     if (!rawReply) {

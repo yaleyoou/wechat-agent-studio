@@ -1613,6 +1613,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const activeThreadDebouncing = selectedChat
     ? agentState.debouncingThreads.includes(selectedChat.id)
     : false;
+  const activeThreadSubagents = useMemo(
+    () =>
+      selectedChat
+        ? (agentState.activeSubagents || []).filter((s) => s.threadId === selectedChat.id)
+        : [],
+    [agentState.activeSubagents, selectedChat],
+  );
   const activeThreadPauseLabel = selectedChat
     ? formatPauseStatus(agentConfig.pausedThreads?.[selectedChat.id], nowMs)
     : null;
@@ -1773,6 +1780,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               const roleMeta = RBAC_META[role];
               const busy = agentState.inFlightThreads.includes(chat.id);
               const debouncing = agentState.debouncingThreads.includes(chat.id);
+              const chatSubagentCount = (agentState.activeSubagents || []).filter(
+                (s) => s.threadId === chat.id,
+              ).length;
               const shownName = getDisplayName(chat.id, chat.displayName);
               const hasCustomAlias = Boolean(agentConfig.threadAliases?.[chat.id]?.trim());
               const chatPauseLabel = formatPauseStatus(agentConfig.pausedThreads?.[chat.id], nowMs);
@@ -1878,6 +1888,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           <span className="text-indigo-400">AI 正在思考回复...</span>
                         ) : debouncing ? (
                           <span className="text-amber-400">防抖等待合并消息...</span>
+                        ) : chatSubagentCount > 0 ? (
+                          <span className="text-cyan-500 dark:text-cyan-400">
+                            后台 Subagent 处理中 ({chatSubagentCount})...
+                          </span>
                         ) : (
                           formatLastMessagePreview(chat.lastMessage)
                         )}
@@ -2025,13 +2039,24 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     防抖合并中
                   </span>
                 )}
-                {(activeThreadInFlight || activeThreadDebouncing) && (
+                {activeThreadSubagents.length > 0 && (
+                  <span
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[11px] font-medium shrink-0"
+                    title={activeThreadSubagents.map((s) => `• ${s.task}`).join("\n")}
+                  >
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>后台任务 ({activeThreadSubagents.length})</span>
+                  </span>
+                )}
+                {(activeThreadInFlight ||
+                  activeThreadDebouncing ||
+                  activeThreadSubagents.length > 0) && (
                   <button
                     type="button"
                     onClick={handleAbortThreadTurn}
                     disabled={abortingTurn}
                     className="studio-btn px-2 py-0.5 text-[11px] border bg-rose-500/12 border-rose-500/35 text-rose-500 dark:text-rose-400 hover:bg-rose-500/20 shrink-0"
-                    title="立即中止本会话当前正在进行的 AI 生成或防抖任务"
+                    title="立即中止本会话当前正在进行的 AI 生成、防抖排队及后台 Subagent"
                   >
                     {abortingTurn ? (
                       <Loader2 className="w-3 h-3 animate-spin" />

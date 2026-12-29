@@ -250,6 +250,8 @@ export interface AgentConfig {
   threadOverrides?: Record<string, ThreadModelOverride>;
   desktopNotifications?: boolean;
   openAtLogin?: boolean;
+  subagentEnabled?: boolean;
+  slowAckDelayMs?: number;
   groupRequireMention: boolean;
   directTriggerPrefix: string;
   selfTriggerThreads: string[];
@@ -285,12 +287,21 @@ export interface ActivityEvent {
   meta?: Record<string, unknown>;
 }
 
+export interface ActiveSubagentInfo {
+  id: string;
+  threadId: string;
+  role: ThreadRole;
+  task: string;
+  startedAt: number;
+}
+
 export interface AgentRuntimeState {
   running: boolean;
   activeHarness: HarnessId;
   activeProviderName: string;
   inFlightThreads: string[];
   debouncingThreads: string[];
+  activeSubagents?: ActiveSubagentInfo[];
   sessionCount: number;
   stickerCount: number;
   startedAt: number | null;
