@@ -36,6 +36,7 @@ import type {
   WeChatMoment,
 } from "@shared/types";
 import { RBAC_META, RBAC_OPTIONS, type RbacRoleState } from "./ChatWorkbench";
+import { ModelCombobox } from "./ModelCombobox";
 
 interface AutomationPanelProps {
   agentConfig: AgentConfig;
@@ -1431,7 +1432,6 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       .filter(Boolean),
                   ),
                 );
-                const datalistId = `role-models-${item.role}`;
                 const missingSelectedProvider = Boolean(
                   ov?.providerId &&
                     !harnessProviders.some((p) => p.id === ov.providerId),
@@ -1555,34 +1555,30 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                         </select>
                       </div>
 
-                      {/* Model Datalist + Free Input */}
+                      {/* Model Combobox */}
                       <div className="space-y-1">
                         <label className="text-[11px] text-muted">
                           Model 覆盖（可选）
                         </label>
-                        <input
-                          type="text"
-                          list={datalistId}
+                        <ModelCombobox
                           value={ov?.model || ""}
-                          onChange={(e) =>
+                          onChange={(nextModel) =>
                             updateRoleOverride(item.key, {
-                              model: e.target.value,
+                              model: nextModel,
                             })
                           }
+                          options={candidateModels}
                           placeholder={
                             selectedProvider?.model
                               ? `默认：${selectedProvider.model}`
                               : "留空继承 Provider 模型"
                           }
-                          className="studio-input w-full px-2.5 py-1.5 text-[12px] font-mono"
+                          inheritLabel={
+                            selectedProvider?.model
+                              ? `继承 Provider 默认 (${selectedProvider.model})`
+                              : "留空（继承 Provider 默认模型）"
+                          }
                         />
-                        {candidateModels.length > 0 && (
-                          <datalist id={datalistId}>
-                            {candidateModels.map((m) => (
-                              <option key={m} value={m} />
-                            ))}
-                          </datalist>
-                        )}
                       </div>
 
                       {/* Reasoning Effort Selector */}
@@ -1771,29 +1767,25 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                         <label className="text-[11px] text-muted">
                           默认 Model（如 gpt-6.2-sol）
                         </label>
-                        <input
-                          type="text"
-                          list="subagent-default-models"
+                        <ModelCombobox
                           value={subOv?.model || ""}
-                          onChange={(e) =>
+                          onChange={(nextModel) =>
                             updateSubagentDefaults({
-                              model: e.target.value,
+                              model: nextModel,
                             })
                           }
+                          options={subCandidateModels}
                           placeholder={
                             selectedSubProvider?.model
                               ? `默认：${selectedSubProvider.model}`
                               : "如 gpt-6.2-sol / gpt-6.3-astra"
                           }
-                          className="studio-input w-full px-2.5 py-1.5 text-[12px] font-mono"
+                          inheritLabel={
+                            selectedSubProvider?.model
+                              ? `继承 Provider 默认 (${selectedSubProvider.model})`
+                              : "留空（继承 Provider 默认模型）"
+                          }
                         />
-                        {subCandidateModels.length > 0 && (
-                          <datalist id="subagent-default-models">
-                            {subCandidateModels.map((m) => (
-                              <option key={m} value={m} />
-                            ))}
-                          </datalist>
-                        )}
                       </div>
 
                       <div className="space-y-1">

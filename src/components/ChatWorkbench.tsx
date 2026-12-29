@@ -57,6 +57,7 @@ import type {
   WeChatMessage,
 } from "@shared/types";
 import { HARNESS_LABELS } from "./Sidebar";
+import { ModelCombobox } from "./ModelCombobox";
 
 export type RbacRoleState = "ignore" | ThreadRole;
 
@@ -1875,7 +1876,23 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       null
     );
   }, [overrideHarnessProviders, overrideProviderId, agentConfig.activeProviderIds, overrideHarness]);
-  const overrideAvailableModels = overrideSelectedProvider?.availableModels || [];
+  const overrideAvailableModels = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            ...(overrideSelectedProvider?.availableModels || []),
+            overrideSelectedProvider?.model || "",
+            overrideSelectedProvider?.extraModels?.opus || "",
+            overrideSelectedProvider?.extraModels?.sonnet || "",
+            overrideSelectedProvider?.extraModels?.haiku || "",
+          ]
+            .map((m) => m.trim())
+            .filter(Boolean),
+        ),
+      ),
+    [overrideSelectedProvider],
+  );
 
   return (
     <div className="flex-1 flex min-w-0 h-full bg-canvas">
@@ -3458,36 +3475,20 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   <label className="text-[11px] font-medium text-secondary">
                     Model 覆盖（可选，留空用 Provider 默认）
                   </label>
-                  {overrideAvailableModels.length > 0 && (
-                    <select
-                      value={
-                        overrideAvailableModels.includes(overrideModel)
-                          ? overrideModel
-                          : ""
-                      }
-                      onChange={(e) => {
-                        if (e.target.value) setOverrideModel(e.target.value);
-                      }}
-                      className="studio-input w-full px-2.5 py-1.5 text-[12px] font-mono"
-                    >
-                      <option value="">从可用模型列表快速选择...</option>
-                      {overrideAvailableModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <input
-                    type="text"
+                  <ModelCombobox
                     value={overrideModel}
-                    onChange={(e) => setOverrideModel(e.target.value)}
+                    onChange={setOverrideModel}
+                    options={overrideAvailableModels}
                     placeholder={
                       overrideSelectedProvider?.model
                         ? `默认：${overrideSelectedProvider.model}`
-                        : "输入自定义模型 ID，留空则继承"
+                        : "选择或输入自定义模型 ID"
                     }
-                    className="studio-input w-full px-2.5 py-1.5 text-[12px] font-mono"
+                    inheritLabel={
+                      overrideSelectedProvider?.model
+                        ? `继承 Provider 默认 (${overrideSelectedProvider.model})`
+                        : "留空（继承 Provider 默认模型）"
+                    }
                   />
                 </div>
 
