@@ -289,6 +289,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     allowComment: true,
     allowReplyComments: true,
     maxRepliesPerPost: 2,
+    maxPhotosPerPost: 9,
     activeHoursBeijing: [10, 23.5],
     maxPostAgeHours: 24,
     maxLikesPerDay: 10,
@@ -638,6 +639,11 @@ export class AppStore {
           Number.isFinite(patch.moments.maxRepliesPerPost)
             ? Math.max(1, Math.min(10, Math.floor(patch.moments.maxRepliesPerPost)))
             : (base.moments.maxRepliesPerPost ?? 2),
+        maxPhotosPerPost:
+          typeof patch.moments?.maxPhotosPerPost === "number" &&
+          Number.isFinite(patch.moments.maxPhotosPerPost)
+            ? Math.max(1, Math.min(9, Math.floor(patch.moments.maxPhotosPerPost)))
+            : (base.moments.maxPhotosPerPost ?? 9),
         activeHoursBeijing:
           patch.moments?.activeHoursBeijing !== undefined
             ? normalizeTuple(patch.moments.activeHoursBeijing, base.moments.activeHoursBeijing)

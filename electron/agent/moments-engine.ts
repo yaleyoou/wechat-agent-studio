@@ -139,48 +139,58 @@ export class MomentsEngine {
     client: IWeChatClient,
     accountId: string,
     post: WeChatMoment,
-    maxPhotos = 2
+    maxPhotos = 9,
+    signal?: AbortSignal
   ): Promise<string[]> {
     const mediaList = Array.isArray(post.media) ? post.media : [];
     if (!mediaList.length) return [];
     await fsp.mkdir(this.momentsMediaDir, { recursive: true, mode: 0o700 });
 
-    const downloaded: string[] = [];
-    const limit = Math.min(maxPhotos, mediaList.length);
-    for (let i = 0; i < limit; i++) {
-      const item = mediaList[i];
-      const isVideo =
-        item?.kind === "video" || String(item?.type || "").toLowerCase().includes("video");
-      const outPath = path.join(
-        this.momentsMediaDir,
-        `m-${safeId(post.id)}-${i}-${Date.now()}.jpg`
-      );
-      try {
-        const resultPath = await client.downloadMomentMedia(
-          accountId,
-          post.id,
-          i,
-          outPath,
-          isVideo
+    const limit = Math.min(Math.max(1, Math.min(9, Math.floor(maxPhotos || 9))), mediaList.length);
+    const results: Array<string | null> = new Array(limit).fill(null);
+    let cursor = 0;
+    const concurrency = Math.min(3, limit);
+
+    const worker = async () => {
+      while (cursor < limit) {
+        if (signal?.aborted) return;
+        const i = cursor++;
+        const item = mediaList[i];
+        const isVideo =
+          item?.kind === "video" || String(item?.type || "").toLowerCase().includes("video");
+        const outPath = path.join(
+          this.momentsMediaDir,
+          `m-${safeId(post.id)}-${i}-${Date.now()}.jpg`
         );
-        const resolved = resultPath || outPath;
-        if (resolved && fs.existsSync(resolved) && fs.statSync(resolved).size > 0) {
-          downloaded.push(resolved);
-        } else {
+        try {
+          const resultPath = await client.downloadMomentMedia(
+            accountId,
+            post.id,
+            i,
+            outPath,
+            isVideo
+          );
+          const resolved = resultPath || outPath;
+          if (resolved && fs.existsSync(resolved) && fs.statSync(resolved).size > 0) {
+            results[i] = resolved;
+          } else {
+            await fsp.unlink(outPath).catch(() => {});
+          }
+        } catch (err) {
           await fsp.unlink(outPath).catch(() => {});
+          this.emitActivity({
+            level: "warn",
+            category: "moments",
+            title: "下载朋友圈配图失败",
+            detail: err instanceof Error ? err.message : String(err),
+            meta: { postId: post.id, index: i },
+          });
         }
-      } catch (err) {
-        await fsp.unlink(outPath).catch(() => {});
-        this.emitActivity({
-          level: "warn",
-          category: "moments",
-          title: "下载朋友圈配图失败",
-          detail: err instanceof Error ? err.message : String(err),
-          meta: { postId: post.id, index: i },
-        });
       }
-    }
-    return downloaded;
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return results.filter((p): p is string => Boolean(p));
   }
 
   private async decideMomentInteraction(
@@ -196,18 +206,25 @@ export class MomentsEngine {
       .map((c) => `${c.authorName || c.author || "好友"}: ${c.text || ""}`)
       .join("\n");
 
+    const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
+    const totalMediaCount = Array.isArray(post.media) ? post.media.length : validImages.length;
+
     const prompt = [
-      "你就是全局记忆里的真人本人，正在刷微信朋友圈。请根据全局记忆中的人物设定和下面的好友动态（以及附带的配图，如有），决定是否点赞、是否留一句自然简短的朋友圈评论。",
+      "你就是全局记忆里的真人本人，正在刷微信朋友圈。请根据全局记忆中的人物设定和下面的好友动态（以及附带的所有配图，如有），决定是否点赞、是否留一句自然简短的朋友圈评论。",
       "要求：",
       "1. 像真人刷朋友圈一样自然，不要客服腔、不说教、不强行押韵写诗、绝不自称 AI 或模型、不泄露全局记忆里的私密资料（绝不原样复述对方偏好）。",
-      '2. 评论要非常简短口语（一般 2～25 字），也可以顺手带上或只发一个微信原生表情（如 [旺柴]、[捂脸]、[破涕为笑]、[呲牙]、[让我看看]、[吃瓜]、[偷笑]）；觉得只点赞就够了就把 comment 留空字符串 ""。',
-      '3. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"like": true, "comment": "..."}',
+      "2. 如果有多张配图（九宫格等），请结合全部附带图片一起看，抓住最有梗或最值得聊的细节（比如其中某张图里的食物、风景、小动物、书名、梗图等），不要逐张报菜名。",
+      '3. 评论要非常简短口语（一般 2～25 字），也可以顺手带上或只发一个微信原生表情（如 [旺柴]、[捂脸]、[破涕为笑]、[呲牙]、[让我看看]、[吃瓜]、[偷笑]）；觉得只点赞就够了就把 comment 留空字符串 ""。',
+      '4. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"like": true, "comment": "..."}',
       "",
       memoryText ? `=== 全局记忆 ===\n${memoryText}\n=== 全局记忆结束 ===` : "",
       "",
       `[当前时间: ${formatBeijingNow()}]`,
       `[发动态的好友]: ${post.authorName || post.author} (${post.author})`,
       `[动态文案]: ${post.text || "（无文字，纯图片/分享）"}`,
+      validImages.length
+        ? `[附带配图]: 共 ${validImages.length} 张${totalMediaCount > validImages.length ? `（原动态共 ${totalMediaCount} 项媒体）` : ""}，已按发布顺序附在本次输入中`
+        : "",
       post.location
         ? `[定位]: ${typeof post.location === "string" ? post.location : JSON.stringify(post.location)}`
         : "",
@@ -217,14 +234,14 @@ export class MomentsEngine {
       .filter(Boolean)
       .join("\n");
 
-    const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
+    const maxDecisionTimeout = validImages.length > 2 ? 150000 : 90000;
     const res = await this.providerManager.runWithHarness(cfg.activeHarness, cfg.activeProviderIds, {
       workspaceDir: this.workspaceDir,
       prompt,
       imagePaths: validImages,
       sandboxMode: "read-only",
       networkAccess: false,
-      timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 90000),
+      timeoutMs: Math.min(cfg.turnTimeoutMs || maxDecisionTimeout, maxDecisionTimeout),
       ephemeral: true,
       extraEnv: { ...ISOLATED_WX_ENV },
     });
@@ -387,6 +404,10 @@ export class MomentsEngine {
       const maxComments = Math.max(0, Number(mCfg.maxCommentsPerDay) || 5);
       const allowReplyComments = mCfg.allowComment && mCfg.allowReplyComments !== false;
       const maxRepliesPerPost = Math.max(1, Number(mCfg.maxRepliesPerPost ?? 2) || 2);
+      const maxPhotosPerPost = Math.max(
+        1,
+        Math.min(9, Math.floor(Number(mCfg.maxPhotosPerPost ?? 9) || 9))
+      );
       const allowedRepliers = new Set<string>([
         ...allowAuthors,
         ...(cfg.allowDirectThreads || []),
@@ -478,7 +499,13 @@ export class MomentsEngine {
         let commentsToday = Number(this.state.dailyComments?.[todayKey] || 0);
         const authorLabel = post.authorName || post.author;
 
-        const downloadedPhotos = await this.downloadMomentPhotos(client, accountId, post, 2);
+        const downloadedPhotos = await this.downloadMomentPhotos(
+          client,
+          accountId,
+          post,
+          maxPhotosPerPost,
+          opts.signal
+        );
         this.emitActivity({
           level: "info",
           category: "moments",
@@ -490,6 +517,7 @@ export class MomentsEngine {
 
         let decision: MomentDecision | null = null;
         try {
+          if (opts.signal?.aborted) break;
           decision = await this.decideMomentInteraction(cfg, post, downloadedPhotos);
           evaluated += 1;
         } catch (err) {

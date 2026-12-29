@@ -218,6 +218,7 @@ export interface MomentsConfig {
   allowComment: boolean;
   allowReplyComments?: boolean;
   maxRepliesPerPost?: number;
+  maxPhotosPerPost?: number;
   activeHoursBeijing: [number, number];
   maxPostAgeHours: number;
   maxLikesPerDay: number;

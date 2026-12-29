@@ -2047,7 +2047,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div className="space-y-1">
                 <label className="text-[11.5px] text-muted">最大动态时效 (小时)</label>
                 <input
@@ -2096,6 +2096,28 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       moments: {
                         ...draft.moments,
                         maxCommentsPerDay: Math.max(0, Number(e.target.value) || 0),
+                      },
+                    })
+                  }
+                  className="studio-input w-full px-2.5 py-1.5 text-[12.5px] font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11.5px] text-muted">单条最多看图 (1-9)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={9}
+                  value={draft.moments.maxPhotosPerPost ?? 9}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      moments: {
+                        ...draft.moments,
+                        maxPhotosPerPost: Math.max(
+                          1,
+                          Math.min(9, Math.floor(Number(e.target.value) || 1)),
+                        ),
                       },
                     })
                   }

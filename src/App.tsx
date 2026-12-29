@@ -100,6 +100,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       allowComment: true,
       allowReplyComments: true,
       maxRepliesPerPost: 2,
+      maxPhotosPerPost: 9,
       activeHoursBeijing: [9, 23.5],
       maxPostAgeHours: 12,
       maxLikesPerDay: 15,
