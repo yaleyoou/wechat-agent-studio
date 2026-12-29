@@ -342,6 +342,16 @@ function registerIpcHandlers(): void {
     return { ok: true, syncedToWeChat, warning };
   });
 
+  ipcMain.handle("studio:markChatRead", async (_e, threadId: string) => {
+    const cleanId = String(threadId || "").trim();
+    if (!cleanId) return { ok: false };
+    const client = hubManager.getClient();
+    const accountId = hubManager.getActiveAccountId();
+    if (!client || !accountId) return { ok: false };
+    await client.markChatRead(accountId, cleanId);
+    return { ok: true };
+  });
+
   ipcMain.handle("studio:listMessages", async (_e, threadId: string, limit = 50) => {
     const { client, accountId } = requireClientAndAccount();
     return client.listMessages(accountId, threadId, limit);
@@ -350,6 +360,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle("studio:sendText", async (_e, threadId: string, text: string) => {
     const { client, accountId } = requireClientAndAccount();
     const res = await client.sendText(accountId, threadId, text, `studio-manual-${randomUUID()}`);
+    void client.markChatRead(accountId, threadId).catch(() => {});
     emitActivity("success", "chat", "手动发送消息", text.slice(0, 60), { threadId });
     return { ok: true, id: res.id };
   });
@@ -357,6 +368,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle("studio:sendSticker", async (_e, threadId: string, stickerId: string) => {
     const { client, accountId } = requireClientAndAccount();
     const res = await client.sendSticker(accountId, threadId, stickerId, `studio-sticker-${randomUUID()}`);
+    void client.markChatRead(accountId, threadId).catch(() => {});
     emitActivity("success", "sticker", "发送表情包", stickerId, { threadId });
     return { ok: true, id: res.id };
   });

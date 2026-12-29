@@ -43,6 +43,7 @@ const api: StudioApi = {
   listContacts: (search?: string) => ipcRenderer.invoke("studio:listContacts", search),
   renameChat: (threadId: string, name: string, syncToWeChat?: boolean) =>
     ipcRenderer.invoke("studio:renameChat", threadId, name, syncToWeChat),
+  markChatRead: (threadId: string) => ipcRenderer.invoke("studio:markChatRead", threadId),
   listMessages: (threadId: string, limit?: number) => ipcRenderer.invoke("studio:listMessages", threadId, limit),
   sendText: (threadId: string, text: string) => ipcRenderer.invoke("studio:sendText", threadId, text),
   sendSticker: (threadId: string, stickerId: string) =>

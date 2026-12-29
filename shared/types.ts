@@ -321,6 +321,7 @@ export interface StudioApi {
     name: string,
     syncToWeChat?: boolean
   ) => Promise<{ ok: boolean; syncedToWeChat?: boolean; warning?: string }>;
+  markChatRead: (threadId: string) => Promise<{ ok: boolean }>;
   listMessages: (threadId: string, limit?: number) => Promise<WeChatMessage[]>;
   sendText: (threadId: string, text: string) => Promise<{ ok: boolean; id?: string }>;
   sendSticker: (threadId: string, stickerId: string) => Promise<{ ok: boolean; id?: string }>;

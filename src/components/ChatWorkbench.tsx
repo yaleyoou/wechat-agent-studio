@@ -126,6 +126,7 @@ interface ChatWorkbenchProps {
   loadingChats: boolean;
   lastCommitted: { threadId: string; messageId: string; seq: number } | null;
   onRefreshChats: () => Promise<void>;
+  onMarkChatRead: (threadId: string) => Promise<void>;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
   onOpenAuthModal: () => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
@@ -290,6 +291,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   loadingChats,
   lastCommitted,
   onRefreshChats,
+  onMarkChatRead,
   onUpdateAgentConfig,
   onOpenAuthModal,
   onNotify,
@@ -605,8 +607,38 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   useEffect(() => {
     if (lastCommitted && lastCommitted.threadId === selectedThreadId) {
       loadMessages(selectedThreadId, true);
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        void onMarkChatRead(selectedThreadId);
+      }
     }
-  }, [lastCommitted, selectedThreadId, loadMessages]);
+  }, [lastCommitted, selectedThreadId, loadMessages, onMarkChatRead]);
+
+  // Automatically clear unread badge when viewing a chat with unread messages
+  useEffect(() => {
+    if (!isWeChatReady || !selectedChat || selectedChat.unreadCount <= 0) return;
+    if (document.visibilityState !== "visible") return;
+    void onMarkChatRead(selectedChat.id);
+  }, [isWeChatReady, selectedChat?.id, selectedChat?.unreadCount, onMarkChatRead]);
+
+  // Also clear unread badge for the currently open chat when window regains focus
+  useEffect(() => {
+    const syncReadOnFocus = () => {
+      if (
+        isWeChatReady &&
+        selectedChat &&
+        selectedChat.unreadCount > 0 &&
+        document.visibilityState === "visible"
+      ) {
+        void onMarkChatRead(selectedChat.id);
+      }
+    };
+    window.addEventListener("focus", syncReadOnFocus);
+    document.addEventListener("visibilitychange", syncReadOnFocus);
+    return () => {
+      window.removeEventListener("focus", syncReadOnFocus);
+      document.removeEventListener("visibilitychange", syncReadOnFocus);
+    };
+  }, [isWeChatReady, selectedChat, onMarkChatRead]);
 
   useEffect(() => {
     if (!selectedThreadId || messages.length === 0) return;

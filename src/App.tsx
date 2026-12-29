@@ -418,6 +418,26 @@ export default function App() {
     await refreshChats();
   }, [refreshSnapshot, refreshChats]);
 
+  const markingReadRef = useRef<Set<string>>(new Set());
+
+  const handleMarkChatRead = useCallback(async (threadId: string) => {
+    const cleanId = threadId.trim();
+    if (!cleanId) return;
+    // Optimistically clear unread badge in both chat list and sidebar immediately
+    setChats((prev) =>
+      prev.map((c) => (c.id === cleanId && c.unreadCount > 0 ? { ...c, unreadCount: 0 } : c)),
+    );
+    if (!window.studio || markingReadRef.current.has(cleanId)) return;
+    markingReadRef.current.add(cleanId);
+    try {
+      await window.studio.markChatRead(cleanId);
+    } catch {
+      // Best-effort sync; next refresh will reconcile if needed
+    } finally {
+      markingReadRef.current.delete(cleanId);
+    }
+  }, []);
+
   const unreadTotal = useMemo(
     () => chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
     [chats],
@@ -480,6 +500,7 @@ export default function App() {
                   loadingChats={loadingChats}
                   lastCommitted={lastCommitted}
                   onRefreshChats={refreshChats}
+                  onMarkChatRead={handleMarkChatRead}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
                   onOpenAuthModal={() => setAuthModalOpen(true)}
                   onNotify={notify}
