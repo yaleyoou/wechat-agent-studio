@@ -24,6 +24,8 @@ import type {
   HarnessId,
   HubConfig,
   IncomingNotificationPayload,
+  MessageFileActionResult,
+  MessageFileInfoResult,
   ProviderProfile,
   WeChatAccount,
 } from "../shared/types.js";
@@ -972,6 +974,222 @@ function registerIpcHandlers(): void {
       }
     }
   );
+
+  const fileInfoCache = new Map<string, MessageFileInfoResult>();
+
+  const getFileCacheDir = (threadId: string, messageId: string): string => {
+    const key = createHash("sha256").update(`${threadId}:${messageId}`).digest("hex").slice(0, 20);
+    return path.join(store.workspaceDir, "ui-cache", "files", key);
+  };
+
+  const findCachedAttachmentInDir = (
+    dir: string
+  ): { filePath: string; filename: string; byteLength: number } | null => {
+    try {
+      if (!fs.existsSync(dir)) return null;
+      const entries = fs.readdirSync(dir);
+      for (const name of entries) {
+        if (!name || name.startsWith(".") || name.endsWith(".downloading")) continue;
+        const full = path.join(dir, name);
+        const st = fs.statSync(full);
+        if (st.isFile() && st.size > 0) {
+          return { filePath: full, filename: name, byteLength: st.size };
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const sanitizeAttachmentFilename = (
+    rawName?: string | null,
+    contentType?: string | null,
+    kind?: string | null
+  ): string => {
+    const base = path
+      .basename(String(rawName || "").trim())
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+      .trim();
+    if (base && base !== "." && base !== "..") {
+      return base;
+    }
+    const ct = (contentType || "").toLowerCase();
+    const k = (kind || "").toLowerCase();
+    const ext = ct.includes("pdf")
+      ? ".pdf"
+      : ct.includes("mp4") || k.includes("video")
+        ? ".mp4"
+        : ct.includes("zip")
+          ? ".zip"
+          : ct.includes("word") || ct.includes("document")
+            ? ".docx"
+            : ct.includes("sheet") || ct.includes("excel")
+              ? ".xlsx"
+              : ct.includes("presentation") || ct.includes("powerpoint")
+                ? ".pptx"
+                : "";
+    return `wechat-file${ext || ".bin"}`;
+  };
+
+  ipcMain.handle(
+    "studio:getMessageFileInfo",
+    async (_e, threadId: string, messageId: string): Promise<MessageFileInfoResult> => {
+      try {
+        const cacheKey = `${threadId}:${messageId}`;
+        const cached = fileInfoCache.get(cacheKey);
+        const dir = getFileCacheDir(threadId, messageId);
+        const onDisk = findCachedAttachmentInDir(dir);
+        if (onDisk) {
+          const result: MessageFileInfoResult = {
+            ok: true,
+            filename: onDisk.filename,
+            byteLength: onDisk.byteLength,
+            kind: cached?.kind ?? "file",
+            contentType: cached?.contentType ?? null,
+            state: "available",
+            cachedPath: onDisk.filePath,
+          };
+          fileInfoCache.set(cacheKey, result);
+          return result;
+        }
+        if (cached?.ok && cached.filename) {
+          return cached;
+        }
+
+        const { client, accountId } = requireClientAndAccount();
+        const info = await client.inspectMessageMedia(accountId, threadId, messageId);
+        if (!info.ok) {
+          return { ok: false, error: info.errorReason || "未能获取文件信息" };
+        }
+        const result: MessageFileInfoResult = {
+          ok: true,
+          filename: info.filename,
+          byteLength: info.byteLength,
+          kind: info.kind,
+          contentType: info.contentType,
+          state: info.state,
+          cachedPath: null,
+        };
+        if (fileInfoCache.size > 300) {
+          const oldest = fileInfoCache.keys().next().value;
+          if (oldest) fileInfoCache.delete(oldest);
+        }
+        fileInfoCache.set(cacheKey, result);
+        return result;
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    "studio:openMessageFile",
+    async (
+      _e,
+      threadId: string,
+      messageId: string,
+      mode: "open" | "reveal" | "saveAs" = "open"
+    ): Promise<MessageFileActionResult> => {
+      try {
+        const { client, accountId } = requireClientAndAccount();
+        const cacheKey = `${threadId}:${messageId}`;
+        const dir = getFileCacheDir(threadId, messageId);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+        let localFile = findCachedAttachmentInDir(dir);
+        if (!localFile) {
+          const tmpTarget = path.join(dir, `.dl-${Date.now()}.downloading`);
+          const dl = await client.downloadMessageMedia(
+            accountId,
+            threadId,
+            messageId,
+            tmpTarget,
+            "best"
+          );
+          if (!dl.filePath || !fs.existsSync(dl.filePath)) {
+            return { ok: false, error: dl.errorReason || "文件下载失败" };
+          }
+          const knownInfo = fileInfoCache.get(cacheKey);
+          const safeName = sanitizeAttachmentFilename(
+            dl.filename || knownInfo?.filename,
+            dl.contentType || knownInfo?.contentType,
+            knownInfo?.kind
+          );
+          const finalPath = path.join(dir, safeName);
+          try {
+            if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+            fs.renameSync(dl.filePath, finalPath);
+          } catch {
+            fs.copyFileSync(dl.filePath, finalPath);
+            try {
+              fs.unlinkSync(dl.filePath);
+            } catch {
+              // ignore
+            }
+          }
+          const st = fs.statSync(finalPath);
+          localFile = { filePath: finalPath, filename: safeName, byteLength: st.size };
+          fileInfoCache.set(cacheKey, {
+            ok: true,
+            filename: safeName,
+            byteLength: st.size,
+            kind: knownInfo?.kind ?? "file",
+            contentType: dl.contentType || knownInfo?.contentType || null,
+            state: "available",
+            cachedPath: finalPath,
+          });
+        }
+
+        if (mode === "saveAs") {
+          const picked = await dialog.showSaveDialog(mainWindow ?? undefined!, {
+            title: "另存微信文件",
+            defaultPath: localFile.filename,
+          });
+          if (picked.canceled || !picked.filePath) {
+            return { ok: false, canceled: true };
+          }
+          fs.copyFileSync(localFile.filePath, picked.filePath);
+          return {
+            ok: true,
+            filePath: picked.filePath,
+            filename: path.basename(picked.filePath),
+            byteLength: localFile.byteLength,
+          };
+        }
+
+        if (mode === "reveal") {
+          shell.showItemInFolder(localFile.filePath);
+          return {
+            ok: true,
+            filePath: localFile.filePath,
+            filename: localFile.filename,
+            byteLength: localFile.byteLength,
+          };
+        }
+
+        const openErr = await shell.openPath(localFile.filePath);
+        if (openErr) {
+          return { ok: false, error: `打开文件失败：${openErr}` };
+        }
+        return {
+          ok: true,
+          filePath: localFile.filePath,
+          filename: localFile.filename,
+          byteLength: localFile.byteLength,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle("studio:openExternalUrl", async (_e, url: string) => {
+    const clean = String(url || "").trim();
+    if (!/^https?:\/\//i.test(clean)) return { ok: false };
+    await shell.openExternal(clean);
+    return { ok: true };
+  });
 
   ipcMain.handle("studio:transcribeMessageVoice", async (_e, messageId: string) => {
     try {

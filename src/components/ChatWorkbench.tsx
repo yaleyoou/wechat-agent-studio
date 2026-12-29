@@ -11,8 +11,11 @@ import {
   CornerUpLeft,
   Cpu,
   Crown,
+  Download,
+  ExternalLink,
   FileText,
   Film,
+  FolderOpen,
   Image as ImageIcon,
   Link2,
   Loader2,
@@ -275,6 +278,54 @@ function isVoiceMessage(msg: WeChatMessage): boolean {
   return false;
 }
 
+function isFileMessage(msg: WeChatMessage): boolean {
+  if (getPreviewableMediaKind(msg) || isVoiceMessage(msg)) return false;
+  if (msg.type === 43 || msg.type === 62) return true;
+  if (msg.type === 49 && msg.appMessageType === 6) return true;
+  if (msg.media && msg.media.length > 0) return true;
+  if (msg.type === 49 && !msg.link && !msg.body && !msg.appMessageType) return true;
+  return false;
+}
+
+function formatByteSize(bytes?: number | null): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function getFileBadgeMeta(
+  filename?: string | null,
+  isVideo = false,
+): { ext: string; cls: string } {
+  const clean = (filename || "").trim();
+  const dotIdx = clean.lastIndexOf(".");
+  const rawExt =
+    dotIdx > 0 && dotIdx < clean.length - 1
+      ? clean.slice(dotIdx + 1).toUpperCase().slice(0, 5)
+      : "";
+  if (rawExt === "PDF") {
+    return { ext: "PDF", cls: "bg-rose-500/15 text-rose-tone border-rose-500/25" };
+  }
+  if (["DOC", "DOCX", "PAGES", "RTF", "TXT", "MD"].includes(rawExt)) {
+    return { ext: rawExt, cls: "bg-sky-500/15 text-cyan-tone border-sky-500/25" };
+  }
+  if (["XLS", "XLSX", "CSV", "NUMB"].includes(rawExt)) {
+    return { ext: rawExt, cls: "bg-emerald-500/15 text-emerald-tone border-emerald-500/25" };
+  }
+  if (["PPT", "PPTX", "KEY"].includes(rawExt)) {
+    return { ext: rawExt, cls: "bg-amber-500/15 text-amber-tone border-amber-500/25" };
+  }
+  if (["ZIP", "RAR", "7Z", "TAR", "GZ", "DMG"].includes(rawExt)) {
+    return { ext: rawExt, cls: "bg-violet-500/15 text-accent border-violet-500/25" };
+  }
+  if (isVideo || ["MP4", "MOV", "MKV", "AVI", "WEBM"].includes(rawExt)) {
+    return { ext: rawExt || "MP4", cls: "bg-indigo-500/15 text-accent border-indigo-500/25" };
+  }
+  return { ext: rawExt || "FILE", cls: "bg-surface-2 text-secondary border-hairline" };
+}
+
 function formatPauseStatus(pausedUntil: number | undefined, nowMs: number): string | null {
   if (!pausedUntil || pausedUntil <= nowMs) return null;
   const remainingMs = pausedUntil - nowMs;
@@ -311,7 +362,7 @@ function renderHighlightedText(text: string, query: string): React.ReactNode {
 
 function renderMediaBadge(
   msg: WeChatMessage,
-  opts?: { skipImageSticker?: boolean; skipVoice?: boolean },
+  opts?: { skipImageSticker?: boolean; skipVoice?: boolean; skipFile?: boolean },
 ): React.ReactNode {
   const badges: Array<{ icon: React.ReactNode; label: string }> = [];
 
@@ -331,12 +382,16 @@ function renderMediaBadge(
           badges.push({ icon: <Mic className="w-3.5 h-3.5" />, label: "[语音]" });
         }
       } else if (kind.includes("video")) {
-        badges.push({ icon: <Film className="w-3.5 h-3.5" />, label: "[视频]" });
+        if (!opts?.skipFile) {
+          badges.push({ icon: <Film className="w-3.5 h-3.5" />, label: "[视频]" });
+        }
       } else {
-        badges.push({
-          icon: <FileText className="w-3.5 h-3.5" />,
-          label: m.filename ? `[文件] ${m.filename}` : "[文件]",
-        });
+        if (!opts?.skipFile) {
+          badges.push({
+            icon: <FileText className="w-3.5 h-3.5" />,
+            label: m.filename ? `[文件] ${m.filename}` : "[文件]",
+          });
+        }
       }
     }
   } else {
@@ -353,9 +408,13 @@ function renderMediaBadge(
         badges.push({ icon: <Smile className="w-3.5 h-3.5" />, label: "[表情包]" });
       }
     } else if (msg.type === 43 || msg.type === 62) {
-      badges.push({ icon: <Film className="w-3.5 h-3.5" />, label: "[视频]" });
+      if (!opts?.skipFile) {
+        badges.push({ icon: <Film className="w-3.5 h-3.5" />, label: "[视频]" });
+      }
     } else if (msg.type === 49 && !msg.link && !msg.body) {
-      badges.push({ icon: <FileText className="w-3.5 h-3.5" />, label: "[文件 / 卡片]" });
+      if (!opts?.skipFile) {
+        badges.push({ icon: <FileText className="w-3.5 h-3.5" />, label: "[文件 / 卡片]" });
+      }
     }
   }
 
@@ -409,6 +468,20 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   >({});
   const [voiceTexts, setVoiceTexts] = useState<
     Record<string, { loading?: boolean; text?: string; error?: string }>
+  >({});
+  const [fileInfos, setFileInfos] = useState<
+    Record<
+      string,
+      {
+        loading?: boolean;
+        busyAction?: "open" | "reveal" | "saveAs" | null;
+        filename?: string | null;
+        byteLength?: number | null;
+        kind?: string | null;
+        cachedPath?: string | null;
+        error?: string;
+      }
+    >
   >({});
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
@@ -519,6 +592,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   }, [onActiveThreadChange]);
   const lastExternalSeqRef = useRef<number>(0);
   const mediaRequestedRef = useRef<Set<string>>(new Set());
+  const fileInfoRequestedRef = useRef<Set<string>>(new Set());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement | null>(null);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -1237,6 +1311,139 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       cancelled = true;
     };
   }, [messages, selectedThreadId, isWeChatReady, loadMediaPreview]);
+
+  // Auto-load file metadata (real filename & byte size) for downloadable attachments in active thread
+  const loadFileInfo = useCallback(
+    async (threadId: string, messageId: string, force = false) => {
+      if (!window.studio?.getMessageFileInfo) return;
+      const key = `${threadId}:${messageId}`;
+      if (!force && fileInfoRequestedRef.current.has(key)) return;
+      fileInfoRequestedRef.current.add(key);
+      setFileInfos((prev) => ({
+        ...prev,
+        [key]: { ...prev[key], loading: true, error: undefined },
+      }));
+      try {
+        const res = await window.studio.getMessageFileInfo(threadId, messageId);
+        if (res.ok) {
+          setFileInfos((prev) => ({
+            ...prev,
+            [key]: {
+              ...prev[key],
+              loading: false,
+              filename: res.filename ?? prev[key]?.filename ?? null,
+              byteLength: res.byteLength ?? prev[key]?.byteLength ?? null,
+              kind: res.kind ?? prev[key]?.kind ?? null,
+              cachedPath: res.cachedPath ?? prev[key]?.cachedPath ?? null,
+              error: undefined,
+            },
+          }));
+        } else {
+          setFileInfos((prev) => ({
+            ...prev,
+            [key]: {
+              ...prev[key],
+              loading: false,
+            },
+          }));
+        }
+      } catch {
+        setFileInfos((prev) => ({
+          ...prev,
+          [key]: { ...prev[key], loading: false },
+        }));
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!selectedThreadId || !isWeChatReady || !window.studio || messages.length === 0) return;
+    const targets: string[] = [];
+    for (let i = messages.length - 1; i >= 0 && targets.length < 15; i--) {
+      const m = messages[i];
+      if (m.threadId && m.threadId !== selectedThreadId) continue;
+      if (isFileMessage(m)) targets.push(m.id);
+    }
+    const pending = targets.filter(
+      (id) => !fileInfoRequestedRef.current.has(`${selectedThreadId}:${id}`),
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      let idx = 0;
+      const worker = async () => {
+        while (!cancelled && idx < pending.length) {
+          const msgId = pending[idx++];
+          await loadFileInfo(selectedThreadId, msgId, false);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(3, pending.length) }, worker),
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [messages, selectedThreadId, isWeChatReady, loadFileInfo]);
+
+  const handleFileAction = async (
+    threadId: string,
+    messageId: string,
+    mode: "open" | "reveal" | "saveAs",
+  ) => {
+    if (!window.studio?.openMessageFile) {
+      onNotify("warn", "浏览器预览模式无法打开本地文件");
+      return;
+    }
+    const key = `${threadId}:${messageId}`;
+    setFileInfos((prev) => ({
+      ...prev,
+      [key]: { ...prev[key], busyAction: mode, error: undefined },
+    }));
+    try {
+      const res = await window.studio.openMessageFile(threadId, messageId, mode);
+      if (res.canceled) {
+        setFileInfos((prev) => ({
+          ...prev,
+          [key]: { ...prev[key], busyAction: null },
+        }));
+        return;
+      }
+      if (res.ok) {
+        setFileInfos((prev) => ({
+          ...prev,
+          [key]: {
+            ...prev[key],
+            busyAction: null,
+            filename: res.filename || prev[key]?.filename || null,
+            byteLength: res.byteLength ?? prev[key]?.byteLength ?? null,
+            cachedPath: mode === "saveAs" ? prev[key]?.cachedPath : (res.filePath || prev[key]?.cachedPath || null),
+            error: undefined,
+          },
+        }));
+        if (mode === "saveAs" && res.filePath) {
+          onNotify("success", `已保存文件到 ${res.filePath}`);
+        }
+      } else {
+        const errMsg = res.error || "文件下载或打开失败";
+        setFileInfos((prev) => ({
+          ...prev,
+          [key]: { ...prev[key], busyAction: null, error: errMsg },
+        }));
+        onNotify("error", errMsg);
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setFileInfos((prev) => ({
+        ...prev,
+        [key]: { ...prev[key], busyAction: null, error: errMsg },
+      }));
+      onNotify("error", `打开文件失败：${errMsg}`);
+    }
+  };
 
   const handleTranscribeVoice = async (messageId: string) => {
     if (!window.studio) {
@@ -2558,12 +2765,28 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
                     const previewKind = getPreviewableMediaKind(msg);
                     const voiceMsg = isVoiceMessage(msg);
+                    const fileMsg = isFileMessage(msg);
                     const mediaKey = `${selectedChat.id}:${msg.id}`;
                     const mediaPreview = previewKind ? mediaPreviews[mediaKey] : undefined;
                     const voiceState = voiceMsg ? voiceTexts[msg.id] : undefined;
+                    const fileState = fileMsg ? fileInfos[mediaKey] : undefined;
+                    const isVideoMsg =
+                      msg.type === 43 ||
+                      msg.type === 62 ||
+                      (fileState?.kind || "").toLowerCase().includes("video") ||
+                      Boolean(
+                        msg.media?.some((m) =>
+                          (m.kind || m.contentType || "").toLowerCase().includes("video"),
+                        ),
+                      );
+                    const inlineFileName =
+                      fileState?.filename ||
+                      msg.media?.find((m) => m.filename)?.filename ||
+                      null;
                     const mediaNode = renderMediaBadge(msg, {
                       skipImageSticker: Boolean(previewKind),
                       skipVoice: voiceMsg,
+                      skipFile: fileMsg,
                     });
                     const quoteText = msg.quote?.body || msg.quote?.text;
 
@@ -2580,7 +2803,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           ? "[图片]"
                           : voiceMsg
                             ? voiceState?.text || "[语音]"
-                            : msg.link?.title || "[消息]");
+                            : fileMsg
+                              ? inlineFileName
+                                ? `[文件] ${inlineFileName}`
+                                : isVideoMsg
+                                  ? "[视频]"
+                                  : "[文件]"
+                              : msg.link?.title || "[消息]");
 
                     return (
                       <React.Fragment key={msg.id}>
@@ -2743,10 +2972,139 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                 </div>
                               )}
 
+                              {fileMsg && (() => {
+                                const badge = getFileBadgeMeta(inlineFileName, isVideoMsg);
+                                const sizeText = formatByteSize(fileState?.byteLength);
+                                const busy = fileState?.busyAction;
+                                const displayName =
+                                  inlineFileName ||
+                                  (fileState?.loading
+                                    ? "正在读取文件信息…"
+                                    : isVideoMsg
+                                      ? "微信视频文件"
+                                      : "微信文件附件");
+                                const statusText =
+                                  busy === "open"
+                                    ? "正在下载并打开…"
+                                    : busy === "reveal"
+                                      ? "正在定位文件…"
+                                      : busy === "saveAs"
+                                        ? "正在准备另存…"
+                                        : fileState?.cachedPath
+                                          ? "已缓存 · 点击打开"
+                                          : "点击下载并打开";
+                                return (
+                                  <div className="min-w-[236px] max-w-[304px] rounded-xl bg-black/[0.04] dark:bg-white/[0.05] border border-hairline overflow-hidden">
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(busy)}
+                                      onClick={() =>
+                                        void handleFileAction(selectedChat.id, msg.id, "open")
+                                      }
+                                      className="w-full p-3 flex items-center gap-3 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors disabled:opacity-70"
+                                      title={`点击打开 ${displayName}`}
+                                    >
+                                      <div
+                                        className={`w-10 h-10 rounded-xl border flex flex-col items-center justify-center shrink-0 ${badge.cls}`}
+                                      >
+                                        {busy ? (
+                                          <Loader2 className="w-4 h-4 animate-spin" />
+                                        ) : isVideoMsg ? (
+                                          <Film className="w-4 h-4" />
+                                        ) : (
+                                          <span className="text-[11px] font-mono font-bold tracking-tight leading-none">
+                                            {badge.ext}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex-1 min-w-0">
+                                        <div className="text-[13.5px] font-medium text-primary leading-snug line-clamp-2 break-all">
+                                          {renderHighlightedText(displayName, highlightQuery)}
+                                        </div>
+                                        <div className="mt-0.5 text-[12px] text-muted flex items-center gap-1.5">
+                                          {sizeText && (
+                                            <>
+                                              <span className="font-mono tabular-nums">
+                                                {sizeText}
+                                              </span>
+                                              <span>·</span>
+                                            </>
+                                          )}
+                                          <span className="truncate">{statusText}</span>
+                                        </div>
+                                      </div>
+                                    </button>
+
+                                    <div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] border-t border-hairline bg-black/[0.02] dark:bg-white/[0.02] text-[12px]">
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(busy)}
+                                        onClick={() =>
+                                          void handleFileAction(selectedChat.id, msg.id, "open")
+                                        }
+                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors disabled:opacity-50"
+                                      >
+                                        <ExternalLink className="w-3.5 h-3.5" />
+                                        <span>打开</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(busy)}
+                                        onClick={() =>
+                                          void handleFileAction(selectedChat.id, msg.id, "reveal")
+                                        }
+                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors disabled:opacity-50"
+                                        title="在访达中显示文件"
+                                      >
+                                        <FolderOpen className="w-3.5 h-3.5" />
+                                        <span>访达</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(busy)}
+                                        onClick={() =>
+                                          void handleFileAction(selectedChat.id, msg.id, "saveAs")
+                                        }
+                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors disabled:opacity-50"
+                                        title="另存为到指定位置"
+                                      >
+                                        <Download className="w-3.5 h-3.5" />
+                                        <span>另存</span>
+                                      </button>
+                                    </div>
+
+                                    {fileState?.error && (
+                                      <div className="px-3 py-1.5 border-t border-hairline text-[12px] text-rose-tone bg-rose-500/5 break-words">
+                                        {fileState.error}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+
                               {mediaNode}
 
                               {msg.link && (msg.link.title || msg.link.url) && (
-                                <div className="p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1">
+                                <div
+                                  role={msg.link.url ? "button" : undefined}
+                                  tabIndex={msg.link.url ? 0 : undefined}
+                                  onClick={() => {
+                                    if (msg.link?.url) {
+                                      void window.studio?.openExternalUrl?.(msg.link.url);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (msg.link?.url && (e.key === "Enter" || e.key === " ")) {
+                                      e.preventDefault();
+                                      void window.studio?.openExternalUrl?.(msg.link.url);
+                                    }
+                                  }}
+                                  className={`p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1 ${
+                                    msg.link.url
+                                      ? "cursor-pointer hover:bg-black/[0.06] dark:hover:bg-white/[0.07] transition-colors"
+                                      : ""
+                                  }`}
+                                >
                                   <div className="flex items-center gap-1.5 text-[13px] font-medium text-primary">
                                     <Link2 className="w-4 h-4 text-accent shrink-0" />
                                     <span className="truncate">
@@ -2770,7 +3128,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                 </div>
                               )}
 
-                              {!msg.body && !mediaNode && !previewKind && !voiceMsg && !msg.link && (
+                              {!msg.body && !mediaNode && !previewKind && !voiceMsg && !fileMsg && !msg.link && (
                                 <span className="text-[12.5px] text-muted font-mono">
                                   [消息 type={msg.type}]
                                 </span>

@@ -14,6 +14,7 @@ import type {
 import type {
   IWeChatClient,
   MediaDownloadResult,
+  MediaInspectResult,
   SavedStickerItem,
   WeChatSseEvent,
 } from "./interface.js";
@@ -1049,10 +1050,14 @@ export class WeChatClient implements IWeChatClient {
         90_000
       );
 
+      const filename =
+        typeof res.filename === "string" && res.filename.trim() ? res.filename.trim() : null;
+
       if (!fs.existsSync(resolvedOut)) {
         return {
           filePath: "",
           assetId: typeof res.id === "string" ? res.id : typeof res.assetId === "string" ? res.assetId : null,
+          filename,
           contentType: typeof res.contentType === "string" ? res.contentType : null,
           byteLength: null,
           errorReason: typeof res.state === "string" ? `download_state_${res.state}` : "output_missing",
@@ -1063,6 +1068,7 @@ export class WeChatClient implements IWeChatClient {
       return {
         filePath: resolvedOut,
         assetId: typeof res.id === "string" ? res.id : typeof res.assetId === "string" ? res.assetId : null,
+        filename,
         contentType: typeof res.contentType === "string" ? res.contentType : null,
         byteLength: typeof res.byteLength === "number" ? res.byteLength : stat.size,
         errorReason: null,
@@ -1080,9 +1086,53 @@ export class WeChatClient implements IWeChatClient {
       return {
         filePath: "",
         assetId: null,
+        filename: null,
         contentType: null,
         byteLength: null,
         errorReason: reason,
+      };
+    }
+  }
+
+  async inspectMessageMedia(
+    accountId: string,
+    threadId: string,
+    messageId: string
+  ): Promise<MediaInspectResult> {
+    try {
+      const res = await this.runWxJson(
+        accountId,
+        ["messages", "media", threadId, messageId, "--quality", "best", "--wait", "5"],
+        15_000
+      );
+      const filename =
+        typeof res.filename === "string" && res.filename.trim() ? res.filename.trim() : null;
+      const byteLength =
+        typeof res.byteLength === "number"
+          ? res.byteLength
+          : typeof res.advertisedByteLength === "number"
+            ? res.advertisedByteLength
+            : null;
+      return {
+        ok: true,
+        assetId: typeof res.id === "string" ? res.id : typeof res.assetId === "string" ? res.assetId : null,
+        filename,
+        kind: typeof res.kind === "string" ? res.kind : null,
+        contentType: typeof res.contentType === "string" ? res.contentType : null,
+        byteLength,
+        state: typeof res.state === "string" ? res.state : null,
+        errorReason: null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        assetId: null,
+        filename: null,
+        kind: null,
+        contentType: null,
+        byteLength: null,
+        state: null,
+        errorReason: (err instanceof Error ? err.message : String(err)).slice(0, 200),
       };
     }
   }

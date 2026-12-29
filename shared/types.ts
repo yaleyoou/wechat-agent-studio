@@ -351,6 +351,26 @@ export interface IncomingNotificationPayload {
   ts?: number;
 }
 
+export interface MessageFileInfoResult {
+  ok: boolean;
+  filename?: string | null;
+  byteLength?: number | null;
+  kind?: string | null;
+  contentType?: string | null;
+  state?: string | null;
+  cachedPath?: string | null;
+  error?: string;
+}
+
+export interface MessageFileActionResult {
+  ok: boolean;
+  filePath?: string;
+  filename?: string;
+  byteLength?: number | null;
+  canceled?: boolean;
+  error?: string;
+}
+
 export interface StudioApi {
   // Bootstrap & state
   getSnapshot: () => Promise<AppSnapshot>;
@@ -390,6 +410,13 @@ export interface StudioApi {
     messageId: string,
     kindHint?: "image" | "sticker"
   ) => Promise<{ ok: boolean; dataUrl?: string; filePath?: string; error?: string }>;
+  getMessageFileInfo: (threadId: string, messageId: string) => Promise<MessageFileInfoResult>;
+  openMessageFile: (
+    threadId: string,
+    messageId: string,
+    mode?: "open" | "reveal" | "saveAs"
+  ) => Promise<MessageFileActionResult>;
+  openExternalUrl: (url: string) => Promise<{ ok: boolean }>;
   transcribeMessageVoice: (
     messageId: string
   ) => Promise<{ ok: boolean; text?: string; error?: string }>;

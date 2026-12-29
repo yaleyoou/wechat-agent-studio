@@ -21,8 +21,20 @@ export interface WeChatSseEvent {
 export interface MediaDownloadResult {
   filePath: string;
   assetId: string | null;
+  filename?: string | null;
   contentType: string | null;
   byteLength: number | null;
+  errorReason?: string | null;
+}
+
+export interface MediaInspectResult {
+  ok: boolean;
+  assetId: string | null;
+  filename: string | null;
+  kind: string | null;
+  contentType: string | null;
+  byteLength: number | null;
+  state: string | null;
   errorReason?: string | null;
 }
 
@@ -78,6 +90,11 @@ export interface IWeChatClient {
     outputPath: string,
     quality?: string
   ): Promise<MediaDownloadResult>;
+  inspectMessageMedia(
+    accountId: string,
+    threadId: string,
+    messageId: string
+  ): Promise<MediaInspectResult>;
   transcribeVoice(accountId: string, messageId: string): Promise<string | null>;
   listMoments(accountId: string, limit?: number, author?: string): Promise<WeChatMoment[]>;
   downloadMomentMedia(accountId: string, postId: string, index: number, outputPath: string, thumb?: boolean): Promise<string | null>;

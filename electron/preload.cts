@@ -61,6 +61,11 @@ const api: StudioApi = {
     messageId: string,
     kindHint?: "image" | "sticker"
   ) => ipcRenderer.invoke("studio:getMessageMediaPreview", threadId, messageId, kindHint),
+  getMessageFileInfo: (threadId: string, messageId: string) =>
+    ipcRenderer.invoke("studio:getMessageFileInfo", threadId, messageId),
+  openMessageFile: (threadId: string, messageId: string, mode?: "open" | "reveal" | "saveAs") =>
+    ipcRenderer.invoke("studio:openMessageFile", threadId, messageId, mode),
+  openExternalUrl: (url: string) => ipcRenderer.invoke("studio:openExternalUrl", url),
   transcribeMessageVoice: (messageId: string) =>
     ipcRenderer.invoke("studio:transcribeMessageVoice", messageId),
   sendText: (
