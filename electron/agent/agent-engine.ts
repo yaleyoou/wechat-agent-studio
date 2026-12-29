@@ -468,6 +468,8 @@ export class AgentEngine {
   private readonly suppressedPriorReply = new Set<string>();
   private readonly chatMetaCache = new Map<string, string>();
   private readonly agentSentMessageIds = new Set<string>();
+  private readonly inMemorySeenIds = new Set<string>();
+  private catchUpRunning = false;
 
   private arrivalSeq = 0;
   private running = false;
@@ -806,6 +808,24 @@ export class AgentEngine {
         meta: { accountId, hasCursor: Boolean(currentCursor) },
       });
 
+      // Schedule idempotent startup/reconnect catch-up passes for unreplied whitelisted messages
+      const catchUpTimers: NodeJS.Timeout[] = [];
+      for (const delayMs of [2000, 12000]) {
+        const t = setTimeout(() => {
+          if (signal.aborted || !this.running) return;
+          void this.catchUpMissedMessages(signal).catch((err) => {
+            this.emitActivity({
+              level: "warn",
+              category: "chat",
+              title: "启动/重连未回复消息补漏扫描失败",
+              detail: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }, delayMs);
+        t.unref?.();
+        catchUpTimers.push(t);
+      }
+
       try {
         await client.subscribeEvents(
           accountId,
@@ -833,6 +853,8 @@ export class AgentEngine {
           title: "微信事件流已断开，准备重连",
           detail: `${errMsg.slice(0, 220)}（${Math.round(backoffMs / 1000)}s 后重试）`,
         });
+      } finally {
+        for (const t of catchUpTimers) clearTimeout(t);
       }
 
       if (signal.aborted || !this.running) break;
@@ -897,6 +919,15 @@ export class AgentEngine {
       if (oldest) this.processedSet.delete(oldest);
     }
     saveJsonAtomic(this.processedFile, this.processedList).catch(() => {});
+  }
+
+  private markInMemorySeen(messageId: string): void {
+    if (!messageId) return;
+    this.inMemorySeenIds.add(messageId);
+    if (this.inMemorySeenIds.size > 1500) {
+      const oldest = this.inMemorySeenIds.values().next().value;
+      if (oldest) this.inMemorySeenIds.delete(oldest);
+    }
   }
 
   private enqueueThread<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
@@ -2940,8 +2971,15 @@ export class AgentEngine {
       return;
     }
 
+    const commitBatchProcessed = () => {
+      for (const it of items) {
+        if (it.messageId) this.markProcessed(it.messageId);
+      }
+    };
+
     const hasActionable = items.some((it) => it.isActionable);
     if (!hasActionable) {
+      commitBatchProcessed();
       this.emitActivity({
         level: "info",
         category: "chat",
@@ -3049,6 +3087,9 @@ export class AgentEngine {
         items.map((it) => it.messageId).filter(Boolean)
       );
     } catch (err) {
+      for (const it of items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
       this.emitActivity({
         level: "error",
         category: "harness",
@@ -3079,6 +3120,7 @@ export class AgentEngine {
     }
 
     if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
+      commitBatchProcessed();
       this.emitActivity({
         level: "info",
         category: "chat",
@@ -3097,6 +3139,7 @@ export class AgentEngine {
       isSelfTrigger,
     });
     if (!actions.length) {
+      commitBatchProcessed();
       this.emitActivity({
         level: "info",
         category: "chat",
@@ -3134,7 +3177,11 @@ export class AgentEngine {
 
     try {
       await this.sendActions(threadId, seedId, actions);
+      commitBatchProcessed();
     } catch (err) {
+      for (const it of items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
       this.emitActivity({
         level: "error",
         category: "chat",
@@ -3143,6 +3190,120 @@ export class AgentEngine {
         threadId,
         meta: { seedId },
       });
+    }
+  }
+
+  private async catchUpMissedMessages(signal?: AbortSignal): Promise<void> {
+    if (this.catchUpRunning || !this.running || signal?.aborted) return;
+    const cfg = this.getConfig();
+    if (!cfg.autoReplyEnabled) return;
+
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) return;
+
+    this.catchUpRunning = true;
+    try {
+      const chats = await client.listChats(accountId, 50);
+      if (!Array.isArray(chats) || !chats.length || signal?.aborted || !this.running) return;
+
+      const allowDirect = new Set(cfg.allowDirectThreads || []);
+      const allowGroups = new Set(cfg.allowGroupThreads || []);
+      const catchUpWindowSec = Math.max(Number(cfg.maxMessageAgeSeconds) || 300, 3600);
+      const nowMs = Date.now();
+
+      for (const chat of chats) {
+        if (signal?.aborted || !this.running) break;
+        const threadId = chat?.id;
+        if (!threadId) continue;
+
+        const isGroup = chat.kind === "group" || threadId.endsWith("@chatroom");
+        if (isGroup) {
+          if (!allowGroups.has(threadId)) continue;
+        } else {
+          if (!cfg.allowAllDirect && !allowDirect.has(threadId)) continue;
+        }
+
+        if (this.isThreadPaused(cfg, threadId)) continue;
+        if (this.inFlightThreads.has(threadId) || this.debounceBuffers.has(threadId)) continue;
+
+        const last = chat.lastMessage;
+        if (!last || last.direction !== "incoming") continue;
+        if (last.id && (this.processedSet.has(last.id) || this.inMemorySeenIds.has(last.id))) {
+          continue;
+        }
+
+        const lastMs = last.createdAt ? Date.parse(last.createdAt) : NaN;
+        if (Number.isFinite(lastMs)) {
+          if ((nowMs - lastMs) / 1000 > catchUpWindowSec) continue;
+          const hiddenAt = cfg.hiddenThreads?.[threadId];
+          if (typeof hiddenAt === "number" && Number.isFinite(hiddenAt) && lastMs <= hiddenAt) {
+            continue;
+          }
+        }
+
+        let recent: WeChatMessage[];
+        try {
+          recent = await client.listMessages(accountId, threadId, 10);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(recent) || !recent.length) continue;
+
+        const ordered = recent.slice().sort((a, b) => {
+          const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+          const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+          return ta - tb;
+        });
+
+        // Collect the trailing contiguous burst of incoming messages after the last outgoing reply
+        const trailingIncoming: WeChatMessage[] = [];
+        for (let i = ordered.length - 1; i >= 0; i--) {
+          const m = ordered[i];
+          if (!m || !m.id) continue;
+          if (m.direction === "outgoing") break;
+          if (m.direction !== "incoming") continue;
+          if (m.type === 10000 || m.type === 10002) continue;
+          trailingIncoming.unshift(m);
+        }
+
+        const pending = trailingIncoming.filter((m) => {
+          if (this.processedSet.has(m.id) || this.inMemorySeenIds.has(m.id)) return false;
+          const ts = m.createdAt ? Date.parse(m.createdAt) : NaN;
+          if (Number.isFinite(ts) && (nowMs - ts) / 1000 > catchUpWindowSec) return false;
+          return true;
+        });
+
+        if (!pending.length) continue;
+
+        if (isGroup && cfg.groupRequireMention && !pending.some((m) => Boolean(m.mentions?.self))) {
+          continue;
+        }
+
+        const peerLabel = await this.getChatLabel(threadId);
+        this.emitActivity({
+          level: "info",
+          category: "chat",
+          title: `启动/重连补漏：发现 ${peerLabel} 有 ${pending.length} 条未回复消息，准备接着回复`,
+          detail: pending
+            .map((m) => (m.body || "").trim() || `[type:${m.type}]`)
+            .join(" / ")
+            .slice(0, 120),
+          threadId,
+          meta: { count: pending.length, catchUp: true },
+        });
+
+        for (const m of pending) {
+          if (signal?.aborted || !this.running) break;
+          const seq = ++this.arrivalSeq;
+          await this.ingestMessage(cfg, client, accountId, m, seq, {
+            isSelfTrigger: false,
+            isCatchUp: true,
+          });
+        }
+      }
+    } finally {
+      this.catchUpRunning = false;
     }
   }
 
@@ -3166,7 +3327,7 @@ export class AgentEngine {
     }
 
     if (!cfg.autoReplyEnabled) return;
-    if (this.processedSet.has(messageId)) return;
+    if (this.processedSet.has(messageId) || this.inMemorySeenIds.has(messageId)) return;
 
     const selfThreads = new Set(cfg.selfTriggerThreads || []);
     if (origin && origin !== "live") return;
@@ -3194,10 +3355,29 @@ export class AgentEngine {
     const decision = this.shouldRespond(cfg, evtData, msg);
     if (!decision.ok) return;
 
+    await this.ingestMessage(cfg, client, accountId, msg, seq, {
+      isSelfTrigger: decision.isSelfTrigger,
+      isCatchUp: false,
+    });
+  }
+
+  private async ingestMessage(
+    cfg: AgentConfig,
+    client: IWeChatClient,
+    accountId: string,
+    msg: WeChatMessage,
+    seq: number,
+    opts: { isSelfTrigger: boolean; isCatchUp?: boolean }
+  ): Promise<void> {
+    const messageId = msg.id;
+    const threadId = msg.threadId;
+    if (!messageId || !threadId) return;
+    if (this.processedSet.has(messageId) || this.inMemorySeenIds.has(messageId)) return;
+
     const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
 
-    // Notify host for optional desktop notification on incoming whitelisted messages
-    if (!decision.isSelfTrigger && direction === "incoming") {
+    // Notify host for optional desktop notification on live incoming whitelisted messages
+    if (!opts.isSelfTrigger && !opts.isCatchUp && msg.direction === "incoming") {
       const peerLabel = await this.getChatLabel(threadId);
       const preview =
         rawBody ||
@@ -3224,12 +3404,12 @@ export class AgentEngine {
       return;
     }
 
-    const role = resolveThreadRole(cfg, threadId, decision.isSelfTrigger);
+    const role = resolveThreadRole(cfg, threadId, opts.isSelfTrigger);
     const iso = this.getThreadIsolationContext(cfg, threadId, role);
 
     // Code-level Owner admin commands (/remember, /memory) — allowed ONLY for role === "owner"
     if (rawBody) {
-      const prefixes = decision.isSelfTrigger
+      const prefixes = opts.isSelfTrigger
         ? [cfg.selfTriggerPrefix || "/ai "]
         : cfg.directTriggerPrefix
           ? [cfg.directTriggerPrefix]
@@ -3283,8 +3463,8 @@ export class AgentEngine {
     }
 
     // Incoming image (type === 3)
-    if (msg.type === 3 && !decision.isSelfTrigger) {
-      this.markProcessed(messageId);
+    if (msg.type === 3 && !opts.isSelfTrigger) {
+      this.markInMemorySeen(messageId);
       const dl = await this.downloadWechatMedia(client, accountId, threadId, messageId, {
         kindHint: "image",
         inboxDir: iso.threadInbox,
@@ -3295,7 +3475,7 @@ export class AgentEngine {
           messageId,
           serverId: msg.serverId || null,
           isActionable: true,
-          isSelfTrigger: decision.isSelfTrigger,
+          isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`,
           imagePaths: [dl.filePath],
           senderName: msg.senderName || null,
@@ -3307,7 +3487,7 @@ export class AgentEngine {
           messageId,
           serverId: msg.serverId || null,
           isActionable: false,
-          isSelfTrigger: decision.isSelfTrigger,
+          isSelfTrigger: opts.isSelfTrigger,
           content: "[对方发了一张图片，但下载暂未成功]",
           imagePaths: [],
           senderName: msg.senderName || null,
@@ -3318,8 +3498,8 @@ export class AgentEngine {
     }
 
     // Incoming voice (type === 34)
-    if (msg.type === 34 && !decision.isSelfTrigger) {
-      this.markProcessed(messageId);
+    if (msg.type === 34 && !opts.isSelfTrigger) {
+      this.markInMemorySeen(messageId);
       let transcript: string | null = null;
       try {
         transcript = await client.transcribeVoice(accountId, messageId);
@@ -3339,7 +3519,7 @@ export class AgentEngine {
           messageId,
           serverId: msg.serverId || null,
           isActionable: true,
-          isSelfTrigger: decision.isSelfTrigger,
+          isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一条语音，转文字]: ${transcript.trim()}`,
           imagePaths: [],
           senderName: msg.senderName || null,
@@ -3351,7 +3531,7 @@ export class AgentEngine {
           messageId,
           serverId: msg.serverId || null,
           isActionable: false,
-          isSelfTrigger: decision.isSelfTrigger,
+          isSelfTrigger: opts.isSelfTrigger,
           content: "[对方发了一条语音，暂未转出文字]",
           imagePaths: [],
           senderName: msg.senderName || null,
@@ -3363,8 +3543,8 @@ export class AgentEngine {
 
     // Incoming file (appMessageType === 6 or file media)
     const fileMedia = Array.isArray(msg.media) ? msg.media.find((m) => m.kind === "file") : null;
-    if ((msg.appMessageType === 6 || fileMedia) && !decision.isSelfTrigger) {
-      this.markProcessed(messageId);
+    if ((msg.appMessageType === 6 || fileMedia) && !opts.isSelfTrigger) {
+      this.markInMemorySeen(messageId);
       const dl = await this.downloadWechatMedia(client, accountId, threadId, messageId, {
         kindHint: "file",
         filenameHint: fileMedia?.filename || rawBody || null,
@@ -3376,23 +3556,24 @@ export class AgentEngine {
           messageId,
           serverId: msg.serverId || null,
           isActionable: true,
-          isSelfTrigger: decision.isSelfTrigger,
+          isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一个文件 (${path.basename(dl.filePath)})，已保存到本地路径: ${dl.filePath}]`,
           imagePaths: [],
           senderName: msg.senderName || null,
           quoteText: null,
         });
+      } else {
+        this.markProcessed(messageId);
       }
       return;
     }
 
     // Text / quote / link / reset command
-    const userText = this.extractTextPrompt(cfg, msg, decision.isSelfTrigger);
+    const userText = this.extractTextPrompt(cfg, msg, opts.isSelfTrigger);
     if (userText) {
-      this.markProcessed(messageId);
-
       const resetCmd = (cfg.resetCommand || "/reset").trim();
       if (resetCmd && userText === resetCmd) {
+        this.markProcessed(messageId);
         await this.resetSession(threadId);
         await this.sendActions(
           threadId,
@@ -3403,6 +3584,7 @@ export class AgentEngine {
         return;
       }
 
+      this.markInMemorySeen(messageId);
       const linkExtra = msg.link?.url
         ? `\n[附带链接: ${msg.link.title || ""} ${msg.link.url}]`
         : "";
@@ -3411,7 +3593,7 @@ export class AgentEngine {
         messageId,
         serverId: msg.serverId || null,
         isActionable: true,
-        isSelfTrigger: decision.isSelfTrigger,
+        isSelfTrigger: opts.isSelfTrigger,
         content: userText + linkExtra,
         imagePaths: [],
         senderName: msg.senderName || null,
@@ -3421,8 +3603,8 @@ export class AgentEngine {
     }
 
     // Incoming sticker (type === 47)
-    if (msg.type === 47 && !decision.isSelfTrigger) {
-      this.markProcessed(messageId);
+    if (msg.type === 47 && !opts.isSelfTrigger) {
+      this.markInMemorySeen(messageId);
       if (cfg.stickers?.enabled !== false) {
         const peerLabel = msg.senderName || (await this.getChatLabel(threadId));
         const stolen = await this.stickerManager.stealReceivedSticker(
@@ -3445,7 +3627,7 @@ export class AgentEngine {
             messageId,
             serverId: msg.serverId || null,
             isActionable: true,
-            isSelfTrigger: decision.isSelfTrigger,
+            isSelfTrigger: opts.isSelfTrigger,
             content: `[对方发了一个表情包${stolenNote}]`,
             imagePaths: stolen.previewPng ? [stolen.previewPng] : [],
             senderName: msg.senderName || null,
@@ -3460,7 +3642,7 @@ export class AgentEngine {
         messageId,
         serverId: msg.serverId || null,
         isActionable: false,
-        isSelfTrigger: decision.isSelfTrigger,
+        isSelfTrigger: opts.isSelfTrigger,
         content: "[对方发了一个表情包]",
         imagePaths: [],
         senderName: msg.senderName || null,
@@ -3579,6 +3761,7 @@ export class AgentEngine {
           selectedIds
         );
         if (!rawReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
+          for (const id of selectedIds) this.markProcessed(id);
           return { ok: true, reply: "[[NO_REPLY]]" };
         }
 
@@ -3588,6 +3771,7 @@ export class AgentEngine {
           isSelfTrigger,
         });
         if (!actions.length) {
+          for (const id of selectedIds) this.markProcessed(id);
           return { ok: true, reply: "[[NO_REPLY]]" };
         }
 
@@ -3595,6 +3779,7 @@ export class AgentEngine {
           keyPrefix: "studio-once",
           skipFirstDelay: true,
         });
+        for (const id of selectedIds) this.markProcessed(id);
 
         return { ok: true, reply: formatActionsPreview(actions, 500) };
       } catch (err) {
