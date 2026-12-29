@@ -1,4 +1,6 @@
 import type {
+  FetchModelsRequest,
+  FetchModelsResult,
   HarnessDetection,
   HarnessId,
   ImageGenConfig,
@@ -42,6 +44,7 @@ export interface IProviderManager {
   deleteProvider(id: string): void;
   detectAll(): Promise<HarnessDetection[]>;
   importFromLocalSystem(): Promise<{ imported: ProviderProfile[]; notes: string[] }>;
+  fetchModels(req: FetchModelsRequest): Promise<FetchModelsResult>;
   runWithHarness(
     harness: HarnessId,
     activeIds: Record<HarnessId, string>,

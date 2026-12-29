@@ -142,8 +142,24 @@ export interface ProviderProfile {
   wireApi?: "responses" | "chat" | "anthropic" | "agy-oauth";
   agyMode?: "auto" | "accept-edits" | "plan";
   extraSettingsJson?: string;
+  availableModels?: string[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface FetchModelsRequest {
+  harness: HarnessId;
+  baseUrl?: string;
+  apiKey?: string;
+  useSystemDefault?: boolean;
+  providerId?: string;
+}
+
+export interface FetchModelsResult {
+  ok: boolean;
+  models: string[];
+  source?: string;
+  error?: string;
 }
 
 export interface HarnessDetection {
@@ -301,6 +317,7 @@ export interface StudioApi {
   deleteProvider: (providerId: string) => Promise<void>;
   selectHarnessProvider: (harness: HarnessId, providerId: string) => Promise<AgentConfig>;
   importLocalProviders: () => Promise<{ imported: ProviderProfile[]; notes: string[] }>;
+  fetchProviderModels: (req: FetchModelsRequest) => Promise<FetchModelsResult>;
   testProvider: (providerId: string) => Promise<ProviderTestResult>;
 
   // Agent config, Memory, Automation

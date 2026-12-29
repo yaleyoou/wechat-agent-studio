@@ -3,6 +3,7 @@ import type {
   ActivityEvent,
   AgentConfig,
   AppSnapshot,
+  FetchModelsRequest,
   HarnessId,
   HubConfig,
   ProviderProfile,
@@ -55,6 +56,8 @@ const api: StudioApi = {
   selectHarnessProvider: (harness: HarnessId, providerId: string) =>
     ipcRenderer.invoke("studio:selectHarnessProvider", harness, providerId),
   importLocalProviders: () => ipcRenderer.invoke("studio:importLocalProviders"),
+  fetchProviderModels: (req: FetchModelsRequest) =>
+    ipcRenderer.invoke("studio:fetchProviderModels", req),
   testProvider: (providerId: string) => ipcRenderer.invoke("studio:testProvider", providerId),
 
   // Agent config, Memory, Automation

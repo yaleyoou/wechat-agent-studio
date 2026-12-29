@@ -6,6 +6,7 @@ import type {
   ActivityEvent,
   AgentConfig,
   AppSnapshot,
+  FetchModelsRequest,
   HarnessDetection,
   HarnessId,
   HubConfig,
@@ -366,6 +367,24 @@ function registerIpcHandlers(): void {
     const res = await providerManager.importFromLocalSystem();
     emitActivity("success", "harness", `已从本机导入 ${res.imported.length} 套配置`, res.notes.join("；"));
     emitState({ providers: providerManager.listProviders() });
+    return res;
+  });
+
+  ipcMain.handle("studio:fetchProviderModels", async (_e, req: FetchModelsRequest) => {
+    const res = await providerManager.fetchModels(req);
+    if (res.ok) {
+      emitActivity(
+        "success",
+        "harness",
+        `已拉取 ${req.harness} 模型列表 (${res.models.length} 个)`,
+        res.source
+      );
+      if (req.providerId) {
+        emitState({ providers: providerManager.listProviders() });
+      }
+    } else {
+      emitActivity("warn", "harness", `拉取 ${req.harness} 模型列表失败`, res.error);
+    }
     return res;
   });
 

@@ -1,17 +1,20 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
+  FetchModelsRequest,
+  FetchModelsResult,
   HarnessDetection,
   HarnessId,
   ProviderProfile,
   ProviderTestResult,
 } from "../../shared/types.js";
-import { AgyRunner, hasAgyOAuthToken } from "./agy-runner.js";
+import { AgyRunner, hasAgyOAuthToken, resolveAgyBinary } from "./agy-runner.js";
 import { ClaudeRunner } from "./claude-runner.js";
 import {
+  buildRichPath,
   CodexRunner,
   extractCodexConfigFromToml,
   readLocalCodexConfig,
@@ -89,7 +92,66 @@ function cloneProfile(p: ProviderProfile): ProviderProfile {
   return {
     ...p,
     ...(p.extraModels ? { extraModels: { ...p.extraModels } } : {}),
+    ...(Array.isArray(p.availableModels) ? { availableModels: [...p.availableModels] } : {}),
   };
+}
+
+function normalizeModelList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const id =
+      typeof item === "string"
+        ? item.trim()
+        : item && typeof item === "object"
+          ? asTrimmedString((item as Record<string, unknown>).id) ||
+            asTrimmedString((item as Record<string, unknown>).name)
+          : "";
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function buildModelsEndpoints(rawBaseUrl: string, harness: HarnessId): string[] {
+  const fallbackBase =
+    harness === "claude" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
+  const clean = (rawBaseUrl.trim() || fallbackBase).replace(/\/+$/, "");
+  if (/\/v1\/models$/i.test(clean) || /\/models$/i.test(clean)) {
+    return [clean];
+  }
+  if (/\/v\d+(beta\d*)?$/i.test(clean)) {
+    return [`${clean}/models`];
+  }
+  return [`${clean}/v1/models`, `${clean}/models`];
+}
+
+function readLocalClaudeEnv(): { baseUrl: string; apiKey: string; model: string } {
+  const claudeSettingsPath = path.join(os.homedir(), ".claude", "settings.json");
+  if (!fs.existsSync(claudeSettingsPath)) {
+    return { baseUrl: "", apiKey: "", model: "" };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8")) as Record<string, unknown>;
+    const envObj =
+      raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+        ? (raw.env as Record<string, unknown>)
+        : {};
+    const baseUrl = asTrimmedString(envObj.ANTHROPIC_BASE_URL);
+    const apiKey =
+      asTrimmedString(envObj.ANTHROPIC_AUTH_TOKEN) || asTrimmedString(envObj.ANTHROPIC_API_KEY);
+    const model =
+      asTrimmedString(envObj.ANTHROPIC_MODEL) ||
+      asTrimmedString(envObj.ANTHROPIC_DEFAULT_SONNET_MODEL) ||
+      asTrimmedString(envObj.ANTHROPIC_DEFAULT_OPUS_MODEL) ||
+      asTrimmedString(envObj.ANTHROPIC_DEFAULT_HAIKU_MODEL);
+    return { baseUrl, apiKey, model };
+  } catch {
+    return { baseUrl: "", apiKey: "", model: "" };
+  }
 }
 
 function normalizeUrlForCompare(url: string): string {
@@ -271,6 +333,10 @@ export class ProviderManager implements IProviderManager {
           }
         : undefined;
 
+    const cleanAvailableModels = Array.isArray(profile.availableModels)
+      ? normalizeModelList(profile.availableModels)
+      : existing?.availableModels;
+
     const record: ProviderProfile = {
       id,
       harness: profile.harness,
@@ -285,6 +351,9 @@ export class ProviderManager implements IProviderManager {
       ...(profile.agyMode ? { agyMode: profile.agyMode } : {}),
       ...(profile.extraSettingsJson?.trim()
         ? { extraSettingsJson: profile.extraSettingsJson.trim() }
+        : {}),
+      ...(cleanAvailableModels && cleanAvailableModels.length > 0
+        ? { availableModels: cleanAvailableModels }
         : {}),
       createdAt: existing?.createdAt ?? profile.createdAt ?? now,
       updatedAt: now,
@@ -364,6 +433,7 @@ export class ProviderManager implements IProviderManager {
       wireApi: candidate.wireApi ?? match?.wireApi,
       agyMode: candidate.agyMode ?? match?.agyMode,
       extraSettingsJson: candidate.extraSettingsJson ?? match?.extraSettingsJson,
+      availableModels: candidate.availableModels ?? match?.availableModels,
       createdAt: match?.createdAt,
     });
   }
@@ -448,7 +518,7 @@ export class ProviderManager implements IProviderManager {
       notes.push(`Claude: 读取 ~/.claude/settings.json 失败（${err instanceof Error ? err.message : String(err)}）`);
     }
 
-    // 3. Non-destructively read ~/.cc-switch/cc-switch.db active claude & codex entries
+    // 3. Non-destructively read ALL ~/.cc-switch/cc-switch.db claude & codex entries
     try {
       const ccSwitchDbPath = path.join(os.homedir(), ".cc-switch", "cc-switch.db");
       if (fs.existsSync(ccSwitchDbPath)) {
@@ -457,11 +527,11 @@ export class ProviderManager implements IProviderManager {
           notes.push("cc-switch: 检测到 ~/.cc-switch/cc-switch.db，但系统未安装 sqlite3 命令");
         } else {
           const sql =
-            "SELECT id, app_type, name, is_current, settings_config FROM providers WHERE app_type IN ('claude', 'codex') AND is_current = 1 ORDER BY sort_index ASC;";
+            "SELECT id, app_type, name, is_current, settings_config FROM providers WHERE app_type IN ('claude', 'codex') ORDER BY is_current DESC, sort_index ASC;";
           const rawJson = execFileSync(sqliteBin, ["-readonly", "-json", ccSwitchDbPath, sql], {
             encoding: "utf8",
             timeout: 5000,
-            maxBuffer: 4 * 1024 * 1024,
+            maxBuffer: 8 * 1024 * 1024,
           }).trim();
 
           const rows = rawJson ? (JSON.parse(rawJson) as CcSwitchRow[]) : [];
@@ -479,6 +549,7 @@ export class ProviderManager implements IProviderManager {
             }
 
             const rowLabel = asTrimmedString(row.name) || row.id;
+            const currentTag = row.is_current ? " · 当前" : "";
             if (row.app_type === "claude") {
               const envObj =
                 sc.env && typeof sc.env === "object" && !Array.isArray(sc.env)
@@ -507,9 +578,6 @@ export class ProviderManager implements IProviderManager {
                 });
                 importedMap.set(saved.id, saved);
                 ccCount += 1;
-                notes.push(
-                  `cc-switch [claude]: 已导入当前启用配置「${saved.name}」（baseUrl=${saved.baseUrl || "默认"}, model=${saved.model || "默认"}, 凭据=${saved.apiKey ? "已读取" : "未发现"}）`
-                );
               }
             } else if (row.app_type === "codex") {
               const configToml = typeof sc.config === "string" ? sc.config : "";
@@ -532,15 +600,15 @@ export class ProviderManager implements IProviderManager {
                 });
                 importedMap.set(saved.id, saved);
                 ccCount += 1;
-                notes.push(
-                  `cc-switch [codex]: 已导入/合并当前启用配置「${saved.name}」（baseUrl=${saved.baseUrl || "默认"}, model=${saved.model || "默认"}, 凭据=${saved.apiKey ? "已读取" : "未发现"}）`
-                );
               }
             }
+            void currentTag;
           }
 
-          if (ccCount === 0) {
-            notes.push("cc-switch: 已扫描 ~/.cc-switch/cc-switch.db，未发现活跃的 claude/codex 条目");
+          if (ccCount > 0) {
+            notes.push(`cc-switch: 已从 ~/.cc-switch/cc-switch.db 全量导入/同步 ${ccCount} 个 Claude/Codex 配置`);
+          } else {
+            notes.push("cc-switch: 已扫描 ~/.cc-switch/cc-switch.db，未发现有效的 claude/codex 条目");
           }
         }
       }
@@ -582,6 +650,150 @@ export class ProviderManager implements IProviderManager {
       imported: Array.from(importedMap.values()),
       notes,
     };
+  }
+
+  async fetchModels(req: FetchModelsRequest): Promise<FetchModelsResult> {
+    const existing = req.providerId ? this.getProvider(req.providerId) : undefined;
+    const harness = req.harness || existing?.harness || "codex";
+
+    const cacheOnExisting = (models: string[]) => {
+      if (!existing || models.length === 0) return;
+      this.upsertProvider({
+        ...existing,
+        availableModels: models,
+      });
+    };
+
+    if (harness === "agy") {
+      const agyBin = resolveAgyBinary();
+      if (!agyBin) {
+        return { ok: false, models: [], error: "未检测到 agy CLI，无法拉取 Antigravity 模型列表。" };
+      }
+      return new Promise<FetchModelsResult>((resolve) => {
+        execFile(
+          agyBin,
+          ["models"],
+          {
+            cwd: os.homedir(),
+            env: { ...process.env, PATH: buildRichPath(process.env.PATH) },
+            timeout: 15_000,
+            maxBuffer: 2 * 1024 * 1024,
+          },
+          (err, stdout, stderr) => {
+            if (err) {
+              const msg = (stderr || stdout || err.message).trim().slice(0, 300);
+              resolve({ ok: false, models: [], error: `agy models 执行失败：${msg}` });
+              return;
+            }
+            const parsed: string[] = [];
+            const seen = new Set<string>();
+            for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+              const line = rawLine.trim();
+              if (!line || line.startsWith("Fetching ") || line.startsWith("Available ")) continue;
+              const id = line.split(/\t|\s{2,}/)[0]?.trim() || "";
+              if (id && /^[a-zA-Z0-9._:/-]+$/.test(id) && !seen.has(id)) {
+                seen.add(id);
+                parsed.push(id);
+              }
+            }
+            if (parsed.length === 0) {
+              resolve({ ok: false, models: [], error: "agy models 未返回可识别的模型 ID。" });
+              return;
+            }
+            cacheOnExisting(parsed);
+            resolve({ ok: true, models: parsed, source: "agy models" });
+          }
+        );
+      });
+    }
+
+    const useSystem = req.useSystemDefault ?? existing?.useSystemDefault ?? false;
+    let baseUrl = asTrimmedString(req.baseUrl) || asTrimmedString(existing?.baseUrl);
+    let apiKey = asTrimmedString(req.apiKey) || asTrimmedString(existing?.apiKey);
+
+    if (useSystem || (!baseUrl && !apiKey)) {
+      if (harness === "codex") {
+        const localCodex = readLocalCodexConfig();
+        if (!baseUrl) baseUrl = localCodex.baseUrl;
+        if (!apiKey) apiKey = localCodex.apiKey;
+      } else if (harness === "claude") {
+        const localClaude = readLocalClaudeEnv();
+        if (!baseUrl) baseUrl = localClaude.baseUrl;
+        if (!apiKey) apiKey = localClaude.apiKey;
+      }
+    }
+
+    const endpoints = buildModelsEndpoints(baseUrl, harness);
+    let lastError = "未获取到模型列表";
+
+    for (const url of endpoints) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12_000);
+      try {
+        const headers: Record<string, string> = {
+          Accept: "application/json",
+        };
+        if (apiKey) {
+          headers.Authorization = `Bearer ${apiKey}`;
+          if (harness === "claude") {
+            headers["x-api-key"] = apiKey;
+            headers["anthropic-version"] = "2023-06-01";
+          }
+        } else if (harness === "claude") {
+          headers["anthropic-version"] = "2023-06-01";
+        }
+
+        const res = await fetch(url, {
+          method: "GET",
+          headers,
+          signal: controller.signal,
+        });
+
+        const text = await res.text();
+        if (!res.ok) {
+          lastError = redactSecret(
+            `HTTP ${res.status} (${url}): ${text.replace(/\s+/g, " ").trim().slice(0, 220)}`,
+            apiKey
+          );
+          continue;
+        }
+
+        let json: unknown;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          lastError = `接口返回非 JSON (${url})`;
+          continue;
+        }
+
+        const obj = json && typeof json === "object" && !Array.isArray(json)
+          ? (json as Record<string, unknown>)
+          : null;
+        const rawItems = Array.isArray(json)
+          ? json
+          : Array.isArray(obj?.data)
+            ? obj.data
+            : Array.isArray(obj?.models)
+              ? obj.models
+              : [];
+
+        const models = normalizeModelList(rawItems).sort((a, b) => a.localeCompare(b));
+        if (models.length === 0) {
+          lastError = `接口 ${url} 响应成功但模型列表为空`;
+          continue;
+        }
+
+        cacheOnExisting(models);
+        return { ok: true, models, source: url };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = redactSecret(`请求 ${url} 失败：${msg}`, apiKey);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    return { ok: false, models: [], error: lastError };
   }
 
   async runWithHarness(

@@ -118,6 +118,8 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   const [importNotes, setImportNotes] = useState<string[] | null>(null);
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
+  const [fetchingCardIds, setFetchingCardIds] = useState<Record<string, boolean>>({});
+  const [savingCardModelId, setSavingCardModelId] = useState<string | null>(null);
   const [activatingId, setActivatingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -127,6 +129,12 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   const [draft, setDraft] = useState<DraftProvider>(() => createBlankDraft("codex"));
   const [showApiKey, setShowApiKey] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [modelSearch, setModelSearch] = useState("");
+  const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
+  const [pasteImportOpen, setPasteImportOpen] = useState(false);
+  const [pasteImportText, setPasteImportText] = useState("");
 
   const detectionMap = useMemo(() => {
     const map: Partial<Record<HarnessId, HarnessDetection>> = {};
@@ -284,8 +292,189 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
     }
   };
 
+  const handleQuickModelChange = async (provider: ProviderProfile, nextModel: string) => {
+    if (!window.studio) return;
+    setSavingCardModelId(provider.id);
+    try {
+      await window.studio.upsertProvider({
+        ...provider,
+        model: nextModel.trim(),
+      });
+      await onAfterChange();
+      onNotify(
+        "success",
+        `已将「${provider.name}」模型切换为 ${nextModel.trim() || "默认"}`,
+      );
+    } catch (err) {
+      onNotify("error", `切换模型失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSavingCardModelId(null);
+    }
+  };
+
+  const handleFetchModelsForCard = async (provider: ProviderProfile) => {
+    if (!window.studio) return;
+    setFetchingCardIds((prev) => ({ ...prev, [provider.id]: true }));
+    try {
+      const res = await window.studio.fetchProviderModels({
+        harness: provider.harness,
+        providerId: provider.id,
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        useSystemDefault: provider.useSystemDefault,
+      });
+      if (res.ok && res.models.length > 0) {
+        await onAfterChange();
+        onNotify("success", `已从「${provider.name}」拉取到 ${res.models.length} 个可用模型`);
+      } else {
+        onNotify("error", res.error || "未能获取到模型列表");
+      }
+    } catch (err) {
+      onNotify("error", `拉取模型失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setFetchingCardIds((prev) => ({ ...prev, [provider.id]: false }));
+    }
+  };
+
+  const handleFetchModelsInDraft = async () => {
+    if (!window.studio) {
+      onNotify("warn", "浏览器预览模式无法请求远端模型接口");
+      return;
+    }
+    setFetchingModels(true);
+    setFetchModelsError(null);
+    try {
+      const res = await window.studio.fetchProviderModels({
+        harness: draft.harness,
+        providerId: isEditingExisting ? draft.id : undefined,
+        baseUrl: draft.baseUrl,
+        apiKey: draft.apiKey,
+        useSystemDefault: draft.useSystemDefault,
+      });
+      if (res.ok && res.models.length > 0) {
+        setFetchedModels(res.models);
+        setDraft((prev) => ({
+          ...prev,
+          availableModels: res.models,
+          model: prev.model.trim() ? prev.model : res.models[0],
+        }));
+        onNotify("success", `成功拉取 ${res.models.length} 个模型，点击即可选用`);
+      } else {
+        setFetchModelsError(res.error || "未能获取到模型列表");
+        onNotify("error", res.error || "未能获取到模型列表");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFetchModelsError(msg);
+      onNotify("error", `拉取模型失败：${msg}`);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const handleApplyPasteImport = () => {
+    const raw = pasteImportText.trim();
+    if (!raw) return;
+
+    let baseUrl = "";
+    let apiKey = "";
+    let model = "";
+    let name = "";
+
+    // Try JSON first (e.g. cc-switch / claude settings.json / custom object)
+    if (raw.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const env =
+          parsed.env && typeof parsed.env === "object" && !Array.isArray(parsed.env)
+            ? (parsed.env as Record<string, unknown>)
+            : parsed;
+        const pick = (...keys: string[]): string => {
+          for (const k of keys) {
+            const v = env[k] ?? parsed[k];
+            if (typeof v === "string" && v.trim()) return v.trim();
+          }
+          return "";
+        };
+        baseUrl = pick("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "BASE_URL", "base_url", "baseUrl", "url");
+        apiKey = pick(
+          "ANTHROPIC_AUTH_TOKEN",
+          "ANTHROPIC_API_KEY",
+          "OPENAI_API_KEY",
+          "API_KEY",
+          "api_key",
+          "apiKey",
+          "experimental_bearer_token",
+          "token",
+        );
+        model = pick(
+          "ANTHROPIC_MODEL",
+          "ANTHROPIC_DEFAULT_SONNET_MODEL",
+          "OPENAI_MODEL",
+          "MODEL",
+          "model",
+        );
+        name = pick("name", "provider", "label");
+      } catch {
+        // Fall through to regex extraction
+      }
+    }
+
+    // Fallback: .env / TOML / freeform key=value lines
+    if (!baseUrl || !apiKey || !model) {
+      const matchVal = (re: RegExp): string => {
+        const m = raw.match(re);
+        return m?.[1]?.trim().replace(/^["']|["']$/g, "") || "";
+      };
+      if (!baseUrl) {
+        baseUrl =
+          matchVal(/(?:ANTHROPIC_BASE_URL|OPENAI_BASE_URL|BASE_URL|base_url|baseUrl)\s*[:=]\s*([^\s,;\n]+)/i) ||
+          matchVal(/(https?:\/\/[^\s"'`]+)/i);
+      }
+      if (!apiKey) {
+        apiKey = matchVal(
+          /(?:ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|API_KEY|api_key|apiKey|experimental_bearer_token)\s*[:=]\s*([^\s,;\n]+)/i,
+        );
+      }
+      if (!model) {
+        model = matchVal(
+          /(?:ANTHROPIC_MODEL|OPENAI_MODEL|MODEL|model)\s*[:=]\s*([^\s,;\n]+)/i,
+        );
+      }
+    }
+
+    if (!baseUrl && !apiKey && !model) {
+      onNotify("warn", "未识别出 Base URL、API Key 或 Model，支持 JSON / .env / TOML 键值对");
+      return;
+    }
+
+    setDraft((prev) => ({
+      ...prev,
+      useSystemDefault: false,
+      name: prev.name.trim() || name || (baseUrl ? (() => {
+        try {
+          return new URL(baseUrl).hostname;
+        } catch {
+          return prev.name;
+        }
+      })() : prev.name),
+      baseUrl: baseUrl || prev.baseUrl,
+      apiKey: apiKey || prev.apiKey,
+      model: model || prev.model,
+    }));
+    setPasteImportOpen(false);
+    setPasteImportText("");
+    onNotify("success", "已自动填入解析出的配置，可点击「获取模型列表」拉取该节点全部模型");
+  };
+
   const openCreateEditor = () => {
-    setDraft(createBlankDraft(selectedHarness));
+    const blank = createBlankDraft(selectedHarness);
+    setDraft(blank);
+    setFetchedModels([]);
+    setModelSearch("");
+    setFetchModelsError(null);
+    setPasteImportOpen(false);
+    setPasteImportText("");
     setIsEditingExisting(false);
     setShowApiKey(false);
     setEditorOpen(true);
@@ -313,12 +502,36 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
       wireApi: p.wireApi || HARNESS_META[p.harness].defaultWireApi,
       agyMode: p.agyMode || (p.harness === "agy" ? "auto" : undefined),
       extraSettingsJson: p.extraSettingsJson || "",
+      availableModels: p.availableModels ? [...p.availableModels] : undefined,
       createdAt: p.createdAt,
     });
+    setFetchedModels(p.availableModels ? [...p.availableModels] : []);
+    setModelSearch("");
+    setFetchModelsError(null);
+    setPasteImportOpen(false);
+    setPasteImportText("");
     setIsEditingExisting(true);
     setShowApiKey(false);
     setEditorOpen(true);
   };
+
+  const draftCandidateModels = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const add = (m?: string) => {
+      const s = (m || "").trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    };
+    for (const m of fetchedModels) add(m);
+    for (const m of draft.availableModels || []) add(m);
+    add(draft.model);
+    for (const m of HARNESS_META[draft.harness].modelSuggestions) add(m);
+    const q = modelSearch.trim().toLowerCase();
+    return q ? out.filter((m) => m.toLowerCase().includes(q)) : out;
+  }, [fetchedModels, draft.availableModels, draft.model, draft.harness, modelSearch]);
 
   const handleSaveDraft = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -354,6 +567,12 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
         model: draft.model.trim(),
         extraModels: cleanExtra,
         extraSettingsJson: draft.extraSettingsJson?.trim() || undefined,
+        availableModels:
+          fetchedModels.length > 0
+            ? fetchedModels
+            : draft.availableModels && draft.availableModels.length > 0
+              ? draft.availableModels
+              : undefined,
       });
       await onAfterChange();
       setEditorOpen(false);
@@ -394,14 +613,14 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
             onClick={handleImportLocal}
             disabled={importing}
             className="studio-btn studio-btn-secondary px-2.5 py-1.5 text-[12px]"
-            title="从 ~/.codex, ~/.claude, ~/.cc-switch 与本机 agy 一键导入"
+            title="从 ~/.codex, ~/.claude, ~/.cc-switch 全部配置与本机 agy 一键导入"
           >
             {importing ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Download className="w-3.5 h-3.5 text-indigo-400" />
             )}
-            <span>从本机导入配置</span>
+            <span>导入本机 / cc-switch</span>
           </button>
 
           <button
@@ -656,9 +875,9 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                           )}
                         </div>
 
-                        {/* Mono Spec Chips */}
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px] font-mono text-muted">
-                          <span className="truncate max-w-[320px]" title={provider.baseUrl}>
+                        {/* Mono Spec Chips + Inline Model Selector */}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[11.5px] font-mono text-muted">
+                          <span className="truncate max-w-[300px]" title={provider.baseUrl}>
                             <span className="text-faint">Base URL: </span>
                             <span className="text-secondary">
                               {provider.useSystemDefault
@@ -667,12 +886,59 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                             </span>
                           </span>
 
-                          <span>
-                            <span className="text-faint">Model: </span>
-                            <span className="text-secondary">
-                              {provider.model || "默认"}
-                            </span>
-                          </span>
+                          {/* Direct Model Picker right on Provider Card */}
+                          {(() => {
+                            const modelChoices = Array.from(
+                              new Set(
+                                [
+                                  provider.model,
+                                  ...(provider.availableModels || []),
+                                  ...HARNESS_META[provider.harness].modelSuggestions,
+                                ].filter((x): x is string => Boolean(x && x.trim())),
+                              ),
+                            );
+                            const isFetchingCard = Boolean(fetchingCardIds[provider.id]);
+                            const isSavingModel = savingCardModelId === provider.id;
+                            return (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="text-faint">Model:</span>
+                                <select
+                                  value={provider.model || ""}
+                                  disabled={isSavingModel}
+                                  onChange={(e) => handleQuickModelChange(provider, e.target.value)}
+                                  className="studio-input px-2 py-0.5 text-[11.5px] font-mono text-primary max-w-[220px] cursor-pointer"
+                                  title="直接切换该 Provider 使用的模型"
+                                >
+                                  <option value="">（CLI 默认模型）</option>
+                                  {modelChoices.map((m) => (
+                                    <option key={m} value={m}>
+                                      {m}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => handleFetchModelsForCard(provider)}
+                                  disabled={isFetchingCard}
+                                  className="studio-btn studio-btn-ghost px-1.5 py-0.5 text-[10.5px] text-indigo-400 hover:text-indigo-300"
+                                  title={
+                                    provider.harness === "agy"
+                                      ? "运行 agy models 拉取可用模型列表"
+                                      : "请求该节点 /v1/models 拉取全部可用模型"
+                                  }
+                                >
+                                  <RefreshCw
+                                    className={`w-3 h-3 ${isFetchingCard ? "animate-spin" : ""}`}
+                                  />
+                                  <span>
+                                    {provider.availableModels?.length
+                                      ? `拉取(${provider.availableModels.length})`
+                                      : "拉取模型"}
+                                  </span>
+                                </button>
+                              </span>
+                            );
+                          })()}
 
                           {provider.reasoningEffort && (
                             <span>
@@ -852,6 +1118,86 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
 
             {/* Drawer Body */}
             <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {/* Harness Selector when creating new Provider */}
+              {!isEditingExisting && (
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium text-secondary">
+                    目标 Harness 引擎
+                  </label>
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
+                    {HARNESS_ORDER.map((hId) => (
+                      <button
+                        key={hId}
+                        type="button"
+                        onClick={() => {
+                          const meta = HARNESS_META[hId];
+                          setDraft((prev) => ({
+                            ...prev,
+                            harness: hId,
+                            useSystemDefault: hId === "agy",
+                            baseUrl: prev.baseUrl || meta.defaultBaseUrl,
+                            wireApi: meta.defaultWireApi,
+                            extraModels:
+                              hId === "claude"
+                                ? prev.extraModels || { haiku: "", sonnet: "", opus: "" }
+                                : undefined,
+                            agyMode: hId === "agy" ? prev.agyMode || "auto" : undefined,
+                          }));
+                          setFetchedModels([]);
+                          setFetchModelsError(null);
+                        }}
+                        className={`py-1.5 px-2 rounded-md text-[11.5px] font-medium transition-colors ${
+                          draft.harness === hId
+                            ? "bg-surface text-primary shadow-sm"
+                            : "text-muted hover:text-primary"
+                        }`}
+                      >
+                        {hId === "codex" ? "Codex CLI" : hId === "claude" ? "Claude Code" : "AGY"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Paste Import Helper */}
+              {draft.harness !== "agy" && (
+                <div className="rounded-xl border border-hairline bg-surface-2/40 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setPasteImportOpen((v) => !v)}
+                    className="w-full px-3.5 py-2 flex items-center justify-between text-[11.5px] text-secondary hover:text-primary transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <Download className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>快速粘贴导入 Base URL / API Key（支持 JSON / .env / TOML）</span>
+                    </span>
+                    <span className="text-faint">{pasteImportOpen ? "收起" : "展开"}</span>
+                  </button>
+                  {pasteImportOpen && (
+                    <div className="px-3.5 pb-3 space-y-2 border-t border-hairline pt-2.5">
+                      <textarea
+                        rows={3}
+                        value={pasteImportText}
+                        onChange={(e) => setPasteImportText(e.target.value)}
+                        placeholder={
+                          '粘贴示例：\nBASE_URL=https://api.example.com/v1\nAPI_KEY=sk-xxxx\nMODEL=gpt-5.4\n（或直接粘贴 settings.json / config.toml 片段）'
+                        }
+                        className="studio-input w-full px-2.5 py-2 text-[11.5px] font-mono resize-y"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={handleApplyPasteImport}
+                          className="studio-btn studio-btn-primary px-3 py-1 text-[11.5px]"
+                        >
+                          解析并自动填入
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Name */}
               <div className="space-y-1.5">
                 <label className="text-[12px] font-medium text-secondary">
@@ -908,7 +1254,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                 </div>
               )}
 
-              {/* Isolated Config Fields (Unlocked when useSystemDefault is OFF) */}
+              {/* Connection Credentials (Unlocked when useSystemDefault is OFF) */}
               {!draft.useSystemDefault ? (
                 <div className="space-y-4 pt-1">
                   {/* Base URL */}
@@ -955,40 +1301,107 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                       </button>
                     </div>
                   </div>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-xl border border-dashed border-hairline text-[12px] text-muted space-y-1">
+                  <p className="text-secondary font-medium">
+                    当前为「本机系统默认凭据」模式
+                  </p>
+                  <p className="leading-relaxed">
+                    鉴权直接继承{" "}
+                    <span className="font-mono text-primary">
+                      {draft.harness === "codex"
+                        ? "~/.codex/config.toml"
+                        : draft.harness === "claude"
+                          ? "~/.claude/settings.json"
+                          : "agy login OAuth"}
+                    </span>
+                    ，但仍可在下方自由拉取并指定具体模型与推理强度。
+                  </p>
+                </div>
+              )}
 
-                  {/* Model + Suggestions */}
-                  <div className="space-y-1.5">
-                    <label className="text-[12px] font-medium text-secondary">
-                      Model
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.model}
-                      onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                      placeholder={HARNESS_META[draft.harness].modelSuggestions[0]}
-                      className="studio-input w-full px-3 py-2 text-[12.5px] font-mono"
-                    />
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {HARNESS_META[draft.harness].modelSuggestions.map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => setDraft({ ...draft, model: m })}
-                          className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
-                            draft.model === m
-                              ? "bg-indigo-500/15 border-indigo-500/35 text-indigo-400"
-                              : "bg-surface-2 border-hairline text-muted hover:text-primary"
-                          }`}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+              {/* Model Selection + Live Fetch (ALWAYS available, even in System Default mode) */}
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[12px] font-medium text-secondary">
+                    Model（可手动输入，或点右侧实时拉取）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleFetchModelsInDraft}
+                    disabled={fetchingModels}
+                    className="studio-btn studio-btn-secondary px-2.5 py-1 text-[11.5px] text-indigo-400"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${fetchingModels ? "animate-spin" : ""}`} />
+                    <span>
+                      {fetchingModels
+                        ? "拉取中..."
+                        : draft.harness === "agy"
+                          ? "拉取 AGY 模型"
+                          : "获取模型列表"}
+                    </span>
+                  </button>
+                </div>
 
-                  {/* Codex-specific: Wire API & Reasoning Effort */}
-                  {draft.harness === "codex" && (
-                    <>
+                <input
+                  type="text"
+                  value={draft.model}
+                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                  placeholder="留空则使用 CLI 默认模型，或从下方列表选择"
+                  className="studio-input w-full px-3 py-2 text-[12.5px] font-mono"
+                />
+
+                {fetchModelsError && (
+                  <p className="text-[11.5px] text-rose-400 leading-relaxed break-all">
+                    {fetchModelsError}
+                  </p>
+                )}
+
+                {fetchedModels.length > 8 && (
+                  <input
+                    type="text"
+                    value={modelSearch}
+                    onChange={(e) => setModelSearch(e.target.value)}
+                    placeholder={`筛选已拉取的 ${fetchedModels.length} 个模型...`}
+                    className="studio-input w-full px-2.5 py-1.5 text-[11.5px]"
+                  />
+                )}
+
+                <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto p-1 rounded-lg bg-surface-2/40 border border-hairline">
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ ...draft, model: "" })}
+                    className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                      !draft.model.trim()
+                        ? "bg-indigo-500/15 border-indigo-500/35 text-indigo-400"
+                        : "bg-surface-2 border-hairline text-muted hover:text-primary"
+                    }`}
+                  >
+                    CLI 默认
+                  </button>
+                  {draftCandidateModels.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setDraft({ ...draft, model: m })}
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                        draft.model === m
+                          ? "bg-indigo-500/15 border-indigo-500/35 text-indigo-400"
+                          : "bg-surface-2 border-hairline text-muted hover:text-primary"
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Harness-specific options (ALWAYS editable) */}
+              <div className="space-y-4">
+                {draft.harness === "codex" && (
+                  <>
+                    {!draft.useSystemDefault && (
                       <div className="space-y-1.5">
                         <label className="text-[12px] font-medium text-secondary">
                           Wire API 协议
@@ -1010,161 +1423,190 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                           ))}
                         </div>
                       </div>
+                    )}
 
-                      <div className="space-y-1.5">
-                        <label className="text-[12px] font-medium text-secondary">
-                          Reasoning Effort
-                        </label>
-                        <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
-                          {EFFORT_OPTIONS.map((opt) => (
-                            <button
-                              key={opt.value || "default"}
-                              type="button"
-                              onClick={() =>
-                                setDraft({ ...draft, reasoningEffort: opt.value })
-                              }
-                              className={`py-1.5 rounded-md text-[11.5px] font-mono transition-colors ${
-                                draft.reasoningEffort === opt.value
-                                  ? "bg-surface text-primary shadow-sm"
-                                  : "text-muted hover:text-primary"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {/* Claude Code-specific: Haiku / Sonnet / Opus mapping */}
-                  {draft.harness === "claude" && (
-                    <div className="p-3.5 rounded-xl bg-surface-2/50 border border-hairline space-y-2.5">
-                      <div className="text-[12px] font-medium text-primary">
-                        Haiku / Sonnet / Opus 模型映射（可选）
-                      </div>
-                      <div className="space-y-2">
-                        {(
-                          [
-                            { key: "haiku", label: "Haiku 映射", ph: "claude-haiku-4-5" },
-                            { key: "sonnet", label: "Sonnet 映射", ph: "claude-sonnet-4-6" },
-                            { key: "opus", label: "Opus 映射", ph: "claude-opus-4-6" },
-                          ] as const
-                        ).map((item) => (
-                          <div key={item.key} className="grid grid-cols-[90px_1fr] items-center gap-2">
-                            <span className="text-[11.5px] text-muted">{item.label}</span>
-                            <input
-                              type="text"
-                              value={draft.extraModels?.[item.key] || ""}
-                              onChange={(e) =>
-                                setDraft({
-                                  ...draft,
-                                  extraModels: {
-                                    ...draft.extraModels,
-                                    [item.key]: e.target.value,
-                                  },
-                                })
-                              }
-                              placeholder={item.ph}
-                              className="studio-input px-2.5 py-1.5 text-[12px] font-mono"
-                            />
-                          </div>
+                    <div className="space-y-1.5">
+                      <label className="text-[12px] font-medium text-secondary">
+                        Reasoning Effort
+                      </label>
+                      <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
+                        {EFFORT_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value || "default"}
+                            type="button"
+                            onClick={() =>
+                              setDraft({ ...draft, reasoningEffort: opt.value })
+                            }
+                            className={`py-1.5 rounded-md text-[11.5px] font-mono transition-colors ${
+                              draft.reasoningEffort === opt.value
+                                ? "bg-surface text-primary shadow-sm"
+                                : "text-muted hover:text-primary"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
                         ))}
                       </div>
                     </div>
-                  )}
+                  </>
+                )}
 
-                  {/* AGY-specific: Reasoning Effort, AGY Mode, Extra Settings JSON */}
-                  {draft.harness === "agy" && (
-                    <>
-                      <div className="space-y-1.5">
-                        <label className="text-[12px] font-medium text-secondary">
-                          Reasoning Effort
-                        </label>
-                        <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
-                          {EFFORT_OPTIONS.map((opt) => (
+                {draft.harness === "claude" && (
+                  <>
+                    <div className="space-y-1.5">
+                      <label className="text-[12px] font-medium text-secondary">
+                        Reasoning Effort
+                      </label>
+                      <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
+                        {EFFORT_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value || "default"}
+                            type="button"
+                            onClick={() =>
+                              setDraft({ ...draft, reasoningEffort: opt.value })
+                            }
+                            className={`py-1.5 rounded-md text-[11.5px] font-mono transition-colors ${
+                              draft.reasoningEffort === opt.value
+                                ? "bg-surface text-primary shadow-sm"
+                                : "text-muted hover:text-primary"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {!draft.useSystemDefault && (
+                      <div className="p-3.5 rounded-xl bg-surface-2/50 border border-hairline space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-[12px] font-medium text-primary">
+                            Haiku / Sonnet / Opus 模型映射（可选）
+                          </div>
+                          {draft.model.trim() && (
                             <button
-                              key={opt.value || "default"}
                               type="button"
                               onClick={() =>
-                                setDraft({ ...draft, reasoningEffort: opt.value })
+                                setDraft({
+                                  ...draft,
+                                  extraModels: {
+                                    haiku: draft.model.trim(),
+                                    sonnet: draft.model.trim(),
+                                    opus: draft.model.trim(),
+                                  },
+                                })
                               }
-                              className={`py-1.5 rounded-md text-[11.5px] font-mono transition-colors ${
-                                draft.reasoningEffort === opt.value
-                                  ? "bg-surface text-primary shadow-sm"
-                                  : "text-muted hover:text-primary"
-                              }`}
+                              className="text-[11px] text-indigo-400 hover:underline"
                             >
-                              {opt.label}
+                              全部套用主模型
                             </button>
+                          )}
+                        </div>
+                        <div className="space-y-2">
+                          {(
+                            [
+                              { key: "haiku", label: "Haiku 映射", ph: "claude-haiku-4-5" },
+                              { key: "sonnet", label: "Sonnet 映射", ph: "claude-sonnet-4-6" },
+                              { key: "opus", label: "Opus 映射", ph: "claude-opus-4-6" },
+                            ] as const
+                          ).map((item) => (
+                            <div key={item.key} className="grid grid-cols-[90px_1fr] items-center gap-2">
+                              <span className="text-[11.5px] text-muted">{item.label}</span>
+                              <input
+                                type="text"
+                                value={draft.extraModels?.[item.key] || ""}
+                                onChange={(e) =>
+                                  setDraft({
+                                    ...draft,
+                                    extraModels: {
+                                      ...draft.extraModels,
+                                      [item.key]: e.target.value,
+                                    },
+                                  })
+                                }
+                                placeholder={item.ph}
+                                className="studio-input px-2.5 py-1.5 text-[12px] font-mono"
+                              />
+                            </div>
                           ))}
                         </div>
                       </div>
+                    )}
+                  </>
+                )}
 
-                      <div className="space-y-1.5">
+                {draft.harness === "agy" && (
+                  <>
+                    <div className="space-y-1.5">
+                      <label className="text-[12px] font-medium text-secondary">
+                        Reasoning Effort
+                      </label>
+                      <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
+                        {EFFORT_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value || "default"}
+                            type="button"
+                            onClick={() =>
+                              setDraft({ ...draft, reasoningEffort: opt.value })
+                            }
+                            className={`py-1.5 rounded-md text-[11.5px] font-mono transition-colors ${
+                              draft.reasoningEffort === opt.value
+                                ? "bg-surface text-primary shadow-sm"
+                                : "text-muted hover:text-primary"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[12px] font-medium text-secondary">
+                        AGY Mode
+                      </label>
+                      <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
+                        {(["auto", "accept-edits", "plan"] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setDraft({ ...draft, agyMode: mode })}
+                            className={`py-1.5 rounded-md text-[11.5px] font-mono transition-colors ${
+                              (draft.agyMode || "auto") === mode
+                                ? "bg-surface text-primary shadow-sm"
+                                : "text-muted hover:text-primary"
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
                         <label className="text-[12px] font-medium text-secondary">
-                          AGY Mode
+                          Extra Settings JSON
                         </label>
-                        <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-surface-2 border border-hairline">
-                          {(["auto", "accept-edits", "plan"] as const).map((mode) => (
-                            <button
-                              key={mode}
-                              type="button"
-                              onClick={() => setDraft({ ...draft, agyMode: mode })}
-                              className={`py-1.5 rounded-md text-[11.5px] font-mono transition-colors ${
-                                (draft.agyMode || "auto") === mode
-                                  ? "bg-surface text-primary shadow-sm"
-                                  : "text-muted hover:text-primary"
-                              }`}
-                            >
-                              {mode}
-                            </button>
-                          ))}
-                        </div>
+                        {extraJsonError ? (
+                          <span className="text-[11px] text-rose-400">JSON 语法无效</span>
+                        ) : (draft.extraSettingsJson || "").trim() ? (
+                          <span className="text-[11px] text-emerald-500">JSON 有效</span>
+                        ) : null}
                       </div>
-
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-[12px] font-medium text-secondary">
-                            Extra Settings JSON
-                          </label>
-                          {extraJsonError ? (
-                            <span className="text-[11px] text-rose-400">JSON 语法无效</span>
-                          ) : (draft.extraSettingsJson || "").trim() ? (
-                            <span className="text-[11px] text-emerald-500">JSON 有效</span>
-                          ) : null}
-                        </div>
-                        <textarea
-                          rows={4}
-                          value={draft.extraSettingsJson || ""}
-                          onChange={(e) =>
-                            setDraft({ ...draft, extraSettingsJson: e.target.value })
-                          }
-                          placeholder='{"temperature": 0.7}'
-                          className="studio-input w-full px-3 py-2 text-[12px] font-mono resize-y"
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <div className="p-4 rounded-xl border border-dashed border-hairline text-[12px] text-muted space-y-1.5">
-                  <p className="text-secondary font-medium">
-                    当前为「本机系统默认配置」模式
-                  </p>
-                  <p className="leading-relaxed">
-                    调用时不会覆写环境变量，直接继承你终端中已登录/配置好的{" "}
-                    <span className="font-mono text-primary">
-                      {draft.harness === "codex"
-                        ? "~/.codex/config.toml"
-                        : draft.harness === "claude"
-                          ? "~/.claude/settings.json"
-                          : "agy login OAuth"}
-                    </span>
-                    。如需独立 API Key 或第三方中转站，请关闭上方开关。
-                  </p>
-                </div>
-              )}
+                      <textarea
+                        rows={3}
+                        value={draft.extraSettingsJson || ""}
+                        onChange={(e) =>
+                          setDraft({ ...draft, extraSettingsJson: e.target.value })
+                        }
+                        placeholder='{"temperature": 0.7}'
+                        className="studio-input w-full px-3 py-2 text-[12px] font-mono resize-y"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Drawer Footer */}
