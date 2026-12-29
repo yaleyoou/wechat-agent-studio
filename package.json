@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "start": "npm run ensure:wx && npm run build && electron .",
     "pack:mac": "npm run ensure:wx && npm run build && electron-builder --mac dir",
+    "sign:mac": "node scripts/sign-mac-app.mjs",
+    "install:mac": "npm run pack:mac && node scripts/sign-mac-app.mjs --install",
     "dist:mac": "npm run ensure:wx && npm run build && electron-builder --mac dmg"
   },
   "dependencies": {
