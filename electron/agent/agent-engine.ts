@@ -451,6 +451,7 @@ export class AgentEngine {
   private readonly latestThreadSeq = new Map<string, number>();
   private readonly suppressedPriorReply = new Set<string>();
   private readonly chatMetaCache = new Map<string, string>();
+  private readonly agentSentMessageIds = new Set<string>();
 
   private arrivalSeq = 0;
   private running = false;
@@ -1357,6 +1358,7 @@ export class AgentEngine {
           "    - 当主人在聊天中指定模型或引擎（如“用 6.3 astra”“用 claude”“用 gemini neon high”“用 deepseek v4 pro”）时：`[[DELEGATE(model=gpt-6.3-astra):完整任务目标]]` 或 `[[DELEGATE(harness=claude, model=claude-sonnet-5[1M]):完整任务目标]]`",
           this.buildAvailableSubagentModelsHint(cfg),
           "  - 系统会立刻发出你的安抚文本并把任务交给独立后台 Subagent 异步执行（期间主聊天完全不阻塞，可继续正常闲聊），后台做完后会自动把最终成品发回本会话。",
+          "  - **严禁空口答应却不干活**：一旦你答应帮对方搜书/查资料/找文件/画图，必须要么本轮直接调用工具查完给出结果，要么在回复末尾附带 `[[DELEGATE:写清完整书名、关键词与目标]]` 真正执行，绝不能嘴上说“我帮你再搜一下”却什么都不做。",
           "  - 注意：普通闲聊或几秒能答完的直接回复即可，不要滥用派发。",
         ]
       : [];
@@ -1366,6 +1368,7 @@ export class AgentEngine {
           "- **耗时任务异步处理（不阻塞聊天，对外严禁暴露任何技术/后台字眼）**：",
           "  - 当好友请你做耗时几十秒以上的活（如：画图/P图/抠图、写代码跑脚本、深度查资料等），不要让对方干等。",
           "  - 先用**纯真人口吻**自然回一句（如“行 稍等我一会儿 弄完发你”“好嘞 我帮你抠一下 马上发你”），再在回复末尾悄悄附带标记 `[[DELEGATE:完整任务目标与输出要求]]`。",
+          "  - **严禁空口答应却不干活**：一旦答应“我拿书名再搜一下 / 我去帮你找”，要么本轮直接查完给出明确答复，要么立刻附带 `[[DELEGATE:写清完整书名/需求与目标]]` 真正去执行；若确实找不到公开版（如版权电子书 PDF），直接如实说没找到，别空口承诺晾着对方。",
           "  - **严禁**在对好友说的话里提到“Subagent”“后台”“派个模型”“imagegen”“脚本”“工具”等任何技术字眼！",
           "  - 普通闲聊或几秒能答完的直接回复即可，不要滥用。",
         ]
@@ -1713,11 +1716,127 @@ export class AgentEngine {
     return aborted;
   }
 
+  private rememberAgentSentId(messageId?: string | null): void {
+    const clean = typeof messageId === "string" ? messageId.trim() : "";
+    if (!clean) return;
+    this.agentSentMessageIds.add(clean);
+    if (this.agentSentMessageIds.size > 500) {
+      const oldest = this.agentSentMessageIds.values().next().value;
+      if (oldest) this.agentSentMessageIds.delete(oldest);
+    }
+  }
+
+  private async buildRecentWechatHistoryBlock(
+    threadId: string,
+    role: ThreadRole,
+    opts: {
+      excludeMessageIds?: Set<string>;
+      sinceMs?: number;
+      limit?: number;
+      maxLines?: number;
+      header: string;
+      footer: string;
+    }
+  ): Promise<string> {
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) return "";
+
+    try {
+      const rawMessages = await client.listMessages(accountId, threadId, opts.limit ?? 18);
+      if (!Array.isArray(rawMessages) || !rawMessages.length) return "";
+
+      const ordered = rawMessages.slice().sort((a, b) => {
+        const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+        const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+        return ta - tb;
+      });
+
+      const peerLabel = await this.getChatLabel(threadId);
+      const isGroup = threadId.endsWith("@chatroom");
+      const timeFmt = new Intl.DateTimeFormat("zh-CN", {
+        timeZone: "Asia/Shanghai",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+
+      const lines: string[] = [];
+      for (const m of ordered) {
+        if (!m || !m.id) continue;
+        if (opts.excludeMessageIds?.has(m.id)) continue;
+        if (m.type === 10000 || m.type === 10002) continue;
+
+        const ts = m.createdAt ? Date.parse(m.createdAt) : NaN;
+        if (opts.sinceMs !== undefined) {
+          if (!Number.isFinite(ts) || ts <= opts.sinceMs) continue;
+          if (this.agentSentMessageIds.has(m.id)) continue;
+        }
+
+        let content = "";
+        const rawBody = typeof m.body === "string" ? m.body.trim() : "";
+        if (m.type === 3) {
+          content = rawBody ? `[图片] ${rawBody}` : "[图片]";
+        } else if (m.type === 34) {
+          content = rawBody ? `[语音] ${rawBody}` : "[语音]";
+        } else if (m.type === 47) {
+          content = "[表情包]";
+        } else if (rawBody) {
+          content = rawBody;
+        } else if (m.link?.title) {
+          content = `[分享/文件: ${m.link.title}]`;
+        } else if (m.type === 49) {
+          content = "[文件/卡片]";
+        }
+        if (!content) continue;
+
+        if (m.direction === "outgoing") {
+          content = sanitizeSearchCitationsAndUrls(content, { role, messageBlock: "" });
+          if (!content) continue;
+          if (role !== "owner" && detectPersonaLeak(content)) {
+            // Skip historical leaked drafts so they never re-contaminate a clean session
+            continue;
+          }
+        }
+
+        if (content.length > 280) {
+          content = `${content.slice(0, 279)}…`;
+        }
+
+        const hhmm = Number.isFinite(ts) ? timeFmt.format(new Date(ts)) : "";
+        const timeTag = hhmm ? `[${hhmm}] ` : "";
+        const ref =
+          m.direction === "incoming" ? this.registerMessageRef(threadId, m.id, m.serverId) : null;
+        const refTag = ref ? `[${ref}] ` : "";
+        const speaker =
+          m.direction === "outgoing"
+            ? "我"
+            : isGroup
+              ? m.senderName?.trim() || "群友"
+              : peerLabel;
+        const quotePrefix =
+          m.quote?.body || m.quote?.text
+            ? `(引用「${String(m.quote.body || m.quote.text).slice(0, 40)}」) `
+            : "";
+
+        lines.push(`${timeTag}${refTag}${speaker}: ${quotePrefix}${content}`);
+      }
+
+      const maxLines = opts.maxLines ?? 12;
+      const trimmed = lines.length > maxLines ? lines.slice(lines.length - maxLines) : lines;
+      if (!trimmed.length) return "";
+      return [opts.header, ...trimmed, opts.footer].join("\n");
+    } catch {
+      return "";
+    }
+  }
+
   private async callHarnessForThread(
     threadId: string,
     messageBlock: string,
     imagePaths: string[] = [],
-    isSelfTrigger?: boolean
+    isSelfTrigger?: boolean,
+    excludeMessageIds?: string[]
   ): Promise<string> {
     const cfg = this.getConfig();
     const selfFlag = isSelfTrigger ?? Boolean(cfg.selfTriggerThreads?.includes(threadId));
@@ -1792,14 +1911,41 @@ export class AgentEngine {
     const subNotesPrefix = recentSubNotes?.length
       ? `${recentSubNotes.join("\n")}\n\n`
       : "";
-    const enrichedBlock =
+    const excludeSet = excludeMessageIds?.length ? new Set(excludeMessageIds) : undefined;
+    const baseEnrichedBlock =
       subNotesPrefix +
       (ctx.allowMediaReturn
         ? `${messageBlock}\n[本会话文件/图片输出目录: ${ctx.threadOutbox}]`
         : messageBlock);
     const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
 
-    const buildPrompt = (isFresh: boolean, isUpdate: boolean): string => {
+    let cachedFreshHistory: string | null = null;
+    const getFreshHistory = async (): Promise<string> => {
+      if (cachedFreshHistory !== null) return cachedFreshHistory;
+      cachedFreshHistory = await this.buildRecentWechatHistoryBlock(threadId, role, {
+        excludeMessageIds: excludeSet,
+        limit: 18,
+        maxLines: 12,
+        header:
+          "=== 最近微信聊天记录（仅用于衔接前文上下文，请结合前文自然延续，绝不要重复回复这些旧消息） ===",
+        footer: "=== 最近微信聊天记录结束 ===",
+      });
+      return cachedFreshHistory;
+    };
+
+    const deltaHistoryBlock =
+      compat.session && typeof compat.session.updatedAt === "number"
+        ? await this.buildRecentWechatHistoryBlock(threadId, role, {
+            excludeMessageIds: excludeSet,
+            sinceMs: compat.session.updatedAt + 1500,
+            limit: 12,
+            maxLines: 8,
+            header: "=== 期间人工/手机端或暂停期间的补充聊天记录（请自然衔接上下文） ===",
+            footer: "=== 补充聊天记录结束 ===",
+          })
+        : "";
+
+    const buildPrompt = async (isFresh: boolean, isUpdate: boolean): Promise<string> => {
       if (isFresh) {
         const instruction = this.memoryManager.buildInstructionBlock({
           systemPrompt: cfg.systemPrompt,
@@ -1809,8 +1955,13 @@ export class AgentEngine {
           imageGenNotice,
           isUpdate: false,
         });
-        return `${instruction}\n\n---\n${enrichedBlock}`;
+        const historyBlock = await getFreshHistory();
+        const body = historyBlock ? `${historyBlock}\n\n${baseEnrichedBlock}` : baseEnrichedBlock;
+        return `${instruction}\n\n---\n${body}`;
       }
+      const resumedBody = deltaHistoryBlock
+        ? `${deltaHistoryBlock}\n\n${baseEnrichedBlock}`
+        : baseEnrichedBlock;
       if (isUpdate) {
         const instruction = this.memoryManager.buildInstructionBlock({
           systemPrompt: cfg.systemPrompt,
@@ -1820,18 +1971,19 @@ export class AgentEngine {
           imageGenNotice,
           isUpdate: true,
         });
-        return `${instruction}\n\n---\n${enrichedBlock}`;
+        return `${instruction}\n\n---\n${resumedBody}`;
       }
-      return enrichedBlock;
+      return resumedBody;
     };
 
     const turnController = new AbortController();
     this.threadAbortControllers.set(threadId, turnController);
 
     const runAttempt = async (sessionId: string | null, isFresh: boolean, isUpdate: boolean) => {
+      const promptText = await buildPrompt(isFresh, isUpdate);
       return this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
         workspaceDir: ctx.runWorkspaceDir,
-        prompt: buildPrompt(isFresh, isUpdate),
+        prompt: promptText,
         sessionId,
         imagePaths: validImages,
         sandboxMode: ctx.sandboxMode,
@@ -1912,7 +2064,9 @@ export class AgentEngine {
               : leakKind === "internal_tool_leak"
                 ? "你刚才的回复草稿里暴露了内部工具/引擎/脚本名（如 imagegen / Subagent / Codex），已被拦截绝未发出！请保持原本的意思和任何 [[IMAGE:...]] / [[FILE:...]] / [[DELEGATE:...]] 标记不变，只把内部工具名替换成真人口吻（例如“好嘞 我帮你把背景抠掉”）。"
                 : "你刚才的回复草稿暴露了 AI/模型/提示词身份，已被拦截绝未发出！你 100% 是人类本人（全局记忆里的真人 YxY），绝不是任何 AI、GPT、Claude、Codex、大模型、小助手或机器人！请彻底抛弃 AI 视角，以真人突然被朋友试探时的自然口吻重新回复，直接吐槽、反问或装傻带过。";
+          const rewriteHistory = await getFreshHistory();
           const rewritePrompt = [
+            rewriteHistory,
             `[系统强制拦截（规则=${leakKind}）]`,
             rewriteGuidance,
             "对方刚才发来的消息：",
@@ -2507,6 +2661,7 @@ export class AgentEngine {
       }
 
       if (sendRes?.id) {
+        this.rememberAgentSentId(sendRes.id);
         this.onMessageCommitted?.({ threadId, messageId: sendRes.id });
       }
 
@@ -2833,6 +2988,7 @@ export class AgentEngine {
           .sendText(ackAccountId, threadId, ackPhrase, idempotencyKeyFor(seedId, 99, "slow-ack"))
           .then((res) => {
             if (res?.id) {
+              this.rememberAgentSentId(res.id);
               this.onMessageCommitted?.({ threadId, messageId: res.id });
             }
             this.emitActivity({
@@ -2851,7 +3007,13 @@ export class AgentEngine {
 
     let rawReply: string;
     try {
-      rawReply = await this.callHarnessForThread(threadId, messageBlock, imagePaths, isSelfTrigger);
+      rawReply = await this.callHarnessForThread(
+        threadId,
+        messageBlock,
+        imagePaths,
+        isSelfTrigger,
+        items.map((it) => it.messageId).filter(Boolean)
+      );
     } catch (err) {
       this.emitActivity({
         level: "error",
@@ -3297,6 +3459,7 @@ export class AgentEngine {
         const imagePaths: string[] = [];
         let seedId = `once-${threadId}-${Date.now()}`;
 
+        const selectedIds: string[] = [];
         if (!combinedUserText) {
           const recent = await client.listMessages(accountId, threadId, 10);
           const ordered = recent.slice().sort((a, b) => {
@@ -3319,6 +3482,7 @@ export class AgentEngine {
           const lines: string[] = [];
 
           for (const m of selected) {
+            if (m.id) selectedIds.push(m.id);
             seedId = m.id || seedId;
             if (m.quote?.body || m.quote?.text) {
               quoteText = m.quote.body || m.quote.text || quoteText;
@@ -3377,7 +3541,8 @@ export class AgentEngine {
           threadId,
           messageBlock,
           imagePaths,
-          isSelfTrigger
+          isSelfTrigger,
+          selectedIds
         );
         if (!rawReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
           return { ok: true, reply: "[[NO_REPLY]]" };
