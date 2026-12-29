@@ -52,6 +52,18 @@ const TERMINAL_QR_STATES = new Set([
   ...FAILED_QR_STATES,
 ]);
 
+function formatAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || "");
+  const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim();
+  if (/operation_in_progress|409/i.test(cleaned)) {
+    return "后台已有重连或扫码任务正在执行，请稍等几秒再点击重试";
+  }
+  if (/login_failed/i.test(cleaned)) {
+    return "连接微信登录服务器超时（若该账号走新加坡等海外节点，请开启 Clash Verge TUN 模式后重试）";
+  }
+  return cleaned || "未知错误";
+}
+
 function getQrStateCopy(state: string, error?: string | null): {
   title: string;
   desc: string;
@@ -111,7 +123,10 @@ function getQrStateCopy(state: string, error?: string | null): {
     case "failed":
       return {
         title: "登录失败",
-        desc: error || "二维码已过期或连接中断，请刷新二维码重试",
+        desc:
+          error && error !== "login_failed"
+            ? error
+            : "连接微信服务器超时或已中断（若该账号走新加坡等海外节点，请开启 Clash Verge TUN 模式后重试）",
         tone: "rose",
       };
     default:
@@ -321,7 +336,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
         await onAfterChange();
       }
     } catch (err) {
-      onNotify("error", `发起扫码登录失败：${err instanceof Error ? err.message : String(err)}`);
+      onNotify("error", `发起扫码登录失败：${formatAuthError(err)}`);
     } finally {
       setBusyAction(null);
     }
@@ -348,7 +363,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
         await handleQrSuccess(op);
       }
     } catch (err) {
-      onNotify("error", `请求二维码失败：${err instanceof Error ? err.message : String(err)}`);
+      onNotify("error", `请求二维码失败：${formatAuthError(err)}`);
     } finally {
       setBusyAction(null);
     }

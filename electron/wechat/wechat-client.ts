@@ -437,6 +437,7 @@ export class WeChatClient implements IWeChatClient {
       (typeof result.message === "string" && result.message) ||
       (typeof result.error === "string" && result.error) ||
       (typeof result.errorCode === "string" && result.errorCode) ||
+      (typeof result.code === "string" && result.code) ||
       (typeof errorObj?.message === "string" && errorObj.message) ||
       (typeof op.error === "string" && op.error) ||
       null;
@@ -628,17 +629,83 @@ export class WeChatClient implements IWeChatClient {
     }
   }
 
+  private async findActiveLoginOperationId(accountId: string): Promise<string | null> {
+    try {
+      const res = await this.requestJson<Record<string, unknown>>(
+        "GET",
+        `/v1/accounts/${enc(accountId)}/events?newest=true&limit=25`,
+        { timeoutMs: 8_000 }
+      );
+      const items = Array.isArray(res.items) ? res.items : [];
+      const latestStateByOp = new Map<string, string>();
+      const order: string[] = [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        if (rec.kind !== "operation.updated") continue;
+        const data = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : null;
+        if (!data || data.kind !== "login" || typeof data.id !== "string") continue;
+        latestStateByOp.set(data.id, String(data.state ?? ""));
+        order.push(data.id);
+      }
+      const terminal = new Set(["succeeded", "completed", "failed", "expired", "cancelled", "canceled"]);
+      for (let i = order.length - 1; i >= 0; i--) {
+        const id = order[i];
+        const st = latestStateByOp.get(id) || "";
+        if (st && !terminal.has(st)) {
+          return id;
+        }
+      }
+    } catch {
+      // Best-effort lookup only
+    }
+    return null;
+  }
+
   async startLogin(accountId: string, forceQr = false): Promise<QrLoginOperation> {
     const body = {
       forceQr: Boolean(forceQr),
       allowQr: true,
       strategy: forceQr ? "qr" : "auto",
     };
-    let op = await this.requestJson<Record<string, unknown>>(
-      "POST",
-      `/v1/accounts/${enc(accountId)}/auth/login`,
-      { body }
-    );
+
+    let op: Record<string, unknown> | null = null;
+    let lastErr: unknown = null;
+
+    for (let retry = 0; retry < 3; retry++) {
+      try {
+        op = await this.requestJson<Record<string, unknown>>(
+          "POST",
+          `/v1/accounts/${enc(accountId)}/auth/login`,
+          { body }
+        );
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isConflict = msg.includes("409") || msg.includes("operation_in_progress");
+        if (!isConflict || retry >= 2) {
+          throw err;
+        }
+        // Cancel any in-flight login / background auto-reconnect attempt occupying the slot
+        const activeOpId = await this.findActiveLoginOperationId(accountId);
+        if (activeOpId) {
+          await this.cancelLogin(accountId, activeOpId).catch(() => {});
+        }
+        if (forceQr) {
+          await this.requestJson(
+            "POST",
+            `/v1/accounts/${enc(accountId)}/auth/disconnect`,
+            { allowNotFound: true, timeoutMs: 8_000 }
+          ).catch(() => {});
+        }
+        await sleep(450 * (retry + 1));
+      }
+    }
+
+    if (!op) {
+      throw lastErr instanceof Error ? lastErr : new Error("发起微信登录失败");
+    }
 
     const opId = String(op.id ?? op.operationId ?? "");
     // Give the daemon up to ~1s to transition from "starting" -> "awaiting_scan" so QR is often ready immediately.
