@@ -2042,7 +2042,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 {activeThreadSubagents.length > 0 && (
                   <span
                     className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[11px] font-medium shrink-0"
-                    title={activeThreadSubagents.map((s) => `• ${s.task}`).join("\n")}
+                    title={activeThreadSubagents
+                      .map((s) => {
+                        const tag = [s.harness, s.model].filter(Boolean).join("/");
+                        return `• ${tag ? `[${tag}] ` : ""}${s.task}`;
+                      })
+                      .join("\n")}
                   >
                     <Loader2 className="w-3 h-3 animate-spin" />
                     <span>后台任务 ({activeThreadSubagents.length})</span>

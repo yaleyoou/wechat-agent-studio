@@ -8,6 +8,7 @@ import type {
   AgentConfig,
   AgentRuntimeState,
   AppSnapshot,
+  HarnessId,
   ProviderProfile,
   StickerEntry,
   ThreadRole,
@@ -89,12 +90,73 @@ interface ActiveSubagentTask {
   threadId: string;
   role: ThreadRole;
   task: string;
+  harness: HarnessId;
+  model?: string;
   startedAt: number;
   controller: AbortController;
 }
 
+interface ParsedDelegateTask {
+  task: string;
+  harness?: HarnessId;
+  model?: string;
+}
+
 const MAX_SUBAGENTS_PER_THREAD = 2;
 const MAX_SUBAGENTS_TOTAL = 4;
+const DELEGATE_TAG_REGEX = /\[\[DELEGATE(?:\(([^)]*)\))?:([\s\S]*?)\]\]/gi;
+
+function normalizeHarnessAlias(raw?: string): HarnessId | undefined {
+  const v = (raw || "").trim().toLowerCase();
+  if (!v) return undefined;
+  if (v === "codex" || v === "openai" || v === "gpt") return "codex";
+  if (v === "claude" || v === "cc" || v === "claude-code" || v === "claudecode" || v === "anthropic") {
+    return "claude";
+  }
+  if (v === "agy" || v === "antigravity" || v === "gemini") return "agy";
+  return undefined;
+}
+
+function normalizeModelToken(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function parseDelegateSpec(rawSpec?: string): { harness?: HarnessId; model?: string } {
+  const spec = (rawSpec || "").trim();
+  if (!spec) return {};
+
+  let harness: HarnessId | undefined;
+  let model: string | undefined;
+
+  // Support key=value pairs separated by comma, semicolon, or whitespace
+  const parts = spec.split(/[,;]+/).map((p) => p.trim()).filter(Boolean);
+  let foundKv = false;
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    if (eq > 0) {
+      foundKv = true;
+      const key = part.slice(0, eq).trim().toLowerCase();
+      const val = part.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+      if (!val) continue;
+      if (key === "harness" || key === "engine" || key === "agent") {
+        harness = normalizeHarnessAlias(val) || harness;
+      } else if (key === "model" || key === "m") {
+        model = val;
+      }
+    }
+  }
+
+  if (!foundKv) {
+    const directHarness = normalizeHarnessAlias(spec);
+    if (directHarness) {
+      harness = directHarness;
+    } else {
+      model = spec.replace(/^["']|["']$/g, "");
+    }
+  }
+
+  return { harness, model };
+}
 
 const TRIVIAL_ACK_REGEX =
   /^(嗯+|哦+|好+|行+|ok+|好的|好滴|行吧|可以|收到|哈哈+|笑死|我肚肚呀?|拜拜|晚安|早安|谢谢|感谢|没啥|没事|等下|稍等|等一下|马上|确实|懂了|了解)[!！。.~～?？]*$/i;
@@ -294,6 +356,8 @@ export class AgentEngine {
         threadId: s.threadId,
         role: s.role,
         task: s.task,
+        harness: s.harness,
+        model: s.model,
         startedAt: s.startedAt,
       })
     );
@@ -736,19 +800,256 @@ export class AgentEngine {
     };
   }
 
+  private buildAvailableSubagentModelsHint(cfg: AgentConfig): string {
+    const subDef = cfg.subagentDefaults;
+    const defaultLabel =
+      subDef && (subDef.harness || subDef.model)
+        ? [subDef.harness || cfg.activeHarness, subDef.model].filter(Boolean).join(" / ")
+        : `继承当前会话（全局默认 ${cfg.activeHarness}）`;
+
+    let providers: ProviderProfile[] = [];
+    try {
+      providers = this.providerManager.listProviders();
+    } catch {
+      providers = [];
+    }
+
+    const byHarness: Record<HarnessId, Set<string>> = {
+      codex: new Set(),
+      claude: new Set(),
+      agy: new Set(),
+    };
+    const skipPattern = /(audio|realtime|image|tts|whisper|embedding|moderation)/i;
+
+    for (const p of providers) {
+      const bucket = byHarness[p.harness];
+      if (!bucket) continue;
+      if (p.model?.trim() && !skipPattern.test(p.model)) bucket.add(p.model.trim());
+      if (p.extraModels?.opus?.trim()) bucket.add(p.extraModels.opus.trim());
+      if (p.extraModels?.sonnet?.trim()) bucket.add(p.extraModels.sonnet.trim());
+      if (p.extraModels?.haiku?.trim()) bucket.add(p.extraModels.haiku.trim());
+      for (const m of p.availableModels || []) {
+        const clean = m.trim();
+        if (clean && !skipPattern.test(clean)) bucket.add(clean);
+      }
+    }
+
+    const catalogParts: string[] = [];
+    for (const h of ["codex", "claude", "agy"] as HarnessId[]) {
+      const list = Array.from(byHarness[h]);
+      if (list.length > 0) {
+        catalogParts.push(`${h}: ${list.slice(0, 14).join(", ")}`);
+      }
+    }
+
+    const lines = [`  - 当前默认 Subagent 配置：${defaultLabel}`];
+    if (catalogParts.length > 0) {
+      lines.push(`  - 本机已配置可用引擎与模型：${catalogParts.join(" ｜ ")}`);
+    }
+    return lines.join("\n");
+  }
+
+  private resolveSubagentExecutionTarget(
+    cfg: AgentConfig,
+    threadId: string,
+    role: ThreadRole,
+    spec: { harness?: HarnessId; model?: string }
+  ): {
+    harness: HarnessId;
+    providerIdOverride?: string;
+    modelOverride?: string;
+    displayTarget: string;
+  } {
+    const subDef = cfg.subagentDefaults;
+    const threadOverride = cfg.threadOverrides?.[threadId];
+    const roleOverride = cfg.threadOverrides?.[`role:${role}`];
+
+    let providers: ProviderProfile[] = [];
+    try {
+      providers = this.providerManager.listProviders();
+    } catch {
+      providers = [];
+    }
+
+    const getProviderModels = (p: ProviderProfile): string[] =>
+      Array.from(
+        new Set(
+          [
+            p.model || "",
+            p.extraModels?.opus || "",
+            p.extraModels?.sonnet || "",
+            p.extraModels?.haiku || "",
+            ...(p.availableModels || []),
+          ]
+            .map((m) => m.trim())
+            .filter(Boolean)
+        )
+      );
+
+    // 1. Explicit chat-specified model or harness
+    if (spec.harness || spec.model) {
+      const reqHarness = spec.harness;
+      const reqModel = spec.model?.trim();
+
+      if (reqModel) {
+        const reqLower = reqModel.toLowerCase();
+        const reqNorm = normalizeModelToken(reqModel);
+
+        interface MatchCandidate {
+          provider: ProviderProfile;
+          model: string;
+          score: number;
+        }
+        const candidates: MatchCandidate[] = [];
+
+        for (const p of providers) {
+          if (reqHarness && p.harness !== reqHarness) continue;
+          const models = getProviderModels(p);
+          const isActive = cfg.activeProviderIds?.[p.harness] === p.id;
+          const isSubDefProvider = subDef?.providerId === p.id;
+          const isSubDefHarness = subDef?.harness === p.harness;
+
+          for (const m of models) {
+            const mLower = m.toLowerCase();
+            const mNorm = normalizeModelToken(m);
+            let matchScore = 0;
+
+            if (mLower === reqLower) {
+              matchScore = 100;
+            } else if (mNorm === reqNorm) {
+              matchScore = 90;
+            } else if (reqNorm.length >= 3 && mNorm.endsWith(reqNorm)) {
+              matchScore = 80;
+            } else if (reqNorm.length >= 3 && mNorm.includes(reqNorm)) {
+              matchScore = 70;
+            } else if (mNorm.length >= 4 && reqNorm.includes(mNorm)) {
+              matchScore = 60;
+            }
+
+            if (matchScore > 0) {
+              let bonus = 0;
+              if (isSubDefProvider) bonus += 15;
+              if (isActive) bonus += 12;
+              if (p.model?.trim().toLowerCase() === mLower) bonus += 8;
+              if (isSubDefHarness) bonus += 4;
+              // Slightly prefer non-system-default when exact provider model matches, else active wins
+              candidates.push({ provider: p, model: m, score: matchScore + bonus });
+            }
+          }
+        }
+
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => b.score - a.score);
+          const best = candidates[0];
+          const isHarnessActive = cfg.activeProviderIds?.[best.provider.harness] === best.provider.id;
+          return {
+            harness: best.provider.harness,
+            providerIdOverride: isHarnessActive ? undefined : best.provider.id,
+            modelOverride: best.model,
+            displayTarget: `${best.provider.harness} · ${best.model}`,
+          };
+        }
+
+        // Model not in cached lists: infer harness from prefix or fall back cleanly
+        let inferredHarness: HarnessId =
+          reqHarness ||
+          subDef?.harness ||
+          threadOverride?.harness ||
+          roleOverride?.harness ||
+          cfg.activeHarness;
+        if (!reqHarness) {
+          if (/^claude/i.test(reqModel)) inferredHarness = "claude";
+          else if (/^gemini/i.test(reqModel)) inferredHarness = "agy";
+          else if (/^(gpt-|o1|o3|o4|codex)/i.test(reqModel)) inferredHarness = "codex";
+        }
+        return {
+          harness: inferredHarness,
+          modelOverride: reqModel,
+          displayTarget: `${inferredHarness} · ${reqModel}`,
+        };
+      }
+
+      // Only harness specified (e.g. "用 claude 帮我干")
+      if (reqHarness) {
+        const provider = providers.find(
+          (p) => p.id === cfg.activeProviderIds?.[reqHarness] && p.harness === reqHarness
+        );
+        const defaultModel = provider?.model?.trim();
+        return {
+          harness: reqHarness,
+          displayTarget: defaultModel ? `${reqHarness} · ${defaultModel}` : reqHarness,
+        };
+      }
+    }
+
+    // 2. Software-configured default Subagent > thread override > role override > global default
+    const hasSubDef = Boolean(subDef && (subDef.harness || subDef.providerId || subDef.model?.trim()));
+    if (hasSubDef && subDef) {
+      const harness: HarnessId =
+        subDef.harness ||
+        threadOverride?.harness ||
+        roleOverride?.harness ||
+        cfg.activeHarness;
+
+      let providerIdOverride: string | undefined;
+      if (subDef.providerId) {
+        const valid = providers.some((p) => p.id === subDef.providerId && p.harness === harness);
+        if (valid) providerIdOverride = subDef.providerId;
+      } else if (!subDef.harness) {
+        providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
+      }
+
+      const modelOverride =
+        subDef.model?.trim() ||
+        (subDef.harness ? undefined : threadOverride?.model || roleOverride?.model);
+      const effectiveProvider =
+        providers.find((p) => p.id === (providerIdOverride || cfg.activeProviderIds?.[harness])) ||
+        null;
+      const shownModel = modelOverride || effectiveProvider?.model?.trim();
+
+      return {
+        harness,
+        ...(providerIdOverride ? { providerIdOverride } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
+        displayTarget: shownModel ? `${harness} · ${shownModel}` : harness,
+      };
+    }
+
+    // 3. Inherit current thread/role/global default
+    const harness: HarnessId =
+      threadOverride?.harness || roleOverride?.harness || cfg.activeHarness;
+    const providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
+    const modelOverride = threadOverride?.model || roleOverride?.model;
+    const effectiveProvider =
+      providers.find((p) => p.id === (providerIdOverride || cfg.activeProviderIds?.[harness])) ||
+      null;
+    const shownModel = modelOverride || effectiveProvider?.model?.trim();
+
+    return {
+      harness,
+      ...(providerIdOverride ? { providerIdOverride } : {}),
+      ...(modelOverride ? { modelOverride } : {}),
+      displayTarget: shownModel ? `${harness} · ${shownModel}` : harness,
+    };
+  }
+
   private buildRoleNotice(
     role: ThreadRole,
     ctx: ThreadIsolationContext,
     opts: { isSubagent?: boolean; allowDelegate?: boolean } = {}
   ): string {
+    const cfg = this.getConfig();
     const isSubagent = Boolean(opts.isSubagent);
     const allowDelegate = Boolean(opts.allowDelegate) && !isSubagent;
     const subagentDelegationLines = allowDelegate
       ? [
-          "- **耗时任务后台 Subagent 派发（不阻塞主聊天）**：",
+          "- **耗时任务后台 Subagent 派发（不阻塞主聊天，支持指定引擎/模型）**：",
           "  - 当对方托你干需要较长时间的活（如：生图/P图、写代码跑脚本、深度联网查资料、整理长聊天记录/多步骤任务等），**不要让对方干等几十秒**。",
-          "  - 先像真人一样立刻给出一句简短自然的回应稳住对方（如“行 稍等我一会儿 画完发你”“别急 我去查下 弄完发你”），并在回复末尾附带：`[[DELEGATE:给后台 Subagent 的完整任务目标、具体要求与输出格式]]`。",
-          "  - 系统会立刻发出你的文字安抚并把 `[[DELEGATE:...]]` 交给独立后台 Subagent 异步执行（期间主聊天完全不阻塞，可继续正常闲聊），后台做完后会自动把最终成品发回本会话。",
+          "  - 先像真人一样立刻给出一句简短自然的回应稳住对方（如“行 稍等我一会儿 画完发你”“好嘞 我派个 6.3 astra 帮你查着 弄完发你”），并在回复末尾附带派发标记：",
+          "    - 使用软件默认 Subagent：`[[DELEGATE:完整任务目标与输出要求]]`",
+          "    - 当对方在聊天中指定模型或引擎（如“用 6.3 astra”“用 claude”“用 gemini neon high”“用 deepseek v4 pro”）时：`[[DELEGATE(model=gpt-6.3-astra):完整任务目标]]` 或 `[[DELEGATE(harness=claude, model=claude-sonnet-5[1M]):完整任务目标]]`",
+          this.buildAvailableSubagentModelsHint(cfg),
+          "  - 系统会立刻发出你的安抚文本并把任务交给独立后台 Subagent 异步执行（期间主聊天完全不阻塞，可继续正常闲聊），后台做完后会自动把最终成品发回本会话。",
           "  - 注意：普通闲聊或几秒能答完的直接回复即可，不要滥用派发。",
         ]
       : [];
@@ -840,7 +1141,7 @@ export class AgentEngine {
       return [];
     }
     const cleanedRaw = rawReply
-      .replace(/\[\[DELEGATE:[\s\S]*?\]\]/gi, "")
+      .replace(DELEGATE_TAG_REGEX, "")
       .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, "")
       .replace(/\[\[REMEMBER:[^\]]+\]\]/gi, "")
       .replace(/\[\[NO_REPLY\]\]/gi, "")
@@ -1273,18 +1574,24 @@ export class AgentEngine {
       imagePaths: string[];
     }
   ): Promise<{ cleanedReply: string; dispatchedTasks: string[] }> {
-    const delegateRegex = /\[\[DELEGATE:([\s\S]*?)\]\]/gi;
-    const tasks: string[] = [];
-    for (const match of rawReply.matchAll(delegateRegex)) {
-      const task = (match[1] || "").trim();
-      if (task) tasks.push(task);
+    const parsedTasks: ParsedDelegateTask[] = [];
+    for (const match of rawReply.matchAll(DELEGATE_TAG_REGEX)) {
+      const spec = parseDelegateSpec(match[1]);
+      const task = (match[2] || "").trim();
+      if (task) {
+        parsedTasks.push({
+          task,
+          ...(spec.harness ? { harness: spec.harness } : {}),
+          ...(spec.model ? { model: spec.model } : {}),
+        });
+      }
     }
-    if (!tasks.length) {
+    if (!parsedTasks.length) {
       return { cleanedReply: rawReply.trim(), dispatchedTasks: [] };
     }
 
     const cleanedReply = rawReply
-      .replace(delegateRegex, "")
+      .replace(DELEGATE_TAG_REGEX, "")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
@@ -1294,7 +1601,7 @@ export class AgentEngine {
         level: "warn",
         category: "harness",
         title: "已拦截不允许的 Subagent 派发请求",
-        detail: `role=${context.role}, subagentEnabled=${cfg.subagentEnabled !== false}，已忽略 ${tasks.length} 项任务`,
+        detail: `role=${context.role}, subagentEnabled=${cfg.subagentEnabled !== false}，已忽略 ${parsedTasks.length} 项任务`,
         threadId: context.threadId,
         meta: { role: context.role },
       });
@@ -1304,7 +1611,7 @@ export class AgentEngine {
     const peerLabel = await this.getChatLabel(context.threadId);
     const dispatchedTasks: string[] = [];
 
-    for (const task of tasks) {
+    for (const item of parsedTasks) {
       const perThreadCount = Array.from(this.activeSubagents.values()).filter(
         (s) => s.threadId === context.threadId
       ).length;
@@ -1316,19 +1623,21 @@ export class AgentEngine {
           level: "warn",
           category: "harness",
           title: "后台 Subagent 并发已达上限，跳过多余派发",
-          detail: `当前本会话 ${perThreadCount}/${MAX_SUBAGENTS_PER_THREAD}，全局 ${this.activeSubagents.size}/${MAX_SUBAGENTS_TOTAL}：${task.slice(0, 80)}`,
+          detail: `当前本会话 ${perThreadCount}/${MAX_SUBAGENTS_PER_THREAD}，全局 ${this.activeSubagents.size}/${MAX_SUBAGENTS_TOTAL}：${item.task.slice(0, 80)}`,
           threadId: context.threadId,
           meta: { role: context.role },
         });
         continue;
       }
-      dispatchedTasks.push(task);
+      dispatchedTasks.push(item.task);
       void this.spawnSubagentTask({
         threadId: context.threadId,
         peerLabel,
         role: context.role,
         isSelfTrigger: context.isSelfTrigger,
-        task,
+        task: item.task,
+        requestedHarness: item.harness,
+        requestedModel: item.model,
         originalMessageBlock: context.originalMessageBlock,
         imagePaths: context.imagePaths,
       });
@@ -1343,11 +1652,22 @@ export class AgentEngine {
     role: ThreadRole;
     isSelfTrigger: boolean;
     task: string;
+    requestedHarness?: HarnessId;
+    requestedModel?: string;
     originalMessageBlock: string;
     imagePaths: string[];
   }): Promise<void> {
-    const { threadId, peerLabel, role, isSelfTrigger, task, originalMessageBlock, imagePaths } =
-      params;
+    const {
+      threadId,
+      peerLabel,
+      role,
+      isSelfTrigger,
+      task,
+      requestedHarness,
+      requestedModel,
+      originalMessageBlock,
+      imagePaths,
+    } = params;
     const subId = `sub-${randomUUID().slice(0, 8)}`;
     const controller = new AbortController();
     const stopSignal = this.stopAbortController?.signal;
@@ -1357,33 +1677,35 @@ export class AgentEngine {
       stopSignal.addEventListener("abort", onStopAbort, { once: true });
     }
 
+    const cfg = this.getConfig();
+    const ctx = this.getThreadIsolationContext(cfg, threadId, role);
+    const resolved = this.resolveSubagentExecutionTarget(cfg, threadId, role, {
+      harness: requestedHarness,
+      model: requestedModel,
+    });
+    const { harness, providerIdOverride, modelOverride, displayTarget } = resolved;
+
     const startedAt = Date.now();
     this.activeSubagents.set(subId, {
       id: subId,
       threadId,
       role,
       task: task.slice(0, 120),
+      harness,
+      model: modelOverride,
       startedAt,
       controller,
     });
     this.emitRuntimeState();
 
-    const cfg = this.getConfig();
-    const ctx = this.getThreadIsolationContext(cfg, threadId, role);
-    const threadOverride = cfg.threadOverrides?.[threadId];
-    const roleOverride = cfg.threadOverrides?.[`role:${role}`];
-    const harness = threadOverride?.harness || roleOverride?.harness || cfg.activeHarness;
-    const providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
-    const modelOverride = threadOverride?.model || roleOverride?.model;
-
     this.emitActivity({
       level: "info",
       category: "harness",
-      title: `已派发后台 Subagent：${peerLabel}`,
+      title: `已派发后台 Subagent [${displayTarget}]：${peerLabel}`,
       detail: `[${role}] ${task.slice(0, 120)}`,
       threadId,
       harness,
-      meta: { subId, role },
+      meta: { subId, role, harness, model: modelOverride || null, providerId: providerIdOverride || null },
     });
 
     try {
@@ -1442,7 +1764,7 @@ export class AgentEngine {
 
       if (controller.signal.aborted) return;
 
-      const rawText = (result.reply || "").replace(/\[\[DELEGATE:[\s\S]*?\]\]/gi, "").trim();
+      const rawText = (result.reply || "").replace(DELEGATE_TAG_REGEX, "").trim();
       const { cleanedReply } = await this.applyOwnerMemoryDirectives(rawText, { threadId, role });
 
       if (!cleanedReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(cleanedReply)) {
@@ -1476,16 +1798,16 @@ export class AgentEngine {
       const preview = formatActionsPreview(actions, 140);
       this.pushSubagentNote(
         threadId,
-        `[后台 Subagent 已于 ${formatBeijingNow()} 完成任务「${task.slice(0, 60)}」并已发给对方：${preview}]`
+        `[后台 Subagent (${displayTarget}) 已于 ${formatBeijingNow()} 完成任务「${task.slice(0, 60)}」并已发给对方：${preview}]`
       );
       this.emitActivity({
         level: "success",
         category: "harness",
-        title: `后台 Subagent 已完成并回传 (${elapsedSec}s)：${peerLabel}`,
+        title: `后台 Subagent [${displayTarget}] 已完成 (${elapsedSec}s)：${peerLabel}`,
         detail: preview,
         threadId,
         harness,
-        meta: { subId, role, elapsedSec },
+        meta: { subId, role, elapsedSec, harness, model: modelOverride || null },
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

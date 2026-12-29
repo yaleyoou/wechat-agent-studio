@@ -540,6 +540,32 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     });
   }, []);
 
+  const updateSubagentDefaults = useCallback(
+    (patch: Partial<ThreadModelOverride>) => {
+      setDraft((prev) => {
+        const merged: ThreadModelOverride = {
+          ...(prev.subagentDefaults || {}),
+          ...patch,
+        };
+        if (!merged.harness) delete merged.harness;
+        if (!merged.providerId) delete merged.providerId;
+        if (!merged.model) delete merged.model;
+        return {
+          ...prev,
+          subagentDefaults: merged,
+        };
+      });
+    },
+    [],
+  );
+
+  const clearSubagentDefaults = useCallback(() => {
+    setDraft((prev) => ({
+      ...prev,
+      subagentDefaults: {},
+    }));
+  }, []);
+
   // Default proactive target picker
   useEffect(() => {
     if (!proactiveTarget) {
@@ -556,29 +582,43 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     if (saving || !isDirty) return;
     setSaving(true);
     try {
-      const sanitizedDraft: AgentConfig = draft.threadOverrides
-        ? {
-            ...draft,
-            threadOverrides: Object.fromEntries(
-              Object.entries(draft.threadOverrides)
-                .map(([k, ov]) => {
-                  if (!ov) return null;
-                  const clean: ThreadModelOverride = {};
-                  if (ov.harness) clean.harness = ov.harness;
-                  if (ov.providerId) clean.providerId = ov.providerId;
-                  const trimmedModel = ov.model?.trim();
-                  if (trimmedModel) clean.model = trimmedModel;
-                  return clean.harness || clean.providerId || clean.model
-                    ? ([k, clean] as const)
-                    : null;
-                })
-                .filter(
-                  (entry): entry is readonly [string, ThreadModelOverride] =>
-                    entry !== null,
-                ),
-            ),
-          }
-        : draft;
+      const cleanSubDefaults: ThreadModelOverride = {};
+      if (draft.subagentDefaults?.harness) {
+        cleanSubDefaults.harness = draft.subagentDefaults.harness;
+      }
+      if (draft.subagentDefaults?.providerId) {
+        cleanSubDefaults.providerId = draft.subagentDefaults.providerId;
+      }
+      if (draft.subagentDefaults?.model?.trim()) {
+        cleanSubDefaults.model = draft.subagentDefaults.model.trim();
+      }
+
+      const sanitizedDraft: AgentConfig = {
+        ...draft,
+        subagentDefaults: cleanSubDefaults,
+        ...(draft.threadOverrides
+          ? {
+              threadOverrides: Object.fromEntries(
+                Object.entries(draft.threadOverrides)
+                  .map(([k, ov]) => {
+                    if (!ov) return null;
+                    const clean: ThreadModelOverride = {};
+                    if (ov.harness) clean.harness = ov.harness;
+                    if (ov.providerId) clean.providerId = ov.providerId;
+                    const trimmedModel = ov.model?.trim();
+                    if (trimmedModel) clean.model = trimmedModel;
+                    return clean.harness || clean.providerId || clean.model
+                      ? ([k, clean] as const)
+                      : null;
+                  })
+                  .filter(
+                    (entry): entry is readonly [string, ThreadModelOverride] =>
+                      entry !== null,
+                  ),
+              ),
+            }
+          : {}),
+      };
       await onUpdateAgentConfig(sanitizedDraft);
       onNotify("success", "自动化与朋友圈配置已保存");
     } finally {
@@ -1517,6 +1557,181 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   </div>
                 );
               })}
+
+              {/* Default Background Subagent Engine & Model */}
+              {(() => {
+                const subOv = draft.subagentDefaults;
+                const hasSubOverride = Boolean(
+                  subOv && (subOv.harness || subOv.providerId || subOv.model?.trim()),
+                );
+                const subHarness: HarnessId = subOv?.harness || draft.activeHarness;
+                const subHarnessProviders = effectiveProviders.filter(
+                  (p) => p.harness === subHarness,
+                );
+                const activeSubProviderId = draft.activeProviderIds?.[subHarness];
+                const selectedSubProvider =
+                  subHarnessProviders.find((p) => p.id === subOv?.providerId) ||
+                  subHarnessProviders.find((p) => p.id === activeSubProviderId) ||
+                  subHarnessProviders[0] ||
+                  null;
+
+                const subCandidateModels = Array.from(
+                  new Set(
+                    [
+                      ...(selectedSubProvider?.availableModels || []),
+                      selectedSubProvider?.model || "",
+                      selectedSubProvider?.extraModels?.opus || "",
+                      selectedSubProvider?.extraModels?.sonnet || "",
+                      selectedSubProvider?.extraModels?.haiku || "",
+                    ]
+                      .map((m) => m.trim())
+                      .filter(Boolean),
+                  ),
+                );
+                const missingSubProvider = Boolean(
+                  subOv?.providerId &&
+                    !subHarnessProviders.some((p) => p.id === subOv.providerId),
+                );
+
+                return (
+                  <div className="p-3.5 rounded-xl bg-cyan-500/[0.04] border border-cyan-500/25 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-medium shrink-0 bg-cyan-500/15 border-cyan-500/35 text-cyan-600 dark:text-cyan-400">
+                          <Sparkles className="w-3 h-3" />
+                          <span>后台 Subagent 默认配置</span>
+                        </span>
+                        <span className="text-[11.5px] text-muted">
+                          聊天未指定模型时使用此配置；聊天里说“用 6.3 astra / 用 claude / 用 gemini neon high 帮我…”会动态派生对应模型
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10.5px] font-mono border ${
+                            hasSubOverride
+                              ? "bg-cyan-500/12 border-cyan-500/30 text-cyan-600 dark:text-cyan-400"
+                              : "bg-surface border-hairline text-faint"
+                          }`}
+                        >
+                          {hasSubOverride
+                            ? [subOv?.harness || draft.activeHarness, subOv?.model?.trim()]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : "继承当前会话"}
+                        </span>
+                        {hasSubOverride && (
+                          <button
+                            type="button"
+                            onClick={clearSubagentDefaults}
+                            className="studio-btn studio-btn-ghost px-2 py-1 text-[11px]"
+                            title="恢复为继承当前会话引擎与模型"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>恢复继承</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted">
+                          默认 Subagent 引擎
+                        </label>
+                        <select
+                          value={subOv?.harness || ""}
+                          onChange={(e) => {
+                            const val = e.target.value as HarnessId | "";
+                            const nextHarness = val || draft.activeHarness;
+                            const keepProvider =
+                              subOv?.providerId &&
+                              effectiveProviders.some(
+                                (p) =>
+                                  p.id === subOv.providerId &&
+                                  p.harness === nextHarness,
+                              );
+                            updateSubagentDefaults({
+                              harness: val || undefined,
+                              providerId: keepProvider ? subOv?.providerId : undefined,
+                            });
+                          }}
+                          className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                        >
+                          <option value="">
+                            继承当前会话引擎 ({draft.activeHarness})
+                          </option>
+                          <option value="codex">Codex (codex)</option>
+                          <option value="claude">Claude Code (claude)</option>
+                          <option value="agy">Antigravity (agy)</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted">
+                          Provider（可选）
+                        </label>
+                        <select
+                          value={subOv?.providerId || ""}
+                          onChange={(e) =>
+                            updateSubagentDefaults({
+                              providerId: e.target.value || undefined,
+                            })
+                          }
+                          className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                        >
+                          <option value="">
+                            继承该引擎默认 Provider
+                            {selectedSubProvider && !subOv?.providerId
+                              ? ` (${selectedSubProvider.name})`
+                              : ""}
+                          </option>
+                          {missingSubProvider && subOv?.providerId && (
+                            <option value={subOv.providerId}>
+                              {subOv.providerId} (未在列表中)
+                            </option>
+                          )}
+                          {subHarnessProviders.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                              {p.model ? ` · ${p.model}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted">
+                          默认 Model（如 gpt-6.2-sol）
+                        </label>
+                        <input
+                          type="text"
+                          list="subagent-default-models"
+                          value={subOv?.model || ""}
+                          onChange={(e) =>
+                            updateSubagentDefaults({
+                              model: e.target.value,
+                            })
+                          }
+                          placeholder={
+                            selectedSubProvider?.model
+                              ? `默认：${selectedSubProvider.model}`
+                              : "如 gpt-6.2-sol / gpt-6.3-astra"
+                          }
+                          className="studio-input w-full px-2.5 py-1.5 text-[12px] font-mono"
+                        />
+                        {subCandidateModels.length > 0 && (
+                          <datalist id="subagent-default-models">
+                            {subCandidateModels.map((m) => (
+                              <option key={m} value={m} />
+                            ))}
+                          </datalist>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </section>
 

@@ -143,6 +143,27 @@ function normalizePausedThreads(
   return out;
 }
 
+function normalizeSingleOverride(
+  value: unknown,
+  fallback: ThreadModelOverride
+): ThreadModelOverride {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ...fallback };
+  }
+  const obj = value as Record<string, unknown>;
+  const entry: ThreadModelOverride = {};
+  if (obj.harness === "codex" || obj.harness === "claude" || obj.harness === "agy") {
+    entry.harness = obj.harness;
+  }
+  if (typeof obj.providerId === "string" && obj.providerId.trim()) {
+    entry.providerId = obj.providerId.trim();
+  }
+  if (typeof obj.model === "string" && obj.model.trim()) {
+    entry.model = obj.model.trim();
+  }
+  return entry;
+}
+
 function normalizeThreadOverrides(
   value: unknown,
   fallback: Record<string, ThreadModelOverride>
@@ -325,6 +346,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     maxReplyChars: 2000,
     turnTimeoutMs: 300000,
     subagentEnabled: true,
+    subagentDefaults: {},
     slowAckDelayMs: 18000,
     keepSessionMemory: true,
     markChatRead: false,
@@ -502,6 +524,10 @@ export class AppStore {
         typeof patch.subagentEnabled === "boolean"
           ? patch.subagentEnabled
           : (base.subagentEnabled ?? true),
+      subagentDefaults:
+        patch.subagentDefaults !== undefined
+          ? normalizeSingleOverride(patch.subagentDefaults, {})
+          : { ...(base.subagentDefaults || {}) },
       slowAckDelayMs:
         typeof patch.slowAckDelayMs === "number" && Number.isFinite(patch.slowAckDelayMs)
           ? patch.slowAckDelayMs <= 0

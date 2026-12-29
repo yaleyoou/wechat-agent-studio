@@ -63,6 +63,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     desktopNotifications: true,
     openAtLogin: false,
     subagentEnabled: true,
+    subagentDefaults: {},
     slowAckDelayMs: 18000,
     groupRequireMention: true,
     directTriggerPrefix: "",

@@ -251,6 +251,7 @@ export interface AgentConfig {
   desktopNotifications?: boolean;
   openAtLogin?: boolean;
   subagentEnabled?: boolean;
+  subagentDefaults?: ThreadModelOverride;
   slowAckDelayMs?: number;
   groupRequireMention: boolean;
   directTriggerPrefix: string;
@@ -292,6 +293,8 @@ export interface ActiveSubagentInfo {
   threadId: string;
   role: ThreadRole;
   task: string;
+  harness?: HarnessId;
+  model?: string;
   startedAt: number;
 }
 
