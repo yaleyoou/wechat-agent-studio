@@ -1,0 +1,59 @@
+import type {
+  HarnessDetection,
+  HarnessId,
+  ImageGenConfig,
+  ProviderProfile,
+  ProviderTestResult,
+} from "../../shared/types.js";
+
+export interface HarnessRunRequest {
+  provider: ProviderProfile;
+  workspaceDir: string;
+  prompt: string;
+  sessionId?: string | null;
+  imagePaths?: string[];
+  sandboxMode: "workspace-write" | "read-only";
+  networkAccess: boolean;
+  timeoutMs: number;
+  ephemeral?: boolean;
+  extraEnv?: Record<string, string>;
+}
+
+export interface HarnessRunResult {
+  reply: string;
+  sessionId: string | null;
+  elapsedMs: number;
+  harness: HarnessId;
+}
+
+export interface IHarnessRunner {
+  readonly harness: HarnessId;
+  detect(): Promise<HarnessDetection>;
+  run(req: HarnessRunRequest): Promise<HarnessRunResult>;
+}
+
+export interface IProviderManager {
+  listProviders(): ProviderProfile[];
+  getProvider(id: string): ProviderProfile | undefined;
+  getActiveProvider(harness: HarnessId, activeIds: Record<HarnessId, string>): ProviderProfile;
+  upsertProvider(
+    profile: Omit<ProviderProfile, "createdAt" | "updatedAt"> & { createdAt?: number }
+  ): ProviderProfile;
+  deleteProvider(id: string): void;
+  detectAll(): Promise<HarnessDetection[]>;
+  importFromLocalSystem(): Promise<{ imported: ProviderProfile[]; notes: string[] }>;
+  runWithHarness(
+    harness: HarnessId,
+    activeIds: Record<HarnessId, string>,
+    req: Omit<HarnessRunRequest, "provider">
+  ): Promise<HarnessRunResult>;
+  testProvider(providerId: string, workspaceDir: string): Promise<ProviderTestResult>;
+}
+
+export interface IImageGenService {
+  ensureToolScript(
+    toolDir: string,
+    imageGenCfg: ImageGenConfig,
+    activeCodexProvider?: ProviderProfile
+  ): Promise<string>;
+}

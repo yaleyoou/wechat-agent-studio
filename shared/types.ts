@@ -1,0 +1,326 @@
+// Shared domain types and IPC contract for WeChat Agent Studio.
+// Adapted WeChat HTTP/SSE structures from MIT-licensed thisnick/agent-wechat.
+
+export type HarnessId = "codex" | "claude" | "agy";
+
+export type HubMode = "embedded" | "external";
+
+export interface HubConfig {
+  mode: HubMode;
+  embeddedPort: number;
+  externalUrl: string;
+  externalTokenFile: string;
+  externalToken?: string;
+}
+
+export interface HubStatus {
+  mode: HubMode;
+  running: boolean;
+  healthy: boolean;
+  url: string;
+  pid: number | null;
+  version: string | null;
+  error: string | null;
+  activeAccountId: string | null;
+}
+
+export interface WeChatAccount {
+  id: string;
+  alias: string | null;
+  ownUsername: string | null;
+  authenticated: boolean;
+  connection: string;
+  incomingTransport: string;
+  contactSyncReady: boolean;
+  storageMode?: string;
+}
+
+export interface QrLoginOperation {
+  operationId: string;
+  accountId: string;
+  state: string; // e.g. 'pending' | 'awaiting_qr' | 'qr_ready' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled'
+  qrAvailable: boolean;
+  qrDataUrl: string | null; // data:image/png;base64,...
+  error: string | null;
+  serviceCode?: number | null;
+}
+
+export interface WeChatChat {
+  id: string;
+  kind: "direct" | "group" | "system" | string;
+  displayName: string;
+  peerId?: string;
+  unreadCount: number;
+  muted: boolean;
+  pinned: boolean;
+  lastMessage?: {
+    id: string;
+    direction: "incoming" | "outgoing" | string;
+    type: number;
+    text?: string | null;
+    createdAt?: string | null;
+    senderId?: string | null;
+    senderName?: string | null;
+  } | null;
+}
+
+export interface WeChatMessage {
+  id: string;
+  threadId: string;
+  direction: "incoming" | "outgoing" | string;
+  type: number;
+  appMessageType?: number | null;
+  body?: string | null;
+  createdAt?: string | null;
+  senderId?: string | null;
+  senderName?: string | null;
+  serverId?: string | null;
+  mentions?: {
+    all?: boolean;
+    self?: boolean;
+    userIds?: string[];
+  } | null;
+  quote?: {
+    body?: string | null;
+    text?: string | null;
+    senderName?: string | null;
+  } | null;
+  link?: {
+    title?: string | null;
+    url?: string | null;
+    description?: string | null;
+  } | null;
+  media?: Array<{
+    id?: string;
+    kind?: string;
+    filename?: string | null;
+    contentType?: string | null;
+  }>;
+}
+
+export interface WeChatMoment {
+  id: string;
+  author: string;
+  authorName?: string | null;
+  text?: string | null;
+  createdAt?: number | null;
+  likedByMe?: boolean;
+  likes?: Array<{ author?: string; authorName?: string }>;
+  comments?: Array<{ id?: string; author?: string; authorName?: string; text?: string }>;
+  media?: Array<{ kind?: string; type?: string }>;
+  location?: unknown;
+  share?: { title?: string | null; url?: string | null } | null;
+  deleted?: boolean;
+}
+
+export interface StickerEntry {
+  id: string;
+  meaning: string;
+  tags: string[];
+  from: string;
+  previewPath: string;
+  previewDataUrl?: string | null;
+  addedAt: number;
+}
+
+export interface ProviderProfile {
+  id: string;
+  harness: HarnessId;
+  name: string;
+  useSystemDefault: boolean;
+  baseUrl: string;
+  apiKey: string; // Stored 0600 on disk; masked when displayed unless explicitly revealed
+  model: string;
+  reasoningEffort: "low" | "medium" | "high" | "xhigh" | "";
+  extraModels?: {
+    haiku?: string;
+    sonnet?: string;
+    opus?: string;
+  };
+  wireApi?: "responses" | "chat" | "anthropic" | "agy-oauth";
+  agyMode?: "auto" | "accept-edits" | "plan";
+  extraSettingsJson?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HarnessDetection {
+  harness: HarnessId;
+  installed: boolean;
+  binaryPath: string | null;
+  version: string | null;
+  authNote: string;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  latencyMs: number;
+  replyPreview?: string;
+  error?: string;
+}
+
+export interface ProactiveConfig {
+  enabled: boolean;
+  threads: string[];
+  activeHoursBeijing: [number, number];
+  minSilenceMinutes: number;
+  maxSilenceMinutes: number;
+  maxPerThreadPerDay: number;
+  maxUnanswered: number;
+  checkIntervalSeconds: number;
+}
+
+export interface MomentsConfig {
+  enabled: boolean;
+  allowAuthors: string[];
+  allowLike: boolean;
+  allowComment: boolean;
+  activeHoursBeijing: [number, number];
+  maxPostAgeHours: number;
+  maxLikesPerDay: number;
+  maxCommentsPerDay: number;
+  delaySeconds: [number, number];
+  checkIntervalMinutes: number;
+}
+
+export interface StickersConfig {
+  enabled: boolean;
+  autoSteal: boolean;
+  maxCatalogInPrompt: number;
+}
+
+export interface ImageGenConfig {
+  enabled: boolean;
+  model: string; // e.g. 'gpt-image-2.6-sunburst' | 'gpt-image-2.6-flare' | 'gpt-image-2'
+  baseUrl: string; // Optional override; empty means inherit active Codex provider or ~/.codex/config.toml
+  apiKey: string;
+  defaultSize: "1024x1024" | "1536x1024" | "1024x1536";
+  defaultQuality: "low" | "medium" | "high";
+}
+
+export interface AgentConfig {
+  autoReplyEnabled: boolean;
+  dryRun: boolean;
+  activeHarness: HarnessId;
+  activeProviderIds: Record<HarnessId, string>;
+  sandboxMode: "workspace-write" | "read-only";
+  networkAccess: boolean;
+  allowAllDirect: boolean;
+  allowDirectThreads: string[];
+  allowGroupThreads: string[];
+  groupRequireMention: boolean;
+  directTriggerPrefix: string;
+  selfTriggerThreads: string[];
+  selfTriggerPrefix: string;
+  resetCommand: string;
+  debounceMs: number;
+  maxDebounceWaitMs: number;
+  maxBubbles: number;
+  bubbleDelayMs: [number, number];
+  replyDelayMs: [number, number];
+  maxMessageAgeSeconds: number;
+  maxRepliesPerMinute: number;
+  maxReplyChars: number;
+  turnTimeoutMs: number;
+  keepSessionMemory: boolean;
+  markChatRead: boolean;
+  systemPrompt: string;
+  proactive: ProactiveConfig;
+  moments: MomentsConfig;
+  stickers: StickersConfig;
+  imageGen: ImageGenConfig;
+}
+
+export interface ActivityEvent {
+  id: string;
+  ts: string;
+  level: "info" | "warn" | "error" | "success";
+  category: "hub" | "chat" | "harness" | "proactive" | "moments" | "sticker" | "image" | "system";
+  title: string;
+  detail?: string;
+  threadId?: string;
+  harness?: HarnessId;
+  meta?: Record<string, unknown>;
+}
+
+export interface AgentRuntimeState {
+  running: boolean;
+  activeHarness: HarnessId;
+  activeProviderName: string;
+  inFlightThreads: string[];
+  debouncingThreads: string[];
+  sessionCount: number;
+  stickerCount: number;
+  startedAt: number | null;
+}
+
+export interface AppSnapshot {
+  hubConfig: HubConfig;
+  hubStatus: HubStatus;
+  accounts: WeChatAccount[];
+  agentConfig: AgentConfig;
+  agentState: AgentRuntimeState;
+  providers: ProviderProfile[];
+  harnesses: HarnessDetection[];
+  memoryText: string;
+  stickers: StickerEntry[];
+  recentLogs: ActivityEvent[];
+}
+
+export interface StudioApi {
+  // Bootstrap & state
+  getSnapshot: () => Promise<AppSnapshot>;
+  importLegacyBot: () => Promise<{ imported: boolean; message: string }>;
+
+  // WeChat Hub & QR Auth
+  updateHubConfig: (cfg: Partial<HubConfig>) => Promise<HubStatus>;
+  startHub: () => Promise<HubStatus>;
+  stopHub: () => Promise<HubStatus>;
+  refreshAccounts: () => Promise<WeChatAccount[]>;
+  createAccount: (alias?: string) => Promise<WeChatAccount>;
+  selectAccount: (accountId: string) => Promise<HubStatus>;
+  startQrLogin: (accountId: string, forceQr?: boolean) => Promise<QrLoginOperation>;
+  pollQrLogin: (accountId: string, operationId: string) => Promise<QrLoginOperation>;
+  cancelQrLogin: (accountId: string, operationId: string) => Promise<void>;
+  logoutAccount: (accountId: string) => Promise<void>;
+
+  // Chats & Messages
+  listChats: (limit?: number) => Promise<WeChatChat[]>;
+  listMessages: (threadId: string, limit?: number) => Promise<WeChatMessage[]>;
+  sendText: (threadId: string, text: string) => Promise<{ ok: boolean; id?: string }>;
+  sendSticker: (threadId: string, stickerId: string) => Promise<{ ok: boolean; id?: string }>;
+  generateReplyOnce: (threadId: string, promptOverride?: string) => Promise<{ ok: boolean; reply?: string; error?: string }>;
+
+  // Harnesses & Providers (cc-switch style)
+  detectHarnesses: () => Promise<HarnessDetection[]>;
+  listProviders: () => Promise<ProviderProfile[]>;
+  upsertProvider: (profile: Omit<ProviderProfile, "createdAt" | "updatedAt"> & { createdAt?: number }) => Promise<ProviderProfile>;
+  deleteProvider: (providerId: string) => Promise<void>;
+  selectHarnessProvider: (harness: HarnessId, providerId: string) => Promise<AgentConfig>;
+  importLocalProviders: () => Promise<{ imported: ProviderProfile[]; notes: string[] }>;
+  testProvider: (providerId: string) => Promise<ProviderTestResult>;
+
+  // Agent config, Memory, Automation
+  updateAgentConfig: (patch: Partial<AgentConfig>) => Promise<AgentConfig>;
+  toggleAgentRunning: (running: boolean) => Promise<AgentRuntimeState>;
+  getMemory: () => Promise<string>;
+  saveMemory: (content: string) => Promise<{ ok: boolean }>;
+  resetSession: (threadId?: string) => Promise<void>;
+  triggerProactiveNow: (threadId: string, dryRun?: boolean) => Promise<{ ok: boolean; preview?: string; error?: string }>;
+  checkMomentsNow: (dryRun?: boolean) => Promise<{ ok: boolean; summary: string }>;
+  listMoments: (limit?: number) => Promise<WeChatMoment[]>;
+  likeMoment: (postId: string) => Promise<{ ok: boolean }>;
+  commentMoment: (postId: string, text: string) => Promise<{ ok: boolean }>;
+  syncStickers: () => Promise<StickerEntry[]>;
+
+  // Push subscriptions from Electron main -> renderer
+  onActivity: (cb: (event: ActivityEvent) => void) => () => void;
+  onStateChanged: (cb: (patch: Partial<AppSnapshot>) => void) => () => void;
+  onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    studio: StudioApi;
+  }
+}

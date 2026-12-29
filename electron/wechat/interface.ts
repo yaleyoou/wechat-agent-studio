@@ -1,0 +1,83 @@
+import type {
+  HubConfig,
+  HubStatus,
+  QrLoginOperation,
+  WeChatAccount,
+  WeChatChat,
+  WeChatMessage,
+  WeChatMoment,
+} from "../../shared/types.js";
+
+export interface WeChatSseEvent {
+  accountId?: string;
+  cursor?: string;
+  createdAt?: string;
+  kind: string;
+  data?: Record<string, unknown>;
+}
+
+export interface MediaDownloadResult {
+  filePath: string;
+  assetId: string | null;
+  contentType: string | null;
+  byteLength: number | null;
+  errorReason?: string | null;
+}
+
+export interface SavedStickerItem {
+  id: string;
+  caption?: string | null;
+}
+
+export interface IWeChatClient {
+  checkHealth(): Promise<boolean>;
+  getStatus(): Promise<{ version?: string; pid?: number; state?: string }>;
+  listAccounts(): Promise<WeChatAccount[]>;
+  createAccount(alias?: string): Promise<WeChatAccount>;
+  startLogin(accountId: string, forceQr?: boolean): Promise<QrLoginOperation>;
+  pollLogin(accountId: string, operationId: string): Promise<QrLoginOperation>;
+  cancelLogin(accountId: string, operationId: string): Promise<void>;
+  logoutLocal(accountId: string): Promise<void>;
+  listChats(accountId: string, limit?: number): Promise<WeChatChat[]>;
+  getChat(accountId: string, threadId: string): Promise<WeChatChat>;
+  listMessages(accountId: string, threadId: string, limit?: number): Promise<WeChatMessage[]>;
+  getMessage(accountId: string, messageId: string): Promise<WeChatMessage>;
+  sendText(accountId: string, threadId: string, text: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
+  sendImage(accountId: string, threadId: string, filePath: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
+  sendFile(accountId: string, threadId: string, filePath: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
+  markChatRead(accountId: string, threadId: string): Promise<void>;
+  downloadMessageMedia(
+    accountId: string,
+    threadId: string,
+    messageId: string,
+    outputPath: string,
+    quality?: string
+  ): Promise<MediaDownloadResult>;
+  transcribeVoice(accountId: string, messageId: string): Promise<string | null>;
+  listMoments(accountId: string, limit?: number, author?: string): Promise<WeChatMoment[]>;
+  downloadMomentMedia(accountId: string, postId: string, index: number, outputPath: string, thumb?: boolean): Promise<string | null>;
+  likeMoment(accountId: string, postId: string): Promise<void>;
+  commentMoment(accountId: string, postId: string, text: string, idempotencyKey: string): Promise<{ id?: string }>;
+  listSavedStickers(accountId: string): Promise<SavedStickerItem[]>;
+  addStickerFromMessage(accountId: string, messageId: string, assetId: string, idempotencyKey: string): Promise<string | null>;
+  addStickerFromFile(accountId: string, filePath: string, idempotencyKey: string): Promise<string | null>;
+  previewSavedSticker(accountId: string, stickerId: string, outputPng: string): Promise<boolean>;
+  sendSticker(accountId: string, threadId: string, stickerId: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
+  subscribeEvents(
+    accountId: string,
+    opts: { afterCursor?: string | null; newest?: boolean; signal?: AbortSignal },
+    onEvent: (evt: WeChatSseEvent) => void
+  ): Promise<void>;
+}
+
+export interface IHubManager {
+  getConfig(): HubConfig;
+  getStatus(): HubStatus;
+  getClient(): IWeChatClient | null;
+  getActiveAccountId(): string | null;
+  setActiveAccountId(accountId: string | null): void;
+  updateConfig(patch: Partial<HubConfig>): Promise<HubStatus>;
+  start(): Promise<HubStatus>;
+  stop(): Promise<void>;
+  resolveBinary(name: "wx" | "ffmpeg" | "ffprobe"): string;
+}
