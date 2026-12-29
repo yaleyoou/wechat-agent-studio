@@ -480,6 +480,7 @@ export class StickerManager {
         networkAccess: false,
         timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 90000),
         ephemeral: true,
+        isolateCodingInstructions: true,
         extraEnv: { ...ISOLATED_WX_ENV },
       });
       const raw = (result.reply || "").trim();

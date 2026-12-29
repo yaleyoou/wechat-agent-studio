@@ -370,6 +370,28 @@ export class MemoryManager {
     }
   }
 
+  readMemoryForRole(role: ThreadRole): string {
+    const raw = this.readMemory();
+    if (!raw || role === "owner") return raw;
+    return raw
+      .split(/\r?\n/)
+      .filter((line) => {
+        const trimmed = line.trim();
+        if (/^>\s*修改此文件保存后自动生效/.test(trimmed)) return false;
+        if (/\/remember\b|\/memory\b/.test(trimmed)) return false;
+        if (/主人账号直接自然聊天说/.test(trimmed)) return false;
+        return true;
+      })
+      .map((line) =>
+        line
+          .replace(/（对除\s*Owner\s*外的所有人[^）]*）/gi, "（日常聊天最高原则）")
+          .replace(/（支持\s*Owner\s*聊天自然写入）/gi, "")
+      )
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
   async writeMemory(content: string): Promise<void> {
     await saveTextAtomic(this.memoryPath, content, 0o600);
   }
@@ -431,15 +453,20 @@ export class MemoryManager {
     return { ok: true };
   }
 
-  loadMemory(systemPrompt: string, stickerCatalogText = "", extraContext = ""): LoadedMemory {
-    const text = this.readMemory().trim();
+  loadMemory(
+    systemPrompt: string,
+    stickerCatalogText = "",
+    extraContext = "",
+    role: ThreadRole = "owner"
+  ): LoadedMemory {
+    const text = this.readMemoryForRole(role).trim();
     const combined = [systemPrompt || "", text, stickerCatalogText || "", extraContext || ""].join("\n---\n");
     const hash = createHash("sha256").update(combined).digest("hex").slice(0, 16);
     return { memoryPath: this.memoryPath, text, hash };
   }
 
   buildInstructionBlock(opts: InstructionBlockOptions): string {
-    const basePrompt = opts.systemPrompt || "请以全局记忆中的身份自然聊天并按需使用工具完成任务。";
+    const basePrompt = opts.systemPrompt || "你就是全局记忆里的真人本人，正在用微信自然聊天。";
     const parts: string[] = [];
 
     if (opts.isUpdate) {

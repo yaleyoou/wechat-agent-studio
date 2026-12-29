@@ -536,7 +536,7 @@ export default function App() {
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-canvas text-primary">
       {/* Browser Preview Banner when running outside Electron */}
       {!hasStudioApi && (
-        <div className="h-7 px-4 bg-amber-500/12 border-b border-amber-500/25 flex items-center justify-center gap-2 text-[11.5px] text-amber-400 shrink-0">
+        <div className="h-8 px-4 bg-[var(--amber-soft)] border-b border-hairline flex items-center justify-center gap-2 text-[12px] text-amber-tone shrink-0">
           <Info className="w-3.5 h-3.5 shrink-0" />
           <span>
             Browser Preview 模式 — 未检测到 Electron IPC（window.studio），当前仅展示界面与静态交互
@@ -573,8 +573,8 @@ export default function App() {
         <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">
           {booting ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-2.5 text-muted">
-              <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
-              <span className="text-[12.5px]">正在初始化 WeChat Agent Studio...</span>
+              <Loader2 className="w-5 h-5 animate-spin text-accent" />
+              <span className="text-[13px]">正在初始化 WeChat Agent Studio…</span>
             </div>
           ) : (
             <>
@@ -675,16 +675,16 @@ export default function App() {
               className="pointer-events-auto px-3.5 py-2.5 rounded-xl bg-surface border border-strong shadow-lg flex items-start gap-2.5 text-[12.5px] animate-fade-up"
             >
               {t.level === "success" && (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-tone shrink-0 mt-0.5" />
               )}
               {t.level === "error" && (
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <AlertCircle className="w-4 h-4 text-rose-tone shrink-0 mt-0.5" />
               )}
               {t.level === "warn" && (
-                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <AlertCircle className="w-4 h-4 text-amber-tone shrink-0 mt-0.5" />
               )}
               {t.level === "info" && (
-                <Info className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+                <Info className="w-4 h-4 text-accent shrink-0 mt-0.5" />
               )}
               <span className="text-primary leading-snug flex-1">{t.text}</span>
               <button

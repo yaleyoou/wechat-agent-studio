@@ -19,6 +19,7 @@ import {
   MessageCircle,
   MessageSquare,
   Mic,
+  MoreHorizontal,
   Paperclip,
   PauseCircle,
   Pencil,
@@ -74,16 +75,15 @@ export const RBAC_OPTIONS: Array<{
     short: "忽略",
     label: "忽略",
     desc: "不自动回复此会话，移出白名单",
-    pillClass: "bg-surface-2 border-hairline text-muted hover:text-primary",
-    dotClass: "bg-zinc-500/60",
+    pillClass: "bg-surface-2 text-muted hover:text-primary",
+    dotClass: "bg-zinc-400",
   },
   {
     value: "guest",
     short: "Guest",
     label: "纯聊天 (Guest)",
     desc: "只读无网纯聊天，不读写文件与外部工具",
-    pillClass:
-      "bg-slate-500/15 border-slate-500/30 text-slate-600 dark:text-slate-300",
+    pillClass: "bg-slate-500/12 text-secondary",
     dotClass: "bg-slate-400",
   },
   {
@@ -91,8 +91,7 @@ export const RBAC_OPTIONS: Array<{
     short: "Friend",
     label: "信任好友 (Friend)",
     desc: "独立目录可 P 图/查资料，禁查他人聊天",
-    pillClass:
-      "bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400",
+    pillClass: "bg-[var(--emerald-soft)] text-emerald-tone",
     dotClass: "bg-emerald-500",
   },
   {
@@ -100,9 +99,8 @@ export const RBAC_OPTIONS: Array<{
     short: "Owner",
     label: "主人 (Owner)",
     desc: "全工作区 + 可指挥 wx 查他人聊天、改记忆、跨会话代发",
-    pillClass:
-      "bg-amber-500/15 border-amber-500/35 text-amber-600 dark:text-amber-400",
-    dotClass: "bg-amber-400",
+    pillClass: "bg-[var(--amber-soft)] text-amber-tone",
+    dotClass: "bg-amber-500",
   },
 ];
 
@@ -444,6 +442,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const [pauseMenu, setPauseMenu] = useState<{ top: number; left: number } | null>(null);
   const [pausingThread, setPausingThread] = useState(false);
 
+  // Header overflow (···) actions menu
+  const [moreMenu, setMoreMenu] = useState<{ top: number; left: number } | null>(null);
+
   // Per-thread Harness / Model override popover
   const [overrideMenu, setOverrideMenu] = useState<{ top: number; left: number } | null>(null);
   const [overrideMode, setOverrideMode] = useState<"inherit" | "custom">("inherit");
@@ -601,6 +602,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         else if (whitelistOpen) setWhitelistOpen(false);
         else if (roleMenu) setRoleMenu(null);
         else if (pauseMenu) setPauseMenu(null);
+        else if (moreMenu) setMoreMenu(null);
         else if (overrideMenu) setOverrideMenu(null);
         else if (stickerPickerOpen) setStickerPickerOpen(false);
         else if (threadSearchOpen) {
@@ -619,6 +621,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     whitelistOpen,
     roleMenu,
     pauseMenu,
+    moreMenu,
     overrideMenu,
     stickerPickerOpen,
     threadSearchOpen,
@@ -675,29 +678,31 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   // Close floating header popovers on window resize
   useEffect(() => {
-    if (!roleMenu && !pauseMenu && !overrideMenu) return;
+    if (!roleMenu && !pauseMenu && !moreMenu && !overrideMenu) return;
     const onResize = () => {
       setRoleMenu(null);
       setPauseMenu(null);
+      setMoreMenu(null);
       setOverrideMenu(null);
     };
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
     };
-  }, [roleMenu, pauseMenu, overrideMenu]);
+  }, [roleMenu, pauseMenu, moreMenu, overrideMenu]);
 
   const openRoleMenu = (chat: WeChatChat, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     setPauseMenu(null);
+    setMoreMenu(null);
     setOverrideMenu(null);
     if (roleMenu && roleMenu.chat.id === chat.id) {
       setRoleMenu(null);
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
-    const menuWidth = 286;
-    const menuHeight = 252;
+    const menuWidth = 296;
+    const menuHeight = 270;
     const left = Math.max(
       12,
       Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12),
@@ -713,13 +718,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const openPauseMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     setRoleMenu(null);
+    setMoreMenu(null);
     setOverrideMenu(null);
     if (pauseMenu) {
       setPauseMenu(null);
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
-    const menuWidth = 216;
+    const menuWidth = 224;
     const left = Math.max(
       12,
       Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12),
@@ -728,10 +734,30 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setPauseMenu({ top, left });
   };
 
+  const openMoreMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setRoleMenu(null);
+    setPauseMenu(null);
+    setOverrideMenu(null);
+    if (moreMenu) {
+      setMoreMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuWidth = 236;
+    const left = Math.max(
+      12,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12),
+    );
+    const top = rect.bottom + 6;
+    setMoreMenu({ top, left });
+  };
+
   const openOverrideMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     setRoleMenu(null);
     setPauseMenu(null);
+    setMoreMenu(null);
     if (overrideMenu) {
       setOverrideMenu(null);
       return;
@@ -750,12 +776,17 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setOverrideEffort(cur?.reasoningEffort || "");
 
     const rect = e.currentTarget.getBoundingClientRect();
-    const menuWidth = 316;
+    const menuWidth = 332;
+    const estimatedHeight = hasCur ? 390 : 210;
     const left = Math.max(
       12,
-      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12),
+      Math.min(rect.left, window.innerWidth - menuWidth - 12),
     );
-    const top = rect.bottom + 6;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top =
+      spaceBelow >= estimatedHeight + 16
+        ? rect.bottom + 6
+        : Math.max(12, rect.top - estimatedHeight - 8);
     setOverrideMenu({ top, left });
   };
 
@@ -1233,6 +1264,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setNextCursor(null);
     setStickerPickerOpen(false);
     setPauseMenu(null);
+    setMoreMenu(null);
     setOverrideMenu(null);
     setChatContextMenu(null);
     setPendingPasteImage(null);
@@ -1896,11 +1928,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   return (
     <div className="flex-1 flex min-w-0 h-full bg-canvas">
-      {/* Left Chats Column (280px) */}
-      <div className="w-[280px] shrink-0 h-full border-r border-hairline flex flex-col bg-sidebar/40">
-        {/* Top drag strip aligned with window titlebar */}
-        <div className="h-10 px-3 flex items-center justify-between gap-1.5 titlebar-drag shrink-0 border-b border-hairline">
-          <span className="text-[12px] font-medium text-secondary">会话列表</span>
+      {/* Left Chats Column (272px) */}
+      <div className="w-[272px] shrink-0 h-full border-r border-hairline flex flex-col bg-sidebar/35">
+        {/* Unified 52px header aligned with Sidebar & Thread Header */}
+        <div className="page-header px-3.5 flex items-center justify-between gap-2 titlebar-drag border-b border-hairline">
+          <span className="text-[14px] font-semibold tracking-[-0.01em] text-primary">
+            会话
+          </span>
           <div className="flex items-center gap-1 no-drag">
             <button
               type="button"
@@ -1908,12 +1942,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 setWhitelistTab("contacts");
                 setWhitelistOpen(true);
               }}
-              className="studio-btn studio-btn-secondary h-7 px-2 text-[11px]"
+              className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12.5px]"
               title="从微信通讯录或手动输入 ID 添加 / 管理白名单"
             >
-              <UserPlus className="w-3.5 h-3.5 text-emerald-500" />
+              <UserPlus className="w-3.5 h-3.5 text-emerald-tone" />
               <span>白名单</span>
-              <span className="px-1 rounded bg-surface-2 text-[10px] font-mono text-muted">
+              <span className="text-[12px] font-mono tabular-nums text-muted">
                 {whitelistedItems.length}
               </span>
             </button>
@@ -1921,7 +1955,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               type="button"
               onClick={onRefreshChats}
               disabled={loadingChats}
-              className="studio-btn studio-btn-ghost w-7 h-7 p-0"
+              className="studio-btn studio-btn-ghost w-8 h-8 p-0"
               title="刷新会话列表"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingChats ? "animate-spin" : ""}`} />
@@ -1930,28 +1964,28 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         </div>
 
         {/* Search & Filter Tabs */}
-        <div className="p-2.5 space-y-2 border-b border-hairline shrink-0">
+        <div className="px-3 py-2.5 space-y-2 border-b border-hairline shrink-0">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索联系人、群聊或 wxid..."
-              className="studio-input w-full pl-8 pr-7 py-1.5 text-[12px]"
+              placeholder="搜索联系人或群聊…"
+              className="studio-input w-full pl-8 pr-7 py-1.5 text-[13px]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-surface-2 border border-hairline">
+          <div className="grid grid-cols-3 gap-1 p-0.5 rounded-[10px] bg-surface-2">
             {(
               [
                 { id: "all", label: "全部", count: counts.all },
@@ -1965,14 +1999,19 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => setFilterTab(t.id)}
-                  className={`py-1 px-1.5 rounded-md text-[11.5px] font-medium transition-colors flex items-center justify-center gap-1 ${
+                  title={`${t.label} (${t.count})`}
+                  className={`py-1.5 px-2 rounded-[8px] text-[12.5px] font-medium transition-all flex items-center justify-center gap-1 ${
                     active
                       ? "bg-surface text-primary shadow-sm"
                       : "text-muted hover:text-primary"
                   }`}
                 >
                   <span>{t.label}</span>
-                  <span className="text-[10px] font-mono text-faint">{t.count}</span>
+                  {active && t.count > 0 && (
+                    <span className="text-[12px] font-normal tabular-nums text-muted">
+                      {t.count}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1980,30 +2019,33 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         </div>
 
         {/* Chat List */}
-        <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+        <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
           {!isWeChatReady && mergedChats.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-5 py-10 space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-surface border border-hairline flex items-center justify-center text-muted">
+            <div className="h-full flex flex-col items-center justify-center text-center px-5 py-10 space-y-3.5">
+              <div
+                className="w-11 h-11 rounded-2xl bg-surface flex items-center justify-center text-muted"
+                style={{ boxShadow: "var(--shadow-card)" }}
+              >
                 <QrCode className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <p className="text-[13px] font-medium text-primary">微信尚未连接</p>
-                <p className="text-[11.5px] text-muted leading-relaxed">
-                  启动内置引擎扫码登录，或直连本机现有 Hub 后即可查看并接管会话。
+                <p className="text-[14px] font-medium text-primary">微信尚未连接</p>
+                <p className="text-[12.5px] text-muted leading-relaxed">
+                  扫码登录微信账号后即可查看并接管会话。
                 </p>
               </div>
               <button
                 type="button"
                 onClick={onOpenAuthModal}
-                className="studio-btn studio-btn-primary px-3 py-1.5 text-[12px]"
+                className="studio-btn studio-btn-primary px-3.5 py-2 text-[13px]"
               >
-                <QrCode className="w-3.5 h-3.5" />
-                <span>打开扫码登录</span>
+                <QrCode className="w-4 h-4" />
+                <span>扫码登录</span>
               </button>
             </div>
           ) : filteredChats.length === 0 ? (
-            <div className="py-12 px-4 text-center text-[12px] text-muted">
-              {loadingChats ? "正在同步会话..." : "没有匹配的会话"}
+            <div className="py-12 px-4 text-center text-[13px] text-muted">
+              {loadingChats ? "正在同步会话…" : "没有匹配的会话"}
             </div>
           ) : (
             filteredChats.map((chat) => {
@@ -2032,49 +2074,35 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       setSelectedThreadId(chat.id);
                     }
                   }}
-                  className={`group w-full px-2.5 py-2.5 rounded-xl cursor-pointer transition-colors border flex items-start gap-2.5 ${
+                  className={`group w-full px-3 py-2.5 rounded-xl cursor-pointer transition-colors flex items-center gap-3 ${
                     selected
-                      ? "bg-surface border-strong shadow-sm"
-                      : "border-transparent hover:bg-[var(--bg-hover)]"
+                      ? "bg-[var(--bg-active)]"
+                      : "hover:bg-[var(--bg-hover)]"
                   }`}
                 >
-                  {/* Avatar */}
-                  <div className="relative shrink-0 mt-0.5">
-                    <div
-                      className={`w-9 h-9 rounded-lg flex items-center justify-center text-[12px] font-semibold border ${
-                        chat.kind === "group"
-                          ? "bg-indigo-500/10 text-indigo-400 border-indigo-500/20"
-                          : "bg-surface-2 text-secondary border-hairline"
-                      }`}
-                    >
-                      {chat.kind === "group" ? (
-                        <Users className="w-4 h-4" />
-                      ) : (
-                        getInitials(shownName)
-                      )}
-                    </div>
-                    {role !== "ignore" && (
-                      <span
-                        className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-surface border border-hairline flex items-center justify-center ${
-                          role === "owner"
-                            ? "text-amber-400"
-                            : role === "friend"
-                              ? "text-emerald-500"
-                              : "text-slate-400"
-                        }`}
-                        title={roleMeta.label}
-                      >
-                        {renderRoleIcon(role, "w-2.5 h-2.5")}
-                      </span>
+                  {/* Clean Avatar (no duplicate corner badge) */}
+                  <div
+                    className={`w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-[13px] font-semibold ${
+                      chat.kind === "group"
+                        ? "bg-[var(--accent-soft)] text-accent"
+                        : selected
+                          ? "bg-surface text-primary"
+                          : "bg-surface-2 text-secondary"
+                    }`}
+                  >
+                    {chat.kind === "group" ? (
+                      <Users className="w-4 h-4" />
+                    ) : (
+                      getInitials(shownName)
                     )}
                   </div>
 
                   {/* Content */}
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
-                          className="text-[12.5px] font-medium text-primary truncate"
+                          className="text-[13.5px] font-medium text-primary truncate"
                           title={
                             hasCustomAlias && chat.displayName && chat.displayName !== shownName
                               ? `${shownName}（原名：${chat.displayName}，双击重命名）`
@@ -2089,71 +2117,56 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         >
                           {shownName}
                         </span>
-                        <button
-                          type="button"
-                          onClick={(e) =>
-                            openRenameModal(
-                              { id: chat.id, originalName: chat.displayName, kind: chat.kind },
-                              e,
-                            )
-                          }
-                          className="opacity-0 group-hover:opacity-100 text-faint hover:text-primary p-0.5 rounded transition-opacity shrink-0"
-                          title="重命名该会话"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
                         {chatPauseLabel && (
-                          <span title={`AI ${chatPauseLabel}`} className="text-amber-400 shrink-0">
-                            <PauseCircle className="w-3 h-3" />
+                          <span title={`AI ${chatPauseLabel}`} className="text-amber-tone shrink-0">
+                            <PauseCircle className="w-3.5 h-3.5" />
                           </span>
                         )}
-                        {chat.pinned && <Pin className="w-2.5 h-2.5 text-faint shrink-0" />}
-                        {chat.muted && <BellOff className="w-2.5 h-2.5 text-faint shrink-0" />}
+                        {chat.pinned && <Pin className="w-3 h-3 text-faint shrink-0" />}
+                        {chat.muted && <BellOff className="w-3 h-3 text-faint shrink-0" />}
                       </div>
-                      <span className="text-[10.5px] font-mono text-faint shrink-0">
+                      <span className="text-[12px] tabular-nums text-faint shrink-0">
                         {formatShortTime(chat.lastMessage?.createdAt)}
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-1.5 mt-1">
-                      <p className="text-[11.5px] text-muted truncate">
+                    <div className="flex items-center justify-between gap-2 mt-1">
+                      <p className="text-[12.5px] text-muted truncate leading-snug">
                         {busy ? (
-                          <span className="text-indigo-400">AI 正在思考回复...</span>
+                          <span className="text-accent">AI 正在思考…</span>
                         ) : debouncing ? (
-                          <span className="text-amber-400">防抖等待合并消息...</span>
+                          <span className="text-amber-tone">合并消息中…</span>
                         ) : chatSubagentCount > 0 ? (
-                          <span className="text-cyan-500 dark:text-cyan-400">
-                            后台 Subagent 处理中 ({chatSubagentCount})...
+                          <span className="text-cyan-tone">
+                            后台处理中 ({chatSubagentCount})
                           </span>
                         ) : (
                           formatLastMessagePreview(chat.lastMessage)
                         )}
                       </p>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {chat.unreadCount > 0 && (
-                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-500 text-white text-[10px] font-mono font-semibold flex items-center justify-center">
+                          <span className="min-w-[19px] h-[19px] px-1.5 rounded-full bg-[var(--accent)] text-white text-[11px] font-semibold tabular-nums flex items-center justify-center">
                             {chat.unreadCount > 99 ? "99+" : chat.unreadCount}
                           </span>
                         )}
 
-                        {/* Quick 4-state RBAC Role Pill / Selector Trigger */}
+                        {/* Single soft borderless RBAC pill */}
                         <button
                           type="button"
                           onClick={(e) => openRoleMenu(chat, e)}
                           title={`${roleMeta.label} — ${roleMeta.desc}（点击切换权限）`}
-                          className={`inline-flex items-center gap-1 rounded-md border text-[10px] font-mono font-medium transition-all ${
+                          className={`inline-flex items-center justify-center rounded-md text-[12px] font-medium transition-all ${
                             role !== "ignore"
-                              ? `px-1.5 py-0.5 ${roleMeta.pillClass} hover:brightness-110`
-                              : "w-6 h-5 justify-center border-transparent text-faint opacity-0 group-hover:opacity-100 hover:text-primary hover:bg-surface-3"
+                              ? `px-1.5 py-0.5 leading-none ${roleMeta.pillClass} hover:brightness-95 dark:hover:brightness-110`
+                              : "w-6 h-6 text-faint opacity-0 group-hover:opacity-100 hover:text-primary hover:bg-surface-3"
                           }`}
                         >
                           {role !== "ignore" ? (
-                            <>
-                              <span>{roleMeta.short}</span>
-                            </>
+                            <span>{roleMeta.short}</span>
                           ) : (
-                            <Shield className="w-3 h-3" />
+                            <Shield className="w-3.5 h-3.5" />
                           )}
                         </button>
                       </div>
@@ -2170,18 +2183,18 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       <div className="flex-1 flex flex-col min-w-0 h-full">
         {!selectedChat ? (
           <div className="flex-1 flex flex-col">
-            <div className="h-10 titlebar-drag border-b border-hairline shrink-0" />
+            <div className="page-header titlebar-drag border-b border-hairline" />
             <div className="flex-1 flex flex-col items-center justify-center text-center px-8 space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-surface border border-hairline flex items-center justify-center text-indigo-400">
+              <div className="w-12 h-12 rounded-2xl bg-surface-2 flex items-center justify-center text-accent">
                 <MessageSquare className="w-5 h-5" />
               </div>
-              <div className="space-y-1 max-w-sm">
-                <h2 className="text-[15px] font-semibold text-primary">
-                  选择一个微信会话开始工作
+              <div className="space-y-1.5 max-w-sm">
+                <h2 className="text-[16px] font-semibold text-primary">
+                  选择一个会话开始聊天
                 </h2>
-                <p className="text-[12.5px] text-muted leading-relaxed">
-                  可随时开启单个联系人或群聊的 AI 自动回复白名单、手动代发消息，或在对话框内一键让{" "}
-                  <span className="font-mono text-secondary">
+                <p className="text-[13px] text-muted leading-relaxed">
+                  可随时设置联系人权限、手动发消息，或让{" "}
+                  <span className="font-medium text-secondary">
                     {HARNESS_LABELS[agentConfig.activeHarness].label}
                   </span>{" "}
                   为你生成回复。
@@ -2191,7 +2204,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 <button
                   type="button"
                   onClick={onOpenAuthModal}
-                  className="studio-btn studio-btn-primary px-4 py-2 text-[12.5px]"
+                  className="studio-btn studio-btn-primary px-4 py-2 text-[13px]"
                 >
                   <QrCode className="w-4 h-4" />
                   <span>扫码登录微信</span>
@@ -2201,11 +2214,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           </div>
         ) : (
           <>
-            {/* Thread Header (also serves as macOS top drag region) */}
-            <header className="min-h-[54px] px-4 py-2 border-b border-hairline flex flex-wrap items-center justify-between gap-2 titlebar-drag shrink-0 bg-canvas">
-              <div className="flex items-center gap-1.5 min-w-0 no-drag">
+            {/* Single-Row 52px Thread Header (4 crisp right controls, never wraps) */}
+            <header className="page-header px-5 border-b border-hairline flex items-center justify-between gap-3 titlebar-drag bg-canvas">
+              <div className="flex items-center gap-2.5 min-w-0 no-drag">
                 <h2
-                  className="text-[14px] font-semibold text-primary truncate cursor-pointer hover:text-indigo-400 transition-colors"
+                  className="text-[15.5px] font-semibold tracking-[-0.015em] text-primary truncate cursor-pointer hover:text-accent transition-colors"
                   onDoubleClick={(e) =>
                     openRenameModal(
                       {
@@ -2216,65 +2229,26 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       e,
                     )
                   }
-                  title="双击重命名此会话"
+                  title={`${getDisplayName(selectedChat.id, selectedChat.displayName)} (${selectedChat.id}) · 双击重命名`}
                 >
                   {getDisplayName(selectedChat.id, selectedChat.displayName)}
                 </h2>
-                <button
-                  type="button"
-                  onClick={(e) =>
-                    openRenameModal(
-                      {
-                        id: selectedChat.id,
-                        originalName: selectedChat.displayName,
-                        kind: selectedChat.kind,
-                      },
-                      e,
-                    )
-                  }
-                  className="studio-btn studio-btn-ghost w-6 h-6 p-0 shrink-0 text-faint hover:text-primary"
-                  title="重命名该会话"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                {agentConfig.threadAliases?.[selectedChat.id] &&
-                  selectedChat.displayName &&
-                  agentConfig.threadAliases[selectedChat.id] !== selectedChat.displayName && (
-                    <span className="text-[11px] text-faint truncate max-w-[100px] hidden 2xl:inline">
-                      ({selectedChat.displayName})
-                    </span>
-                  )}
-                <span className="px-1.5 py-0.5 text-[10.5px] rounded bg-surface-2 border border-hairline text-muted shrink-0">
-                  {selectedChat.kind === "group" ? "群聊" : "私聊"}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopyThreadId(selectedChat.id)}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 border border-hairline text-[11px] font-mono text-muted transition-colors max-w-[140px]"
-                  title="点击复制 Thread ID"
-                >
-                  <span className="truncate">{selectedChat.id}</span>
-                  {copiedId ? (
-                    <Check className="w-3 h-3 text-emerald-500 shrink-0" />
-                  ) : (
-                    <Copy className="w-3 h-3 shrink-0 opacity-60" />
-                  )}
-                </button>
+
 
                 {activeThreadInFlight && (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-400 text-[11px] font-medium shrink-0">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-accent text-[12px] font-medium shrink-0">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>AI 推理中</span>
+                    <span>推理中</span>
                   </span>
                 )}
                 {!activeThreadInFlight && activeThreadDebouncing && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[11px] font-medium shrink-0">
-                    防抖合并中
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-amber-tone text-[12px] font-medium shrink-0">
+                    合并中
                   </span>
                 )}
                 {activeThreadSubagents.length > 0 && (
                   <span
-                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[11px] font-medium shrink-0"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--cyan-soft)] text-cyan-tone text-[12px] font-medium shrink-0"
                     title={activeThreadSubagents
                       .map((s) => {
                         const tag = [s.harness, s.model].filter(Boolean).join("/");
@@ -2283,7 +2257,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       .join("\n")}
                   >
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>后台任务 ({activeThreadSubagents.length})</span>
+                    <span>后台任务 {activeThreadSubagents.length}</span>
                   </span>
                 )}
                 {(activeThreadInFlight ||
@@ -2293,8 +2267,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     type="button"
                     onClick={handleAbortThreadTurn}
                     disabled={abortingTurn}
-                    className="studio-btn px-2 py-0.5 text-[11px] border bg-rose-500/12 border-rose-500/35 text-rose-500 dark:text-rose-400 hover:bg-rose-500/20 shrink-0"
-                    title="立即中止本会话当前正在进行的 AI 生成、防抖排队及后台 Subagent"
+                    className="studio-btn h-7 px-2.5 text-[12px] bg-[var(--rose-soft)] text-rose-tone hover:brightness-95 dark:hover:brightness-110 shrink-0"
+                    title="中止当前会话的 AI 生成与后台任务"
                   >
                     {abortingTurn ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -2307,7 +2281,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0 no-drag">
-                {/* 4-State RBAC Role Selector Pill */}
+                {/* 1. RBAC Role Selector */}
                 {(() => {
                   const activeRole = getThreadRole(selectedChat);
                   const meta = RBAC_META[activeRole];
@@ -2315,25 +2289,25 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     <button
                       type="button"
                       onClick={(e) => openRoleMenu(selectedChat, e)}
-                      className={`studio-btn px-2 py-1 text-[11.5px] border ${meta.pillClass}`}
+                      className={`studio-btn h-8 px-2.5 text-[12.5px] ${meta.pillClass} hover:brightness-95 dark:hover:brightness-110`}
                       title={`当前权限：${meta.label} — ${meta.desc}`}
                     >
                       {renderRoleIcon(activeRole, "w-3.5 h-3.5")}
                       <span>{meta.short}</span>
-                      <ChevronDown className="w-3 h-3 opacity-70" />
+                      <ChevronDown className="w-3.5 h-3.5 opacity-60" />
                     </button>
                   );
                 })()}
 
-                {/* Per-Thread Pause AI Control */}
+                {/* 2. Per-Thread Pause AI */}
                 <button
                   type="button"
                   onClick={openPauseMenu}
                   disabled={pausingThread}
-                  className={`studio-btn px-2 py-1 text-[11.5px] border ${
+                  className={`studio-btn h-8 text-[12.5px] ${
                     activeThreadPauseLabel
-                      ? "bg-amber-500/15 border-amber-500/35 text-amber-600 dark:text-amber-400 hover:brightness-110"
-                      : "studio-btn-secondary"
+                      ? "px-2.5 bg-[var(--amber-soft)] text-amber-tone hover:brightness-95 dark:hover:brightness-110"
+                      : "studio-btn-ghost px-2.5 text-secondary"
                   }`}
                   title={
                     activeThreadPauseLabel
@@ -2344,44 +2318,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   {pausingThread ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <PauseCircle
-                      className={`w-3.5 h-3.5 ${
-                        activeThreadPauseLabel ? "text-amber-500" : "text-muted"
-                      }`}
-                    />
+                    <PauseCircle className="w-4 h-4" />
                   )}
-                  <span>{activeThreadPauseLabel || "暂停 AI"}</span>
-                  <ChevronDown className="w-3 h-3 opacity-70" />
+                  <span>{activeThreadPauseLabel || "暂停"}</span>
                 </button>
 
-                {/* Per-Thread Harness / Model Override */}
-                <button
-                  type="button"
-                  onClick={openOverrideMenu}
-                  className={`studio-btn px-2 py-1 text-[11.5px] border max-w-[150px] ${
-                    hasThreadOverride
-                      ? "bg-indigo-500/12 border-indigo-500/35 text-indigo-500 dark:text-indigo-400 hover:brightness-110"
-                      : "studio-btn-secondary"
-                  }`}
-                  title={
-                    hasThreadOverride && overrideButtonLabel
-                      ? `会话模型覆盖：${overrideButtonLabel}（点击修改）`
-                      : `当前继承全局引擎（${HARNESS_LABELS[agentConfig.activeHarness].label}），点击为此会话单独指定`
-                  }
-                >
-                  <Cpu
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      hasThreadOverride ? "text-indigo-400" : "text-muted"
-                    }`}
-                  />
-                  {overrideButtonLabel && (
-                    <span className="truncate font-mono text-[11px]">
-                      {overrideButtonLabel}
-                    </span>
-                  )}
-                </button>
-
-                {/* In-Thread Keyword Search Toggle */}
+                {/* 3. In-Thread Search Toggle */}
                 <button
                   type="button"
                   onClick={() => {
@@ -2396,65 +2338,37 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       });
                     }
                   }}
-                  className={`studio-btn w-7 h-7 p-0 border ${
+                  className={`studio-btn w-8 h-8 p-0 ${
                     threadSearchOpen
-                      ? "bg-indigo-500/12 border-indigo-500/35 text-indigo-400"
-                      : "studio-btn-secondary"
+                      ? "bg-[var(--accent-soft)] text-accent"
+                      : "studio-btn-ghost"
                   }`}
                   title="搜索当前会话消息 (⌘F)"
                 >
-                  <Search className="w-3.5 h-3.5" />
+                  <Search className="w-4 h-4" />
                 </button>
 
+                {/* 4. Overflow More Actions Menu */}
                 <button
                   type="button"
-                  onClick={handleProactiveNow}
-                  disabled={proactiveLoading}
-                  className="studio-btn studio-btn-secondary px-2 py-1 text-[11.5px]"
-                  title="基于全局记忆和聊天记录主动发起一条消息"
+                  onClick={openMoreMenu}
+                  className={`studio-btn w-8 h-8 p-0 ${
+                    moreMenu
+                      ? "bg-[var(--bg-active)] text-primary"
+                      : "studio-btn-ghost"
+                  }`}
+                  title="更多操作（主动冒泡、清空记忆、复制 ID 等）"
                 >
-                  {proactiveLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  )}
-                  <span className="hidden 2xl:inline">主动冒泡</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleResetSession}
-                  disabled={resettingSession}
-                  className="studio-btn studio-btn-secondary px-2 py-1 text-[11.5px]"
-                  title="清空此会话的上下文记忆（保留全局 memory.md）"
-                >
-                  {resettingSession ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <RotateCcw className="w-3.5 h-3.5 text-muted" />
-                  )}
-                  <span className="hidden 2xl:inline">清空记忆</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => loadMessages(selectedChat.id)}
-                  disabled={loadingMessages}
-                  className="studio-btn studio-btn-secondary w-7 h-7 p-0"
-                  title="刷新消息"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${loadingMessages ? "animate-spin" : ""}`}
-                  />
+                  <MoreHorizontal className="w-4 h-4" />
                 </button>
               </div>
             </header>
 
             {/* Inline In-Thread Keyword Search Bar */}
             {threadSearchOpen && (
-              <div className="px-4 py-2 border-b border-hairline bg-surface/80 flex items-center gap-2 shrink-0 animate-fade-up">
+              <div className="px-5 py-2.5 border-b border-hairline bg-surface/80 flex items-center gap-2.5 shrink-0 animate-fade-up">
                 <div className="relative flex-1 max-w-md">
-                  <Search className="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     ref={threadSearchInputRef}
                     type="text"
@@ -2466,21 +2380,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         jumpSearchMatch(e.shiftKey ? -1 : 1);
                       }
                     }}
-                    placeholder="在当前已加载消息中搜索关键词..."
-                    className="studio-input w-full pl-8 pr-7 py-1 text-[12px]"
+                    placeholder="在当前会话中搜索…"
+                    className="studio-input w-full pl-8 pr-7 py-1.5 text-[13px]"
                   />
                   {threadSearchQuery && (
                     <button
                       type="button"
                       onClick={() => setThreadSearchQuery("")}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
 
-                <span className="text-[11.5px] font-mono text-muted min-w-[66px] text-center">
+                <span className="text-[12px] font-mono tabular-nums text-muted min-w-[68px] text-center">
                   {threadSearchQuery.trim()
                     ? searchMatches.length > 0
                       ? `${Math.min(activeMatchIdx, searchMatches.length - 1) + 1} / ${searchMatches.length}`
@@ -2493,28 +2407,28 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     type="button"
                     onClick={() => jumpSearchMatch(-1)}
                     disabled={searchMatches.length === 0}
-                    className="studio-btn studio-btn-secondary w-7 h-7 p-0"
+                    className="studio-btn studio-btn-secondary w-8 h-8 p-0"
                     title="上一条匹配（更早）"
                   >
-                    <ChevronUp className="w-3.5 h-3.5" />
+                    <ChevronUp className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => jumpSearchMatch(1)}
                     disabled={searchMatches.length === 0}
-                    className="studio-btn studio-btn-secondary w-7 h-7 p-0"
+                    className="studio-btn studio-btn-secondary w-8 h-8 p-0"
                     title="下一条匹配（更新）"
                   >
-                    <ChevronDown className="w-3.5 h-3.5" />
+                    <ChevronDown className="w-4 h-4" />
                   </button>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setThreadSearchFilterOnly((v) => !v)}
-                  className={`studio-btn px-2 py-1 text-[11px] border ${
+                  className={`studio-btn h-8 px-2.5 text-[12px] ${
                     threadSearchFilterOnly
-                      ? "bg-indigo-500/12 border-indigo-500/35 text-indigo-400"
+                      ? "bg-[var(--accent-soft)] text-accent"
                       : "studio-btn-secondary"
                   }`}
                   title="仅展示包含关键词的消息"
@@ -2529,10 +2443,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     setThreadSearchQuery("");
                     setThreadSearchFilterOnly(false);
                   }}
-                  className="studio-btn studio-btn-ghost w-7 h-7 p-0 ml-auto"
+                  className="studio-btn studio-btn-ghost w-8 h-8 p-0 ml-auto"
                   title="关闭搜索 (Esc)"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             )}
@@ -2540,317 +2454,345 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             {/* Message Timeline */}
             <div
               ref={timelineContainerRef}
-              className="flex-1 overflow-y-auto px-6 py-5 space-y-3.5"
+              className="flex-1 overflow-y-auto px-6 py-5"
             >
               {nextCursor && !loadingMessages && (
-                <div className="flex justify-center pb-1">
+                <div className="flex justify-center pb-4">
                   <button
                     type="button"
                     onClick={handleLoadOlderMessages}
                     disabled={loadingMoreMessages}
-                    className="studio-btn studio-btn-secondary px-3 py-1 rounded-full text-[11.5px]"
+                    className="studio-btn studio-btn-secondary px-3.5 py-1.5 rounded-full text-[12.5px]"
                   >
                     {loadingMoreMessages ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <ChevronUp className="w-3.5 h-3.5 text-muted" />
                     )}
-                    <span>{loadingMoreMessages ? "正在加载更早消息..." : "加载更早消息"}</span>
+                    <span>{loadingMoreMessages ? "加载中…" : "加载更早消息"}</span>
                   </button>
                 </div>
               )}
 
               {loadingMessages && messages.length === 0 ? (
-                <div className="h-full flex items-center justify-center gap-2 text-muted text-[12.5px]">
+                <div className="h-full flex items-center justify-center gap-2 text-muted text-[13px]">
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>正在加载消息记录...</span>
+                  <span>正在加载消息记录…</span>
                 </div>
               ) : visibleMessages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center text-muted space-y-2">
-                  <p className="text-[13px] text-secondary">
+                  <p className="text-[14px] text-secondary">
                     {threadSearchOpen && threadSearchFilterOnly && threadSearchQuery.trim()
-                      ? "当前已加载消息中没有匹配项"
+                      ? "当前消息中没有匹配项"
                       : "暂无同步消息记录"}
                   </p>
-                  <p className="text-[11.5px] text-faint">
+                  <p className="text-[12.5px] text-faint">
                     {threadSearchOpen && threadSearchFilterOnly && threadSearchQuery.trim()
                       ? nextCursor
-                        ? "可尝试先点击上方「加载更早消息」，或更换搜索关键词。"
+                        ? "可尝试先加载更早消息，或更换关键词。"
                         : "请尝试更换其他关键词。"
-                      : "点击右上角刷新消息，或在下方输入框发送第一条消息。"}
+                      : "可在下方输入框直接发送第一条消息。"}
                   </p>
                 </div>
               ) : (
-                visibleMessages.map((msg) => {
-                  const highlightQuery = threadSearchOpen ? threadSearchQuery.trim() : "";
-                  const isActiveSearchMatch = activeMatchId === msg.id;
-                  const isSearchMatch = Boolean(highlightQuery) && searchMatchSet.has(msg.id);
+                <div className="space-y-1">
+                  {visibleMessages.map((msg, idx) => {
+                    const highlightQuery = threadSearchOpen ? threadSearchQuery.trim() : "";
+                    const isActiveSearchMatch = activeMatchId === msg.id;
+                    const isSearchMatch = Boolean(highlightQuery) && searchMatchSet.has(msg.id);
+                    const prevMsg = idx > 0 ? visibleMessages[idx - 1] : null;
+                    const curMs = parseMessageTimeMs(msg.createdAt);
+                    const prevMs = prevMsg ? parseMessageTimeMs(prevMsg.createdAt) : 0;
+                    const showTimeDivider =
+                      curMs > 0 && (idx === 0 || (prevMs > 0 && curMs - prevMs >= 5 * 60 * 1000));
 
-                  // System notice (type 10000)
-                  if (msg.type === 10000) {
-                    return (
-                      <div
-                        key={msg.id}
-                        ref={(el) => {
-                          messageRefs.current[msg.id] = el;
-                        }}
-                        className="flex justify-center my-2"
-                      >
-                        <span
-                          className={`px-3 py-1 rounded-full bg-surface-2 border border-hairline text-[11px] text-muted max-w-md text-center ${
-                            isActiveSearchMatch
-                              ? "ring-2 ring-amber-400/70"
-                              : isSearchMatch
-                                ? "ring-1 ring-amber-400/35"
-                                : ""
-                          }`}
-                        >
-                          {renderHighlightedText(msg.body || "系统消息", highlightQuery)}
-                        </span>
-                      </div>
-                    );
-                  }
-
-                  const outgoing = msg.direction === "outgoing";
-                  const previewKind = getPreviewableMediaKind(msg);
-                  const voiceMsg = isVoiceMessage(msg);
-                  const mediaKey = `${selectedChat.id}:${msg.id}`;
-                  const mediaPreview = previewKind ? mediaPreviews[mediaKey] : undefined;
-                  const voiceState = voiceMsg ? voiceTexts[msg.id] : undefined;
-                  const mediaNode = renderMediaBadge(msg, {
-                    skipImageSticker: Boolean(previewKind),
-                    skipVoice: voiceMsg,
-                  });
-                  const quoteText = msg.quote?.body || msg.quote?.text;
-
-                  const senderLabel = outgoing
-                    ? activeAccount?.alias || "YxY"
-                    : selectedChat.kind === "group"
-                      ? msg.senderName || msg.senderId || "群成员"
-                      : getDisplayName(selectedChat.id, msg.senderName || selectedChat.displayName);
-                  const quotePreviewText =
-                    msg.body?.trim() ||
-                    (previewKind === "sticker"
-                      ? "[表情包]"
-                      : previewKind === "image"
-                        ? "[图片]"
-                        : voiceMsg
-                          ? voiceState?.text || "[语音]"
-                          : msg.link?.title || "[消息]");
-
-                  return (
-                    <div
-                      key={msg.id}
-                      ref={(el) => {
-                        messageRefs.current[msg.id] = el;
-                      }}
-                      className={`group/msg flex flex-col animate-fade-up ${
-                        outgoing ? "items-end" : "items-start"
-                      }`}
-                    >
-                      {/* Sender Name, Timestamp & Hover Quote Action */}
-                      <div
-                        className={`flex items-center gap-2 mb-1 px-1 text-[11px] text-faint ${
-                          outgoing ? "flex-row-reverse" : "flex-row"
-                        }`}
-                      >
-                        <span className="font-medium text-muted">{senderLabel}</span>
-                        <span className="font-mono text-[10.5px]">
-                          {formatShortTime(msg.createdAt)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyQuote({
-                              messageId: msg.id,
-                              serverId: msg.serverId || null,
-                              senderName: senderLabel,
-                              preview: quotePreviewText.slice(0, 120),
-                            });
-                            composerRef.current?.focus();
+                    // System notice (type 10000)
+                    if (msg.type === 10000) {
+                      return (
+                        <div
+                          key={msg.id}
+                          ref={(el) => {
+                            messageRefs.current[msg.id] = el;
                           }}
-                          className="opacity-0 group-hover/msg:opacity-100 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 border border-hairline text-[10.5px] text-muted hover:text-primary transition-opacity"
-                          title="引用这条消息回复"
+                          className="flex justify-center py-2.5"
                         >
-                          <CornerUpLeft className="w-2.5 h-2.5" />
-                          <span>引用</span>
-                        </button>
-                      </div>
+                          <span
+                            className={`px-3 py-1 rounded-full bg-surface-2 text-[12px] text-muted max-w-md text-center ${
+                              isActiveSearchMatch
+                                ? "ring-2 ring-amber-400/70"
+                                : isSearchMatch
+                                  ? "ring-1 ring-amber-400/35"
+                                  : ""
+                            }`}
+                          >
+                            {renderHighlightedText(msg.body || "系统消息", highlightQuery)}
+                          </span>
+                        </div>
+                      );
+                    }
 
-                      {/* Chat Bubble */}
-                      <div
-                        className={`max-w-[74%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed space-y-2 border transition-shadow ${
-                          outgoing
-                            ? "rounded-tr-sm bg-[var(--bubble-out-bg)] border-[var(--bubble-out-border)] text-primary"
-                            : "rounded-tl-sm bg-[var(--bubble-in-bg)] border-[var(--bubble-in-border)] text-primary"
-                        } ${
-                          isActiveSearchMatch
-                            ? "ring-2 ring-amber-400/75 shadow-md"
-                            : isSearchMatch
-                              ? "ring-1 ring-amber-400/35"
-                              : ""
-                        }`}
-                      >
-                        {/* Quote preview */}
-                        {msg.quote && quoteText && (
-                          <div className="pl-2.5 py-1 border-l-2 border-indigo-500/50 bg-surface-2/60 rounded-r-md text-[11.5px] text-muted">
-                            {msg.quote.senderName && (
-                              <span className="font-medium text-secondary mr-1">
-                                {msg.quote.senderName}:
-                              </span>
-                            )}
-                            <span className="line-clamp-2">
-                              {renderHighlightedText(quoteText, highlightQuery)}
+                    const outgoing = msg.direction === "outgoing";
+                    const sameSenderAsPrev =
+                      Boolean(prevMsg) &&
+                      prevMsg!.type !== 10000 &&
+                      prevMsg!.direction === msg.direction &&
+                      (selectedChat.kind !== "group" ||
+                        (prevMsg!.senderId || prevMsg!.senderName) ===
+                          (msg.senderId || msg.senderName)) &&
+                      !showTimeDivider &&
+                      curMs > 0 &&
+                      prevMs > 0 &&
+                      curMs - prevMs < 5 * 60 * 1000;
+
+                    const previewKind = getPreviewableMediaKind(msg);
+                    const voiceMsg = isVoiceMessage(msg);
+                    const mediaKey = `${selectedChat.id}:${msg.id}`;
+                    const mediaPreview = previewKind ? mediaPreviews[mediaKey] : undefined;
+                    const voiceState = voiceMsg ? voiceTexts[msg.id] : undefined;
+                    const mediaNode = renderMediaBadge(msg, {
+                      skipImageSticker: Boolean(previewKind),
+                      skipVoice: voiceMsg,
+                    });
+                    const quoteText = msg.quote?.body || msg.quote?.text;
+
+                    const senderLabel = outgoing
+                      ? activeAccount?.alias || "YxY"
+                      : selectedChat.kind === "group"
+                        ? msg.senderName || msg.senderId || "群成员"
+                        : getDisplayName(selectedChat.id, msg.senderName || selectedChat.displayName);
+                    const quotePreviewText =
+                      msg.body?.trim() ||
+                      (previewKind === "sticker"
+                        ? "[表情包]"
+                        : previewKind === "image"
+                          ? "[图片]"
+                          : voiceMsg
+                            ? voiceState?.text || "[语音]"
+                            : msg.link?.title || "[消息]");
+
+                    return (
+                      <React.Fragment key={msg.id}>
+                        {showTimeDivider && (
+                          <div className="flex justify-center py-3">
+                            <span className="text-[12px] tabular-nums text-faint">
+                              {formatShortTime(msg.createdAt)}
                             </span>
                           </div>
                         )}
 
-                        {/* Inline Image / Sticker Preview */}
-                        {previewKind && (
-                          <div className="space-y-1">
-                            {mediaPreview?.dataUrl ? (
-                              <img
-                                src={mediaPreview.dataUrl}
-                                alt={previewKind === "sticker" ? "表情包" : "图片"}
-                                onClick={() => setLightboxUrl(mediaPreview.dataUrl!)}
-                                className={
-                                  previewKind === "sticker"
-                                    ? "max-w-[132px] max-h-[132px] rounded-lg object-contain sticker-stage p-1 border border-hairline/70 cursor-zoom-in hover:brightness-95 transition"
-                                    : "max-w-[220px] max-h-[220px] rounded-xl object-cover border border-hairline cursor-zoom-in hover:brightness-95 transition"
-                                }
-                              />
-                            ) : mediaPreview?.loading ? (
-                              <div className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-surface-2/80 border border-hairline text-[11.5px] text-muted">
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
-                                <span>
-                                  {previewKind === "sticker" ? "正在加载表情..." : "正在加载图片..."}
+                        <div
+                          ref={(el) => {
+                            messageRefs.current[msg.id] = el;
+                          }}
+                          className={`group/msg flex flex-col animate-fade-up ${
+                            outgoing ? "items-end" : "items-start"
+                          } ${sameSenderAsPrev ? "mt-1" : idx > 0 && !showTimeDivider ? "mt-4" : ""}`}
+                        >
+                          {!sameSenderAsPrev && (
+                            <div
+                              className={`flex items-center gap-2 mb-1.5 px-1 text-[12px] text-muted ${
+                                outgoing ? "flex-row-reverse" : "flex-row"
+                              }`}
+                            >
+                              <span className="font-medium">{senderLabel}</span>
+                              {!showTimeDivider && msg.createdAt && (
+                                <span className="tabular-nums text-faint">
+                                  {formatShortTime(msg.createdAt)}
                                 </span>
-                              </div>
-                            ) : (
-                              <div className="space-y-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    loadMediaPreview(selectedChat.id, msg.id, previewKind, true)
-                                  }
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-2 hover:bg-surface-3 border border-hairline text-[12px] text-secondary transition-colors"
-                                  title={mediaPreview?.error || undefined}
-                                >
-                                  {previewKind === "sticker" ? (
-                                    <Smile className="w-3.5 h-3.5 text-amber-400" />
-                                  ) : (
-                                    <ImageIcon className="w-3.5 h-3.5 text-indigo-400" />
+                              )}
+                            </div>
+                          )}
+
+                          <div
+                            className={`flex items-end gap-2 max-w-[78%] ${
+                              outgoing ? "flex-row-reverse" : "flex-row"
+                            }`}
+                          >
+                            <div
+                              className={`rounded-2xl px-4 py-2.5 text-[14px] leading-[1.6] space-y-2 border transition-shadow ${
+                                outgoing
+                                  ? "rounded-tr-[6px] bg-[var(--bubble-out-bg)] border-[var(--bubble-out-border)] text-primary"
+                                  : "rounded-tl-[6px] bg-[var(--bubble-in-bg)] border-[var(--bubble-in-border)] text-primary"
+                              } ${
+                                isActiveSearchMatch
+                                  ? "ring-2 ring-amber-400/75 shadow-md"
+                                  : isSearchMatch
+                                    ? "ring-1 ring-amber-400/35"
+                                    : ""
+                              }`}
+                            >
+                              {msg.quote && quoteText && (
+                                <div className="pl-3 py-1.5 border-l-2 border-[var(--accent)]/50 bg-black/[0.035] dark:bg-white/[0.04] rounded-r-lg text-[12.5px] text-muted leading-snug">
+                                  {msg.quote.senderName && (
+                                    <span className="font-medium text-secondary mr-1.5">
+                                      {msg.quote.senderName}
+                                    </span>
                                   )}
-                                  <span>
-                                    {mediaPreview?.error
-                                      ? previewKind === "sticker"
-                                        ? "重新加载表情"
-                                        : "重新加载图片"
-                                      : previewKind === "sticker"
-                                        ? "加载表情"
-                                        : "加载图片"}
+                                  <span className="line-clamp-2">
+                                    {renderHighlightedText(quoteText, highlightQuery)}
                                   </span>
-                                </button>
-                                {mediaPreview?.error && (
-                                  <div className="text-[10.5px] text-rose-400/90 max-w-[220px] truncate">
-                                    {mediaPreview.error}
+                                </div>
+                              )}
+
+                              {previewKind && (
+                                <div className="space-y-1.5">
+                                  {mediaPreview?.dataUrl ? (
+                                    <img
+                                      src={mediaPreview.dataUrl}
+                                      alt={previewKind === "sticker" ? "表情包" : "图片"}
+                                      onClick={() => setLightboxUrl(mediaPreview.dataUrl!)}
+                                      className={
+                                        previewKind === "sticker"
+                                          ? "max-w-[136px] max-h-[136px] rounded-xl object-contain sticker-stage p-1 cursor-zoom-in hover:brightness-95 transition"
+                                          : "max-w-[240px] max-h-[240px] rounded-xl object-cover cursor-zoom-in hover:brightness-95 transition"
+                                      }
+                                    />
+                                  ) : mediaPreview?.loading ? (
+                                    <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-2 text-[12.5px] text-muted">
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                                      <span>
+                                        {previewKind === "sticker" ? "加载表情中…" : "加载图片中…"}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          loadMediaPreview(selectedChat.id, msg.id, previewKind, true)
+                                        }
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 hover:bg-surface-3 text-[12.5px] text-secondary transition-colors"
+                                        title={mediaPreview?.error || undefined}
+                                      >
+                                        {previewKind === "sticker" ? (
+                                          <Smile className="w-4 h-4 text-amber-tone" />
+                                        ) : (
+                                          <ImageIcon className="w-4 h-4 text-accent" />
+                                        )}
+                                        <span>
+                                          {mediaPreview?.error
+                                            ? previewKind === "sticker"
+                                              ? "重新加载表情"
+                                              : "重新加载图片"
+                                            : previewKind === "sticker"
+                                              ? "加载表情"
+                                              : "加载图片"}
+                                        </span>
+                                      </button>
+                                      {mediaPreview?.error && (
+                                        <div className="text-[12px] text-rose-tone max-w-[220px] truncate">
+                                          {mediaPreview.error}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {voiceMsg && (
+                                <div className="space-y-2">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="inline-flex items-center gap-1.5 text-[13px] text-secondary">
+                                      <Mic className="w-4 h-4 text-emerald-tone" />
+                                      <span>语音消息</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleTranscribeVoice(msg.id)}
+                                      disabled={Boolean(voiceState?.loading)}
+                                      className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
+                                    >
+                                      {voiceState?.loading ? (
+                                        <>
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                                          <span>识别中…</span>
+                                        </>
+                                      ) : (
+                                        <span>
+                                          {voiceState?.text
+                                            ? "重新转文字"
+                                            : voiceState?.error
+                                              ? "重试"
+                                              : "转文字"}
+                                        </span>
+                                      )}
+                                    </button>
                                   </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
+                                  {voiceState?.text && (
+                                    <div className="px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] text-[13px] text-primary whitespace-pre-wrap leading-relaxed">
+                                      {renderHighlightedText(voiceState.text, highlightQuery)}
+                                    </div>
+                                  )}
+                                  {voiceState?.error && (
+                                    <div className="text-[12px] text-rose-tone">
+                                      {voiceState.error}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
 
-                        {/* Inline Voice Message + Voice-to-Text */}
-                        {voiceMsg && (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-surface-2 border border-hairline text-[12px] text-secondary">
-                                <Mic className="w-3.5 h-3.5 text-emerald-500" />
-                                <span>[语音]</span>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleTranscribeVoice(msg.id)}
-                                disabled={Boolean(voiceState?.loading)}
-                                className="studio-btn studio-btn-secondary px-2 py-1 text-[11px]"
-                              >
-                                {voiceState?.loading ? (
-                                  <>
-                                    <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />
-                                    <span>识别中...</span>
-                                  </>
-                                ) : (
-                                  <span>
-                                    {voiceState?.text
-                                      ? "重新转文字"
-                                      : voiceState?.error
-                                        ? "重试转文字"
-                                        : "转文字"}
-                                  </span>
-                                )}
-                              </button>
+                              {mediaNode}
+
+                              {msg.link && (msg.link.title || msg.link.url) && (
+                                <div className="p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1">
+                                  <div className="flex items-center gap-1.5 text-[13px] font-medium text-primary">
+                                    <Link2 className="w-4 h-4 text-accent shrink-0" />
+                                    <span className="truncate">
+                                      {renderHighlightedText(
+                                        msg.link.title || msg.link.url || "",
+                                        highlightQuery,
+                                      )}
+                                    </span>
+                                  </div>
+                                  {msg.link.description && (
+                                    <p className="text-[12.5px] text-muted line-clamp-2">
+                                      {renderHighlightedText(msg.link.description, highlightQuery)}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              {msg.body && (
+                                <div className="whitespace-pre-wrap break-words">
+                                  {renderHighlightedText(msg.body, highlightQuery)}
+                                </div>
+                              )}
+
+                              {!msg.body && !mediaNode && !previewKind && !voiceMsg && !msg.link && (
+                                <span className="text-[12.5px] text-muted font-mono">
+                                  [消息 type={msg.type}]
+                                </span>
+                              )}
                             </div>
-                            {voiceState?.text && (
-                              <div className="px-2.5 py-1.5 rounded-lg bg-surface-2/80 border border-hairline text-[12px] text-primary whitespace-pre-wrap leading-relaxed">
-                                {renderHighlightedText(voiceState.text, highlightQuery)}
-                              </div>
-                            )}
-                            {voiceState?.error && (
-                              <div className="text-[11px] text-rose-400">
-                                {voiceState.error}
-                              </div>
-                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReplyQuote({
+                                  messageId: msg.id,
+                                  serverId: msg.serverId || null,
+                                  senderName: senderLabel,
+                                  preview: quotePreviewText.slice(0, 120),
+                                });
+                                composerRef.current?.focus();
+                              }}
+                              className="opacity-0 group-hover/msg:opacity-100 studio-btn studio-btn-ghost w-7 h-7 p-0 shrink-0 mb-0.5 transition-opacity"
+                              title="引用这条消息回复"
+                            >
+                              <CornerUpLeft className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                        )}
-
-                        {/* Other Media Badges (video / files) */}
-                        {mediaNode}
-
-                        {/* Link Card */}
-                        {msg.link && (msg.link.title || msg.link.url) && (
-                          <div className="p-2.5 rounded-lg bg-surface-2/80 border border-hairline space-y-1">
-                            <div className="flex items-center gap-1.5 text-[12px] font-medium text-primary">
-                              <Link2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                              <span className="truncate">
-                                {renderHighlightedText(
-                                  msg.link.title || msg.link.url || "",
-                                  highlightQuery,
-                                )}
-                              </span>
-                            </div>
-                            {msg.link.description && (
-                              <p className="text-[11.5px] text-muted line-clamp-2">
-                                {renderHighlightedText(msg.link.description, highlightQuery)}
-                              </p>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Main Message Body */}
-                        {msg.body && (
-                          <div className="whitespace-pre-wrap break-words">
-                            {renderHighlightedText(msg.body, highlightQuery)}
-                          </div>
-                        )}
-
-                        {/* Fallback if completely empty */}
-                        {!msg.body && !mediaNode && !previewKind && !voiceMsg && !msg.link && (
-                          <span className="text-[12px] text-muted font-mono">
-                            [消息 type={msg.type}]
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
+                        </div>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
               )}
               <div ref={timelineEndRef} />
             </div>
 
-            {/* Bottom Codex-style Command Composer */}
+            {/* Modern Minimal Composer */}
             <div className="px-5 pb-4 pt-2 shrink-0 relative">
-              {/* Sticker Picker Popover */}
               {stickerPickerOpen && (
                 <>
                   <div
@@ -2858,11 +2800,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     onClick={() => setStickerPickerOpen(false)}
                   />
                   <div
-                    className="absolute bottom-full left-5 mb-2 z-40 w-[348px] max-w-[calc(100%-40px)] rounded-2xl bg-surface border border-strong overflow-hidden animate-fade-up"
+                    className="absolute bottom-full left-5 mb-2 z-40 w-[360px] max-w-[calc(100%-40px)] rounded-2xl bg-surface border border-strong overflow-hidden animate-fade-up"
                     style={{ boxShadow: "var(--shadow-modal)" }}
                   >
-                    <div className="px-3 py-2 border-b border-hairline flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-medium text-primary">
+                    <div className="px-3.5 py-2.5 border-b border-hairline flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-primary">
                         表情包 ({stickers.length})
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -2871,27 +2813,27 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                             type="text"
                             value={stickerQuery}
                             onChange={(e) => setStickerQuery(e.target.value)}
-                            placeholder="筛语义..."
-                            className="studio-input w-28 px-2 py-0.5 text-[11px]"
+                            placeholder="筛选表情…"
+                            className="studio-input w-32 px-2.5 py-1 text-[12px]"
                           />
                         )}
                         <button
                           type="button"
                           onClick={() => setStickerPickerOpen(false)}
-                          className="text-faint hover:text-primary p-0.5"
+                          className="studio-btn studio-btn-ghost w-7 h-7 p-0"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
                     {filteredStickers.length === 0 ? (
-                      <div className="py-8 px-4 text-center text-[12px] text-muted">
+                      <div className="py-8 px-4 text-center text-[13px] text-muted">
                         {stickers.length === 0
-                          ? "暂无表情包，可在左侧「表情包」页同步或导入本地表情。"
+                          ? "暂无表情包，可在「表情包图库」同步或导入。"
                           : "没有匹配的表情包"}
                       </div>
                     ) : (
-                      <div className="grid grid-cols-4 gap-1.5 p-2.5 max-h-[248px] overflow-y-auto">
+                      <div className="grid grid-cols-4 gap-2 p-3 max-h-[264px] overflow-y-auto">
                         {filteredStickers.map((s) => (
                           <button
                             key={s.id}
@@ -2899,9 +2841,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                             onClick={() => handleSendSticker(s)}
                             disabled={sendingMedia}
                             title={s.meaning || s.id}
-                            className="group p-1.5 rounded-xl border border-transparent hover:border-strong hover:bg-surface-2 flex flex-col items-center gap-1 transition-colors"
+                            className="group p-1.5 rounded-xl hover:bg-surface-2 flex flex-col items-center gap-1.5 transition-colors"
                           >
-                            <div className="w-14 h-14 rounded-lg sticker-stage flex items-center justify-center overflow-hidden">
+                            <div className="w-14 h-14 rounded-xl bg-surface-2/60 flex items-center justify-center overflow-hidden p-1">
                               {s.previewDataUrl ? (
                                 <img
                                   src={s.previewDataUrl}
@@ -2912,7 +2854,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                 <Smile className="w-5 h-5 text-faint" />
                               )}
                             </div>
-                            <span className="text-[10px] text-muted truncate w-full text-center">
+                            <span className="text-[12px] text-muted truncate w-full text-center">
                               {s.meaning || s.id.slice(0, 6)}
                             </span>
                           </button>
@@ -2923,11 +2865,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 </>
               )}
 
-              {/* Optional AI Preview Banner */}
               {aiPreview && (
-                <div className="mb-2.5 p-3 rounded-xl bg-surface border border-indigo-500/30 space-y-2 animate-fade-up">
+                <div
+                  className="mb-3 p-3.5 rounded-2xl bg-surface border border-[var(--accent-border)] space-y-2 animate-fade-up"
+                  style={{ boxShadow: "var(--shadow-card)" }}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-indigo-400">
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-accent">
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>
                         {aiPreview.source === "proactive"
@@ -2943,7 +2887,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           setAiPreview(null);
                           composerRef.current?.focus();
                         }}
-                        className="studio-btn studio-btn-secondary px-2 py-0.5 text-[11px]"
+                        className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
                       >
                         填入输入框
                       </button>
@@ -2952,7 +2896,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           type="button"
                           onClick={() => handleSendText(aiPreview.text)}
                           disabled={sending}
-                          className="studio-btn studio-btn-primary px-2 py-0.5 text-[11px]"
+                          className="studio-btn studio-btn-primary h-7 px-2.5 text-[12px]"
                         >
                           直接发送
                         </button>
@@ -2960,26 +2904,26 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       <button
                         type="button"
                         onClick={() => setAiPreview(null)}
-                        className="text-faint hover:text-primary p-0.5"
+                        className="studio-btn studio-btn-ghost w-7 h-7 p-0"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                  <p className="text-[12.5px] text-primary whitespace-pre-wrap leading-relaxed">
+                  <p className="text-[13.5px] text-primary whitespace-pre-wrap leading-relaxed">
                     {aiPreview.text}
                   </p>
                 </div>
               )}
 
-              {/* Rounded Composer Card */}
-              <div className="rounded-2xl bg-surface border border-strong focus-within:border-indigo-500/60 focus-within:ring-2 focus-within:ring-indigo-500/15 transition-all shadow-sm overflow-hidden">
-                {/* Active Quote Reply Preview Bar */}
+              <div
+                className="rounded-2xl bg-surface border border-strong focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] transition-all overflow-hidden"
+                style={{ boxShadow: "var(--shadow-card)" }}
+              >
                 {replyQuote && (
-                  <div className="px-3.5 py-2 border-b border-hairline bg-indigo-500/[0.06] flex items-center justify-between gap-2 animate-fade-up">
-                    <div className="flex items-center gap-2 min-w-0 text-[12px]">
-                      <CornerUpLeft className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                      <span className="text-muted shrink-0">引用</span>
+                  <div className="px-4 py-2 border-b border-hairline bg-[var(--accent-soft)]/60 flex items-center justify-between gap-2 animate-fade-up">
+                    <div className="flex items-center gap-2 min-w-0 text-[12.5px]">
+                      <CornerUpLeft className="w-3.5 h-3.5 text-accent shrink-0" />
                       <span className="font-medium text-secondary shrink-0">
                         {replyQuote.senderName}:
                       </span>
@@ -2988,7 +2932,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     <button
                       type="button"
                       onClick={() => setReplyQuote(null)}
-                      className="text-faint hover:text-primary p-0.5 rounded shrink-0"
+                      className="text-muted hover:text-primary p-1 rounded shrink-0"
                       title="取消引用 (Esc)"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -2996,22 +2940,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   </div>
                 )}
 
-                {/* Pending Clipboard Screenshot Preview Bar */}
                 {pendingPasteImage && (
-                  <div className="px-3.5 py-2.5 border-b border-hairline bg-surface-2/60 flex items-center justify-between gap-3 animate-fade-up">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="px-4 py-2.5 border-b border-hairline bg-surface-2/60 flex items-center justify-between gap-3 animate-fade-up">
+                    <div className="flex items-center gap-3 min-w-0">
                       <img
                         src={pendingPasteImage.dataUrl}
                         alt={pendingPasteImage.filename}
                         onClick={() => setLightboxUrl(pendingPasteImage.dataUrl)}
-                        className="w-12 h-12 rounded-lg object-cover border border-hairline cursor-zoom-in shrink-0 bg-canvas"
+                        className="w-12 h-12 rounded-xl object-cover border border-hairline cursor-zoom-in shrink-0 bg-canvas"
                       />
                       <div className="min-w-0">
-                        <div className="text-[12px] font-medium text-primary truncate">
+                        <div className="text-[13px] font-medium text-primary truncate">
                           {pendingPasteImage.filename}
                         </div>
-                        <div className="text-[11px] text-muted">
-                          已粘贴剪贴板截图 · 输入框为空时按 Enter 可直接发送
+                        <div className="text-[12px] text-muted">
+                          已粘贴截图，按 Enter 直接发送
                         </div>
                       </div>
                     </div>
@@ -3020,7 +2963,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         type="button"
                         onClick={() => setPendingPasteImage(null)}
                         disabled={sendingPasteImage}
-                        className="studio-btn studio-btn-ghost px-2.5 py-1 text-[11.5px]"
+                        className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12.5px]"
                       >
                         取消
                       </button>
@@ -3028,7 +2971,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         type="button"
                         onClick={handleSendClipboardImage}
                         disabled={sendingPasteImage}
-                        className="studio-btn studio-btn-primary px-3 py-1 text-[11.5px]"
+                        className="studio-btn studio-btn-primary px-3.5 py-1.5 text-[12.5px]"
                       >
                         {sendingPasteImage ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3066,100 +3009,224 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       }
                     }
                   }}
-                  placeholder={`以 ${activeAccount?.alias || "YxY"} 身份发消息（支持 ⌘V 粘贴截图），或输入额外指示点击「AI 帮我生成回复」...`}
-                  className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[13px] text-primary placeholder:text-faint focus:outline-none max-h-40"
+                  placeholder={`发消息给 ${getDisplayName(selectedChat.id, selectedChat.displayName)}…`}
+                  className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14px] leading-relaxed text-primary placeholder:text-faint focus:outline-none max-h-40"
                 />
 
-                <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 min-w-0">
                     <button
                       type="button"
                       onClick={handleSendImageFile}
                       disabled={sendingMedia}
-                      className="studio-btn studio-btn-ghost px-2 py-1 text-[11.5px] text-secondary hover:text-primary"
-                      title="选择本地图片发送"
+                      className="studio-btn studio-btn-ghost w-8 h-8 p-0"
+                      title="发送图片（支持 ⌘V 粘贴截图）"
                     >
-                      <ImageIcon className="w-3.5 h-3.5 text-muted" />
-                      <span>图片</span>
+                      <ImageIcon className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={handleSendAttachmentFile}
                       disabled={sendingMedia}
-                      className="studio-btn studio-btn-ghost px-2 py-1 text-[11.5px] text-secondary hover:text-primary"
-                      title="选择本地文件发送"
+                      className="studio-btn studio-btn-ghost w-8 h-8 p-0"
+                      title="发送文件"
                     >
-                      <Paperclip className="w-3.5 h-3.5 text-muted" />
-                      <span>文件</span>
+                      <Paperclip className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setStickerPickerOpen((v) => !v)}
                       disabled={sendingMedia}
-                      className={`studio-btn px-2 py-1 text-[11.5px] ${
+                      className={`studio-btn w-8 h-8 p-0 ${
                         stickerPickerOpen
-                          ? "bg-indigo-500/12 border border-indigo-500/35 text-indigo-400"
-                          : "studio-btn-ghost text-secondary hover:text-primary"
+                          ? "bg-[var(--accent-soft)] text-accent"
+                          : "studio-btn-ghost"
                       }`}
-                      title="从表情包库选择发送"
+                      title="发送表情包"
                     >
-                      <Smile className="w-3.5 h-3.5 text-amber-400" />
-                      <span>表情</span>
+                      <Smile className="w-4 h-4" />
                     </button>
 
-                    <span className="h-3.5 w-px bg-[var(--border-hairline)] mx-0.5" />
+                    <span className="h-4 w-px bg-[var(--border-hairline)] mx-1 shrink-0" />
 
+                    <button
+                      type="button"
+                      onClick={openOverrideMenu}
+                      className={`studio-btn h-8 px-2.5 text-[12px] max-w-[240px] ${
+                        hasThreadOverride
+                          ? "bg-[var(--accent-soft)] text-accent"
+                          : "studio-btn-ghost text-muted hover:text-primary"
+                      }`}
+                      title={
+                        hasThreadOverride && overrideButtonLabel
+                          ? `会话模型覆盖：${overrideButtonLabel}（点击修改）`
+                          : `当前引擎：${overrideButtonLabel || HARNESS_LABELS[effectiveThreadHarness].label}（点击为此会话单独指定）`
+                      }
+                    >
+                      <Cpu className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate font-mono">
+                        {overrideButtonLabel || HARNESS_LABELS[effectiveThreadHarness].short}
+                      </span>
+                      <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={handleGenerateReply}
                       disabled={generating}
-                      className="studio-btn studio-btn-secondary px-2.5 py-1.5 text-[12px]"
+                      className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
                       title={`使用 ${HARNESS_LABELS[effectiveThreadHarness].label}${activeThreadOverride?.model ? ` (${activeThreadOverride.model})` : ""} 生成本轮回复`}
                     >
                       {generating ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
                       ) : (
-                        <Wand2 className="w-3.5 h-3.5 text-indigo-400" />
+                        <Wand2 className="w-3.5 h-3.5 text-accent" />
                       )}
-                      <span>AI 帮我生成回复</span>
+                      <span>AI 生成</span>
                     </button>
 
-                    <span className="hidden lg:inline-flex items-center gap-1 text-[11px] font-mono text-faint ml-1">
-                      <span>{overrideButtonLabel || HARNESS_LABELS[effectiveThreadHarness].short}</span>
-                      <span>·</span>
-                      <span>Enter 发送 / Shift+Enter 换行</span>
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!composerText.trim() && pendingPasteImage) {
-                        void handleSendClipboardImage();
-                      } else {
-                        void handleSendText();
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!composerText.trim() && pendingPasteImage) {
+                          void handleSendClipboardImage();
+                        } else {
+                          void handleSendText();
+                        }
+                      }}
+                      disabled={
+                        sending ||
+                        sendingPasteImage ||
+                        (!composerText.trim() && !pendingPasteImage)
                       }
-                    }}
-                    disabled={
-                      sending ||
-                      sendingPasteImage ||
-                      (!composerText.trim() && !pendingPasteImage)
-                    }
-                    className="studio-btn studio-btn-primary px-3.5 py-1.5 text-[12px]"
-                  >
-                    {sending || sendingPasteImage ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    <span>发送</span>
-                  </button>
+                      className="studio-btn studio-btn-primary h-8 px-4 text-[12.5px]"
+                    >
+                      {sending || sendingPasteImage ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>发送</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
           </>
         )}
       </div>
+
+      {/* Floating Header Overflow More Menu (···) */}
+      {moreMenu && selectedChat && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setMoreMenu(null)}
+          />
+          <div
+            className="fixed z-50 w-[236px] rounded-2xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
+            style={{
+              top: moreMenu.top,
+              left: moreMenu.left,
+              boxShadow: "var(--shadow-modal)",
+            }}
+          >
+            <div className="px-2.5 py-2 border-b border-hairline mb-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium text-primary truncate">
+                  {getDisplayName(selectedChat.id, selectedChat.displayName)}
+                </span>
+                <span className="text-[12px] text-muted shrink-0">
+                  {selectedChat.kind === "group" ? "群聊" : "私聊"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleCopyThreadId(selectedChat.id);
+                }}
+                className="mt-1 w-full flex items-center justify-between gap-1.5 text-[12px] font-mono text-muted hover:text-primary transition-colors text-left"
+                title="点击复制 Thread ID"
+              >
+                <span className="truncate">{selectedChat.id}</span>
+                {copiedId ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-tone shrink-0" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                )}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenu(null);
+                void handleProactiveNow();
+              }}
+              disabled={proactiveLoading}
+              className="w-full px-2.5 py-2 rounded-xl text-left text-[13px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2.5 disabled:opacity-50"
+            >
+              {proactiveLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-amber-tone shrink-0" />
+              ) : (
+                <Sparkles className="w-4 h-4 text-amber-tone shrink-0" />
+              )}
+              <span>主动冒泡聊一句</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenu(null);
+                void handleResetSession();
+              }}
+              disabled={resettingSession}
+              className="w-full px-2.5 py-2 rounded-xl text-left text-[13px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2.5 disabled:opacity-50"
+            >
+              {resettingSession ? (
+                <Loader2 className="w-4 h-4 animate-spin text-muted shrink-0" />
+              ) : (
+                <RotateCcw className="w-4 h-4 text-muted shrink-0" />
+              )}
+              <span>清空短期会话记忆</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenu(null);
+                void loadMessages(selectedChat.id);
+              }}
+              disabled={loadingMessages}
+              className="w-full px-2.5 py-2 rounded-xl text-left text-[13px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2.5 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 text-muted shrink-0 ${loadingMessages ? "animate-spin" : ""}`} />
+              <span>刷新当前消息</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                setMoreMenu(null);
+                openRenameModal(
+                  {
+                    id: selectedChat.id,
+                    originalName: selectedChat.displayName,
+                    kind: selectedChat.kind,
+                  },
+                  e,
+                );
+              }}
+              className="w-full px-2.5 py-2 rounded-xl text-left text-[13px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2.5"
+            >
+              <Pencil className="w-4 h-4 text-muted shrink-0" />
+              <span>重命名 / 改备注</span>
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Floating Right-Click Chat Context Menu (WeChat Desktop Style) */}
       {chatContextMenu && (() => {
@@ -3184,9 +3251,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 boxShadow: "var(--shadow-modal)",
               }}
             >
-              <div className="px-2.5 py-1.5 border-b border-hairline mb-1">
-                <div className="text-[11.5px] font-medium text-primary truncate">{ctxName}</div>
-                <div className="text-[10px] font-mono text-faint truncate">{ctxChat.id}</div>
+              <div className="px-2.5 py-2 border-b border-hairline mb-1">
+                <div className="text-[13px] font-medium text-primary truncate">{ctxName}</div>
+                <div className="text-[12px] font-mono text-faint truncate">{ctxChat.id}</div>
               </div>
 
               {ctxChat.unreadCount > 0 && (
@@ -3255,8 +3322,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               </button>
 
               {/* Inline quick RBAC switcher */}
-              <div className="px-2 py-1.5 space-y-1">
-                <div className="text-[10.5px] text-faint px-0.5">白名单权限角色</div>
+              <div className="px-2 py-1.5 space-y-1.5">
+                <div className="text-[12px] text-faint px-0.5">白名单权限角色</div>
                 <div className="grid grid-cols-4 gap-1">
                   {RBAC_OPTIONS.map((opt) => {
                     const active = ctxRole === opt.value;
@@ -3268,10 +3335,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           setChatContextMenu(null);
                           void handleSetThreadRole(ctxChat, opt.value);
                         }}
-                        className={`py-1 rounded-md text-[10.5px] font-medium border transition-colors ${
+                        className={`py-1 rounded-lg text-[12px] font-medium transition-colors ${
                           active
                             ? opt.pillClass
-                            : "bg-surface-2/70 border-transparent text-muted hover:text-primary"
+                            : "bg-surface-2/70 text-muted hover:text-primary"
                         }`}
                       >
                         {opt.short}
@@ -3320,8 +3387,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               boxShadow: "var(--shadow-modal)",
             }}
           >
-            <div className="px-2.5 py-1.5 border-b border-hairline mb-1">
-              <div className="text-[11px] font-medium text-muted truncate">
+            <div className="px-2.5 py-2 border-b border-hairline mb-1">
+              <div className="text-[12px] font-medium text-muted truncate">
                 AI 接管暂停 · {getDisplayName(selectedChat.id, selectedChat.displayName)}
               </div>
             </div>
@@ -3336,9 +3403,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 key={String(opt.value)}
                 type="button"
                 onClick={() => handlePauseThreadAi(opt.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                className="w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
               >
-                <PauseCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <PauseCircle className="w-3.5 h-3.5 text-amber-tone shrink-0" />
                 <span>{opt.label}</span>
               </button>
             ))}
@@ -3348,7 +3415,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePauseThreadAi(0)}
-                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-medium text-emerald-500 hover:bg-emerald-500/10 transition-colors flex items-center gap-2"
+                  className="w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] font-medium text-emerald-tone hover:bg-[var(--emerald-soft)] transition-colors flex items-center gap-2"
                 >
                   <PlayCircle className="w-3.5 h-3.5 shrink-0" />
                   <span>立即恢复 AI 接管</span>
@@ -3376,62 +3443,56 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[12.5px] font-semibold text-primary">
+                <div className="text-[13.5px] font-semibold text-primary">
                   会话引擎 / 模型覆盖
                 </div>
-                <div className="text-[11px] text-muted truncate">
+                <div className="text-[12px] text-muted truncate">
                   {getDisplayName(selectedChat.id, selectedChat.displayName)}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setOverrideMenu(null)}
-                className="studio-btn studio-btn-ghost w-6 h-6 p-0"
+                className="studio-btn studio-btn-ghost w-7 h-7 p-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-surface-2 border border-hairline">
+            <div className="studio-segment w-full grid grid-cols-2">
               <button
                 type="button"
+                data-active={overrideMode === "inherit"}
                 onClick={() => setOverrideMode("inherit")}
-                className={`py-1 px-2 rounded-md text-[11.5px] font-medium transition-colors ${
-                  overrideMode === "inherit"
-                    ? "bg-surface text-primary shadow-sm"
-                    : "text-muted hover:text-primary"
-                }`}
+                className="studio-segment-item !py-1 !px-2 !text-[12px]"
               >
                 继承全局 ({HARNESS_LABELS[agentConfig.activeHarness].short})
               </button>
               <button
                 type="button"
+                data-active={overrideMode === "custom"}
                 onClick={() => setOverrideMode("custom")}
-                className={`py-1 px-2 rounded-md text-[11.5px] font-medium transition-colors ${
-                  overrideMode === "custom"
-                    ? "bg-surface text-primary shadow-sm"
-                    : "text-muted hover:text-primary"
-                }`}
+                className="studio-segment-item !py-1 !px-2 !text-[12px]"
               >
-                本会话单独指定
+                单独指定
               </button>
             </div>
 
             {overrideMode === "inherit" ? (
-              <p className="text-[11.5px] text-muted leading-relaxed">
-                将跟随全局当前激活的 Harness（
+              <p className="text-[12.5px] text-muted leading-relaxed">
+                将跟随全局当前激活的引擎（
                 <span className="font-mono text-secondary">
                   {HARNESS_LABELS[agentConfig.activeHarness].label}
                 </span>
-                ）及其 Provider/模型设置。
+                ）及其 Provider 与模型设置。
               </p>
             ) : (
-              <div className="space-y-2.5">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-secondary">
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium text-secondary">
                     Harness 引擎
                   </label>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {(["codex", "claude", "agy"] as const).map((h) => (
                       <button
                         key={h}
@@ -3440,9 +3501,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           setOverrideHarness(h);
                           setOverrideProviderId("");
                         }}
-                        className={`py-1.5 px-2 rounded-lg border text-[11.5px] font-medium transition-colors ${
+                        className={`py-1.5 px-2 rounded-lg border text-[12px] font-medium transition-colors ${
                           overrideHarness === h
-                            ? "bg-indigo-500/12 border-indigo-500/40 text-indigo-400"
+                            ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-accent"
                             : "bg-surface-2 border-hairline text-muted hover:text-primary"
                         }`}
                       >
@@ -3452,14 +3513,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-secondary">
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium text-secondary">
                     Provider 配置（可选）
                   </label>
                   <select
                     value={overrideProviderId}
                     onChange={(e) => setOverrideProviderId(e.target.value)}
-                    className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                    className="studio-input w-full h-9 px-2.5 text-[12.5px]"
                   >
                     <option value="">默认（该引擎当前激活 Provider）</option>
                     {overrideHarnessProviders.map((p) => (
@@ -3471,9 +3532,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   </select>
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-secondary">
-                    Model 覆盖（可选，留空用 Provider 默认）
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium text-secondary">
+                    模型覆盖（留空用 Provider 默认）
                   </label>
                   <ModelCombobox
                     value={overrideModel}
@@ -3492,9 +3553,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-secondary">
-                    推理强度 (effort)
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium text-secondary">
+                    推理强度
                   </label>
                   <select
                     value={overrideEffort}
@@ -3503,7 +3564,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         e.target.value as "low" | "medium" | "high" | "xhigh" | "",
                       )
                     }
-                    className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                    className="studio-input w-full h-9 px-2.5 text-[12.5px]"
                   >
                     <option value="">
                       继承 Provider
@@ -3511,24 +3572,24 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         ? ` (${overrideSelectedProvider.reasoningEffort})`
                         : ""}
                     </option>
-                    <option value="low">low（快速/省额度）</option>
+                    <option value="low">low（快速）</option>
                     <option value="medium">medium（均衡）</option>
-                    <option value="high">high（深度思考）</option>
-                    <option value="xhigh">xhigh（极深推理）</option>
+                    <option value="high">high（深度）</option>
+                    <option value="xhigh">xhigh（极深）</option>
                   </select>
                 </div>
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-hairline">
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-hairline">
               {hasThreadOverride ? (
                 <button
                   type="button"
                   onClick={() => handleSaveThreadOverride(true)}
                   disabled={savingOverride}
-                  className="studio-btn studio-btn-ghost px-2 py-1 text-[11.5px] text-muted hover:text-primary"
+                  className="studio-btn studio-btn-ghost h-8 px-2 text-[12px] text-muted hover:text-primary"
                 >
-                  恢复继承全局
+                  恢复继承
                 </button>
               ) : (
                 <span />
@@ -3537,7 +3598,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 <button
                   type="button"
                   onClick={() => setOverrideMenu(null)}
-                  className="studio-btn studio-btn-ghost px-2.5 py-1 text-[11.5px]"
+                  className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12px]"
                 >
                   取消
                 </button>
@@ -3545,9 +3606,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   type="button"
                   onClick={() => handleSaveThreadOverride(false)}
                   disabled={savingOverride}
-                  className="studio-btn studio-btn-primary px-3 py-1 text-[11.5px]"
+                  className="studio-btn studio-btn-primary h-8 px-3.5 text-[12px]"
                 >
-                  {savingOverride && <Loader2 className="w-3 h-3 animate-spin" />}
+                  {savingOverride && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>保存</span>
                 </button>
               </div>
@@ -3593,8 +3654,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               boxShadow: "var(--shadow-modal)",
             }}
           >
-            <div className="px-2.5 py-1.5 border-b border-hairline mb-1">
-              <div className="text-[11px] font-medium text-muted truncate">
+            <div className="px-2.5 py-2 border-b border-hairline mb-1">
+              <div className="text-[12px] font-medium text-muted truncate">
                 设置会话权限 · {getDisplayName(roleMenu.chat.id, roleMenu.chat.displayName)}
               </div>
             </div>
@@ -3606,27 +3667,27 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   key={opt.value}
                   type="button"
                   onClick={() => handleSetThreadRole(roleMenu.chat, opt.value)}
-                  className={`w-full px-2.5 py-2 rounded-lg text-left transition-colors flex items-start justify-between gap-2 ${
+                  className={`w-full px-2.5 py-2 rounded-xl text-left transition-colors flex items-start justify-between gap-2 ${
                     active
-                      ? "bg-surface-2 border border-strong"
-                      : "border border-transparent hover:bg-[var(--bg-hover)]"
+                      ? "bg-surface-2"
+                      : "hover:bg-[var(--bg-hover)]"
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2">
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${opt.dotClass}`}
                       />
-                      <span className="text-[12.5px] font-medium text-primary">
+                      <span className="text-[13px] font-medium text-primary">
                         {opt.label}
                       </span>
                     </div>
-                    <p className="text-[11px] text-muted leading-snug pl-3.5">
+                    <p className="text-[12px] text-muted leading-snug pl-4">
                       {opt.desc}
                     </p>
                   </div>
                   {active && (
-                    <Check className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
+                    <Check className="w-4 h-4 text-accent shrink-0 mt-0.5" />
                   )}
                 </button>
               );
@@ -3649,8 +3710,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="text-[14px] font-semibold text-primary">重命名会话</h3>
-                <p className="text-[11.5px] text-muted truncate mt-0.5 font-mono">
+                <h3 className="text-[14.5px] font-semibold text-primary">重命名会话</h3>
+                <p className="text-[12px] text-muted truncate mt-0.5 font-mono">
                   {renameTarget.id}
                   {renameTarget.originalName && renameTarget.originalName !== renameTarget.id
                     ? ` · 微信原名：${renameTarget.originalName}`
@@ -3689,10 +3750,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   className="mt-0.5 rounded accent-indigo-500"
                 />
                 <div className="space-y-0.5">
-                  <div className="text-[12px] font-medium text-primary">
+                  <div className="text-[13px] font-medium text-primary">
                     同步修改微信备注名
                   </div>
-                  <div className="text-[11px] text-muted leading-snug">
+                  <div className="text-[12px] text-muted leading-snug">
                     不勾选则仅在 Studio 与 AI 上下文中生效；勾选后将同步写入微信联系人/群备注。
                   </div>
                 </div>
@@ -3752,11 +3813,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   <UserPlus className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-[14.5px] font-semibold text-primary">
+                  <h3 className="text-[15px] font-semibold text-primary">
                     白名单添加与分级管理
                   </h3>
-                  <p className="text-[11.5px] text-muted">
-                    从微信通讯录搜索添加好友/群聊，或手动输入 wxid 并分配 Owner / Friend / Guest 权限
+                  <p className="text-[12.5px] text-muted">
+                    从微信通讯录搜索添加好友/群聊，或手动输入 wxid 并分配权限
                   </p>
                 </div>
               </div>
@@ -3799,7 +3860,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   type="button"
                   onClick={loadContacts}
                   disabled={loadingContacts || !isWeChatReady}
-                  className="studio-btn studio-btn-secondary px-2.5 py-1 text-[11.5px]"
+                  className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12px]"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingContacts ? "animate-spin" : ""}`} />
                   <span>刷新通讯录</span>
@@ -3855,25 +3916,25 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                             className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3"
                           >
                             <div className="min-w-0 flex items-center gap-2.5">
-                              <div className="w-8 h-8 rounded-lg bg-surface border border-hairline flex items-center justify-center text-[11.5px] font-semibold text-secondary shrink-0">
+                              <div className="w-8 h-8 rounded-lg bg-surface border border-hairline flex items-center justify-center text-[12px] font-semibold text-secondary shrink-0">
                                 {c.kind === "group" ? (
-                                  <Users className="w-4 h-4 text-indigo-400" />
+                                  <Users className="w-4 h-4 text-accent" />
                                 ) : (
                                   getInitials(shown)
                                 )}
                               </div>
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="text-[13px] font-medium text-primary truncate">
+                                  <span className="text-[13.5px] font-medium text-primary truncate">
                                     {shown}
                                   </span>
                                   {c.alias && (
-                                    <span className="text-[11px] font-mono text-faint truncate">
+                                    <span className="text-[12px] font-mono text-faint truncate">
                                       @{c.alias}
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[11px] font-mono text-muted truncate">
+                                <div className="text-[12px] font-mono text-muted truncate">
                                   {c.id}
                                 </div>
                               </div>
@@ -3889,10 +3950,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                     kind: c.kind,
                                   })
                                 }
-                                className="studio-btn studio-btn-secondary px-2 py-1 text-[11px] mr-1"
+                                className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px] mr-1"
                                 title="立即打开与该联系人的聊天窗口"
                               >
-                                <ArrowUpRight className="w-3 h-3 text-indigo-400" />
+                                <ArrowUpRight className="w-3.5 h-3.5 text-accent" />
                                 <span>去聊天</span>
                               </button>
                               {(["guest", "friend", "owner"] as const).map((r) => {
@@ -3908,7 +3969,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                         active ? "ignore" : r,
                                       )
                                     }
-                                    className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors ${
+                                    className={`px-2 py-1 rounded-md border text-[12px] font-mono transition-colors ${
                                       active
                                         ? meta.pillClass
                                         : "bg-surface border-hairline text-muted hover:text-primary"
@@ -3963,11 +4024,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                               >
                                 <Pencil className="w-3 h-3" />
                               </button>
-                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-surface border border-hairline text-muted">
+                              <span className="text-[12px] text-faint">
                                 {item.kind === "group" ? "群聊" : "私聊"}
                               </span>
                             </div>
-                            <div className="text-[11px] font-mono text-muted truncate">
+                            <div className="text-[12px] font-mono text-muted truncate">
                               {item.id}
                             </div>
                           </div>
@@ -3982,10 +4043,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                   kind: item.kind,
                                 })
                               }
-                              className="studio-btn studio-btn-secondary px-2 py-1 text-[11px] mr-1"
+                              className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px] mr-1"
                               title="立即打开该会话"
                             >
-                              <ArrowUpRight className="w-3 h-3 text-indigo-400" />
+                              <ArrowUpRight className="w-3.5 h-3.5 text-accent" />
                               <span>去聊天</span>
                             </button>
                             {(["guest", "friend", "owner"] as const).map((r) => {
@@ -4001,7 +4062,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                       r,
                                     )
                                   }
-                                  className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors ${
+                                  className={`px-2 py-1 rounded-md border text-[12px] font-mono transition-colors ${
                                     active
                                       ? meta.pillClass
                                       : "bg-surface border-hairline text-muted hover:text-primary"
@@ -4019,7 +4080,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                   "ignore",
                                 )
                               }
-                              className="studio-btn studio-btn-ghost px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
+                              className="studio-btn studio-btn-ghost h-7 px-2 text-[12px] text-rose-tone hover:bg-[var(--rose-soft)]"
                               title="移出白名单"
                             >
                               移出
@@ -4084,7 +4145,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                               <span className={`w-2 h-2 rounded-full ${meta.dotClass}`} />
                               <span>{meta.label}</span>
                             </div>
-                            <p className="text-[11px] text-muted leading-snug">{meta.desc}</p>
+                            <p className="text-[12px] text-muted leading-snug">{meta.desc}</p>
                           </button>
                         );
                       })}
@@ -4101,9 +4162,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           displayName: manualName.trim() || manualId.trim(),
                         })
                       }
-                      className="studio-btn studio-btn-secondary px-3.5 py-2 text-[12.5px]"
+                      className="studio-btn studio-btn-secondary h-9 px-3.5 text-[12.5px]"
                     >
-                      <ArrowUpRight className="w-3.5 h-3.5 text-indigo-400" />
+                      <ArrowUpRight className="w-3.5 h-3.5 text-accent" />
                       <span>直接去聊天</span>
                     </button>
                     <button

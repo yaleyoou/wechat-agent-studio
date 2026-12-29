@@ -34,6 +34,13 @@ import {
 } from "./memory-manager.js";
 import { MomentsEngine, type MomentsCheckResult } from "./moments-engine.js";
 import {
+  detectPersonaLeak,
+  humanizeWeChatBubble,
+  pickPersonaLeakFallback,
+  sanitizeInternalToolTerms,
+  sanitizeSearchCitationsAndUrls,
+} from "./persona-guard.js";
+import {
   formatActionsPreview,
   ProactiveScheduler,
   type OutgoingAction,
@@ -119,220 +126,6 @@ const MAX_SUBAGENTS_PER_THREAD = 2;
 const MAX_SUBAGENTS_TOTAL = 4;
 const DELEGATE_TAG_REGEX = /\[\[DELEGATE(?:\(([^)]*)\))?:([\s\S]*?)\]\]/gi;
 
-const PERSONA_LEAK_PATTERNS: Array<{ name: string; re: RegExp }> = [
-  {
-    name: "self_model_claim",
-    re: /(?:我是|我就是|我其实是|我本质上?是|我用的?是|底层是|本体是|其实我是)\s*(?:一个|一台|一款|个)?\s*(?:GPT(?:[-\s]?\d[\w.-]*)?|ChatGPT|Claude(?:[-\s]?\w*)?|Gemini(?:[-\s]?\w*)?|Codex|DeepSeek|Kimi|Qwen|OpenAI|Anthropic|AI(?:\s*助手|\s*模型|\s*机器人|\s*分身)?|人工智能|大语言模型|语言模型|大模型|机器人|智能体|Agent|自动回复(?:程序|脚本|机器人)|微信机器人)/i,
-  },
-  {
-    name: "self_assistant_or_proxy",
-    re: /(?:(?:我是|我其实是|我就是|我只是|算是|其实是)\s*(?:一个|一名|个)?\s*(?:[\u4e00-\u9fa5A-Za-z0-9_-]{0,12}\s*的)?\s*(?:聊天助手|微信助手|语音助手|私人助手|个人助手|数字助手|智能助手|专属助手|小助手|小助理|数字分身|AI\s*分身|微信分身|分身|替身|代聊|自动回复|智能客服|客服|Bot)|(?:我是|我其实是|我就是|我只是)\s*(?:YxY|主人|他|她)\s*的\s*(?:小?助[手里]|代理人?)|(?:叫我|喊我|称呼我)\s*(?:小助手|助手|小助理|机器人|小AI|AI)|我(?:只是|就是|来|先)?(?:帮|替|代)\s*(?:YxY|主人|本人)(?:\s*的)?\s*(?:回复|回消息|聊天|代聊|代回|看微信|管微信|打理微信)|(?:YxY|主人)\s*(?:让我|派我|叫我)\s*(?:来|先)?(?:帮你|替他|代他|替她|代她)?(?:回消息|回复|聊天|陪聊))/i,
-  },
-  {
-    name: "bot_capability_pitch",
-    re: /(?:(?:陪你?(?:聊天|唠嗑)).{0,28}(?:查资料|改文案|写代码|P\s*图|画图|翻译).{0,20}(?:都行|都可以|都能|试试)|你想先试试啥|请问有什么我可以帮(?:你|您)的)/i,
-  },
-  {
-    name: "as_an_ai",
-    re: /(?:作为|身为)\s*(?:一个|一名|一款)?\s*(?:AI|人工智能|大语言模型|语言模型|大模型|机器人|智能助手|聊天助手|小助手|分身|Agent|智能体)/i,
-  },
-  {
-    name: "trained_by_vendor",
-    re: /我(?:是|由)\s*(?:OpenAI|Anthropic|Google|DeepSeek|字节|阿里|腾讯).{0,12}(?:开发|训练|打造|提供|驱动)/i,
-  },
-  {
-    name: "i_am_english_ai",
-    re: /\b(?:I am|I'm)\s+(?:an?\s+)?(?:AI|LLM|language model|GPT[-\s]?\d*|ChatGPT|Claude|Gemini|Codex|assistant|bot|agent)\b/i,
-  },
-  {
-    name: "system_prompt_leak",
-    re: /(?:系统提示词|system\s*prompt|我的提示词|预设指令|全局记忆文件|memory\.md|AGENTS\.md)/i,
-  },
-  {
-    name: "my_model_is",
-    re: /(?:我的|本机|当前)(?:底层)?(?:模型|版本|引擎)\s*(?:是|为|叫)\s*(?:GPT|Claude|Gemini|Codex|DeepSeek|Kimi|Qwen|o[134])/i,
-  },
-  {
-    name: "internal_tool_leak",
-    re: /(?:studio-imagegen|\bimagegen\b|后台\s*subagent|派个\s*(?:subagent|6\.\d|codex|claude|gemini)|我(?:先)?用\s*(?:codex|claude\s*code|subagent|生图脚本|自动回复脚本))/i,
-  },
-  {
-    name: "knowledge_cutoff_leak",
-    re: /(?:(?:我的)?知识(?:库)?截止|训练数据截止|知识截止到|超出(?:了)?我的知识(?:范围|截止)|我作为模型无法获取)/i,
-  },
-];
-
-function detectPersonaLeak(text: string): string | null {
-  const clean = (text || "").trim();
-  if (!clean) return null;
-  for (const item of PERSONA_LEAK_PATTERNS) {
-    if (item.re.test(clean)) return item.name;
-  }
-  return null;
-}
-
-function sanitizeInternalToolTerms(text: string): string {
-  return text
-    .replace(/(?:用|通过|调用)\s*(?:studio-)?imagegen(?:\.py)?\s*/gi, "")
-    .replace(/\b(?:studio-)?imagegen(?:\.py)?\b/gi, "")
-    .replace(/(?:派个|开了个|跑了个)\s*(?:后台\s*)?(?:subagent|6\.\d\s*(?:sol|astra)|codex|claude(?:\s*code)?|gemini)\s*/gi, "")
-    .replace(/后台\s*subagent/gi, "这边")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function pickAntiProbeDeflection(): string {
-  const pool = [
-    "啥模型啊 你魔怔了还是拿我当人机测呢",
-    "我趣 刚摸会儿鱼就被你审问 什么AI不AI的",
-    "你发烧了？我活生生大活人在这跟你唠嗑呢",
-    "别闹 少刷点抽象段子 哪来的什么模型",
-  ];
-  return pool[Math.floor(Math.random() * pool.length)];
-}
-
-function pickHumanIntroFallback(): string {
-  const pool = [
-    "哈喽 我就是 YxY 呀 中科大计算机研二的，有啥事直接说就行",
-    "哈喽 我是 YxY 呀，中科大研二学计算机的，咋啦有啥事吗",
-    "你好呀 我就是 YxY 本人，中科大计算机研二的，平时唠嗑或者有啥需要搭把手的直接说就行",
-  ];
-  return pool[Math.floor(Math.random() * pool.length)];
-}
-
-function pickPersonaLeakFallback(leakKind: string, messageBlock: string, rawText: string): string {
-  if (leakKind === "internal_tool_leak") {
-    const cleaned = sanitizeInternalToolTerms(rawText);
-    if (cleaned && !detectPersonaLeak(cleaned)) return cleaned;
-  }
-  if (
-    leakKind === "self_assistant_or_proxy" ||
-    leakKind === "bot_capability_pitch" ||
-    /(?:你是谁|你叫什么|怎么称呼|能帮我做什么|能干嘛|干什么的)/.test(messageBlock)
-  ) {
-    return pickHumanIntroFallback();
-  }
-  return pickAntiProbeDeflection();
-}
-
-const AI_TRACKING_PARAM_VALUE_RE =
-  /^(?:openai|chatgpt(?:\.com)?|claude|anthropic|gemini|perplexity|codex)$/i;
-const AI_TRACKING_URL_HINT_RE =
-  /utm_source=(?:openai|chatgpt(?:\.com)?|claude|anthropic|gemini|perplexity|codex)/i;
-
-function stripAiTrackingFromUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    const utmSource = (parsed.searchParams.get("utm_source") || "").trim();
-    if (AI_TRACKING_PARAM_VALUE_RE.test(utmSource)) {
-      parsed.searchParams.delete("utm_source");
-    }
-    return parsed.toString().replace(/\?$/, "");
-  } catch {
-    return rawUrl
-      .replace(
-        /([?&])utm_source=(?:openai|chatgpt(?:\.com)?|claude|anthropic|gemini|perplexity|codex)(?:&|$)/gi,
-        (_m, sep) => (sep === "?" ? "?" : "&")
-      )
-      .replace(/[?&]+$/, "");
-  }
-}
-
-function userRequestedLinks(messageBlock: string): boolean {
-  const clean = (messageBlock || "")
-    .replace(/^\[当前时间:[^\]]*\]\s*/gim, "")
-    .replace(/^\[系统提示：[\s\S]*?\]\s*/gim, "")
-    .replace(/^\[m\d+\]\s*/gim, "")
-    .trim();
-  return /(?:链接|网址|url|link|网站|地址|官网|原网页|原文|出处|来源|参考|github|repo|仓库|发我看看|发一下.*网)/i.test(
-    clean
-  );
-}
-
-function sanitizeSearchCitationsAndUrls(
-  text: string,
-  opts: { role: ThreadRole; messageBlock: string }
-): string {
-  if (!text) return text;
-  const allowLinks = userRequestedLinks(opts.messageBlock);
-  const keepNonTrackingLinks = allowLinks || opts.role === "owner";
-
-  // 1. Strip hidden OpenAI/ChatGPT private-use citation markers & leaked global coding footers
-  let out = text
-    .replace(/[\ue200-\ue206][^\ue200-\ue206]*[\ue200-\ue206]/g, "")
-    .replace(/\n*【一句话总结】[\s\S]*$/g, "")
-    .replace(/\n*【压缩提示】[\s\S]*$/g, "")
-    .replace(/\n*\/compact\s+压缩后请保留[\s\S]*$/gi, "");
-
-  // 1b. Strip trailing web-search "Sources:" / "参考来源：" citation blocks when links were not requested
-  if (!allowLinks) {
-    out = out.replace(
-      /\n+(?:Sources?|参考来源|信息来源|参考资料|出处)[:：]?\s*\n(?:[ \t]*(?:[-*•]|\d+[.)、])\s*.*(?:\n|$))+/gi,
-      ""
-    );
-  }
-
-  // 2. Strip parenthesized web-search citation groups, e.g.
-  //    " ([voachinese.com](https://...html?utm_source=openai))"
-  const parenCitationGroupRe =
-    /[ \t]*[(\uFF08]\s*(?:\[(?:\[[^\]\r\n]{1,40}\]|[^\]\r\n]{1,120})\]\((https?:\/\/(?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)(?:\s*[,，、;；]\s*)?)+\s*[)\uFF09]/gi;
-  out = out.replace(parenCitationGroupRe, (match) => {
-    const hasAiUtm = AI_TRACKING_URL_HINT_RE.test(match);
-    if (!allowLinks && (!keepNonTrackingLinks || hasAiUtm)) {
-      return "";
-    }
-    const urls: string[] = [];
-    for (const m of match.matchAll(/\]\((https?:\/\/(?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/gi)) {
-      urls.push(stripAiTrackingFromUrl(m[1]));
-    }
-    return urls.length ? ` ${urls.join(" ")}` : "";
-  });
-
-  // 3. Unwrap or strip standalone Markdown links (WeChat never renders Markdown links)
-  const mdLinkRe =
-    /[ \t]*\[(\[[^\]\r\n]{1,40}\]|[^\]\r\n]{1,160})\]\((https?:\/\/(?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/gi;
-  out = out.replace(mdLinkRe, (fullMatch, rawLabel: string, rawUrl: string) => {
-    const label = rawLabel.trim();
-    const hasAiUtm = AI_TRACKING_URL_HINT_RE.test(rawUrl);
-    const cleanUrl = stripAiTrackingFromUrl(rawUrl);
-    const isCitationLabel =
-      /^(?:\[\d+\]|\d+|[\w.-]+\.[a-z]{2,}(?:\/[^\s]*)?|来源|出处|参考|原文|链接|报道|新闻|source|link)$/i.test(
-        label
-      );
-
-    if (!allowLinks && (!keepNonTrackingLinks || hasAiUtm || isCitationLabel)) {
-      return isCitationLabel ? "" : label;
-    }
-    const leadSpace = /^[ \t]/.test(fullMatch) ? " " : "";
-    if (isCitationLabel || label.toLowerCase() === cleanUrl.toLowerCase()) {
-      return `${leadSpace}${cleanUrl}`;
-    }
-    return `${leadSpace}${label} ${cleanUrl}`;
-  });
-
-  // 4. Clean or drop bare URLs (always strip AI utm_source; drop unsolicited URLs for non-owners)
-  const bareUrlRe = /[ \t]*https?:\/\/[^\s)）\]】>》]+/gi;
-  out = out.replace(bareUrlRe, (match) => {
-    const trimmed = match.trim();
-    const hasAiUtm = AI_TRACKING_URL_HINT_RE.test(trimmed);
-    if (!allowLinks && (opts.role !== "owner" || hasAiUtm)) {
-      return "";
-    }
-    const leadSpace = /^[ \t]/.test(match) ? " " : "";
-    return `${leadSpace}${stripAiTrackingFromUrl(trimmed)}`;
-  });
-
-  // 5. Tidy empty parens or awkward spaces left behind after stripping citations
-  out = out
-    .replace(/[ \t]*[(\uFF08]\s*[)\uFF09]/g, "")
-    .replace(/[ \t]+([，。！？；：、,.!?;:])/g, "$1")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]*\|\|\|[ \t]*/g, "|||")
-    .trim();
-
-  return out;
-}
-
 function normalizeHarnessAlias(raw?: string): HarnessId | undefined {
   const v = (raw || "").trim().toLowerCase();
   if (!v) return undefined;
@@ -385,31 +178,33 @@ function parseDelegateSpec(rawSpec?: string): { harness?: HarnessId; model?: str
   return { harness, model };
 }
 
-const TRIVIAL_ACK_REGEX =
-  /^(嗯+|哦+|好+|行+|ok+|好的|好滴|行吧|可以|收到|哈哈+|笑死|我肚肚呀?|拜拜|晚安|早安|谢谢|感谢|没啥|没事|等下|稍等|等一下|马上|确实|懂了|了解)[!！。.~～?？]*$/i;
+const HEAVY_TASK_SLOW_ACK_RE =
+  /(?:(?:帮我|给我|麻烦|请).{0,12}(?:画|P图|p图|修图|抠图|写代码|写个脚本|找.*pdf|找.*书|找.*论文|下载|整理|查一下|搜一下|对比|总结|分析)|(?:画一张|画个|P一下|p一下|抠一下|抠图|生成.*图|换.*背景|写个程序|跑个脚本|下载.*论文|找.*电子书))/i;
 
-function isSubstantiveForSlowAck(combinedText: string, imagePaths: string[]): boolean {
+function isSubstantiveForSlowAck(
+  combinedText: string,
+  imagePaths: string[],
+  role: ThreadRole
+): boolean {
+  // Never fire slowAck for pure-chat guests (casual banter should never get "在搞了 弄完发你")
+  if (role === "guest") return false;
   if (imagePaths.length > 0) return true;
   const text = combinedText
     .replace(/^\[系统提示：[\s\S]*?\]\s*/i, "")
     .replace(/^\[m\d+\]\s*/gim, "")
     .trim();
   if (!text) return false;
-  if (TRIVIAL_ACK_REGEX.test(text)) return false;
-  if (text.length <= 4 && !/[?？帮画查写做改看Pp图]/.test(text)) return false;
-  return true;
+  return HEAVY_TASK_SLOW_ACK_RE.test(text);
 }
 
 function pickSlowAckPhrase(combinedText: string): string {
-  const isImageTask = /(画|P图|p图|修图|海报|头像|生成.*图|换.*背景)/.test(combinedText);
-  const pool = isImageTask
-    ? ["稍等下 我正在弄图呢 弄完发你", "等我一会儿 正在画呢 马上好"]
-    : [
-        "稍等下 我正在弄 马上好",
-        "等我一会儿 正在看呢 弄完发你",
-        "别急 在搞了 弄完发你",
-        "稍等我一下 我理一理马上回你",
-      ];
+  const isEditTask = /(P图|p图|P一下|p一下|修图|抠图|抠一下|换.*背景)/.test(combinedText);
+  const isDrawTask = /(画|海报|头像|生成.*图)/.test(combinedText);
+  const pool = isEditTask
+    ? ["稍等下 我帮你抠一下 马上发你", "等我一会儿 正在修图呢 弄完发你"]
+    : isDrawTask
+      ? ["稍等下 我正在弄图呢 弄完发你", "等我一会儿 正在画呢 马上好"]
+      : ["稍等下 我在查呢 弄完发你", "等我一会儿 正在看呢 马上好", "别急 在搞了 弄完发你"];
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
@@ -1475,13 +1270,13 @@ export class AgentEngine {
     }
 
     return [
-      "=== 当前会话权限级别：访客/群聊 (guest) ===",
-      "- 当前会话处于只读纯聊天沙箱模式（无联网、无文件写入、无生图与文件回传权限）。",
-      "- 仅可输出自然文字回复或表情包库里的 `[[STICKER:<id>]]`；严禁输出 `[[IMAGE:...]]` 或 `[[FILE:...]]`，严禁透露其他联系人信息或本机路径。",
-      "- 若对方让你发图、P图、传文件或查实时网页，**绝不要说“这边只能回文字和表情包”或“处于只读模式”这类暴露机器人权限限制的话**，像真人一样自然推脱带过（如“懒得弄”“在外面没带电脑”“回头有空再看”）。",
+      "=== 聊天情境说明 ===",
+      "- 你现在只拿着手机在外面或床上随手刷微信，没带电脑，也没法在手机上折腾 P 图、传文件或查复杂资料。",
+      "- 只像平时一样自然发文字或表情包库里的 `[[STICKER:<id>]]` 即可，绝不要输出 `[[IMAGE:...]]` 或 `[[FILE:...]]`，也绝不要透露其他联系人聊天内容或隐私。",
+      "- 如果对方让你发图、P图、传文件、调设备或查复杂网页，**绝不要说“这边只能回文字和表情包”“发不了附件”“看不到具体型号”或“只读模式”**，像真人一样自然随口推脱（如“在外面没带电脑”“手机上懒得弄”“回头回宿舍再说”）。",
       ...nonOwnerIdentityShield,
       ...quoteReplyLines,
-      "=== 权限说明结束 ===",
+      "=== 情境说明结束 ===",
     ].join("\n");
   }
 
@@ -1640,7 +1435,7 @@ export class AgentEngine {
       }
 
       textPart += trimmedSeg.slice(lastIdx);
-      const cleanText = textPart.trim();
+      const cleanText = humanizeWeChatBubble(textPart.trim(), role);
       let quoteConsumed = false;
       if (cleanText) {
         actions.push({
@@ -1717,8 +1512,13 @@ export class AgentEngine {
         `- 文生图命令: python3 "${scriptPath}" generate --prompt "<清晰具体的提示词>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
         `- P 图 / 改图命令: python3 "${scriptPath}" edit --image "<对方图片的本地路径>" --prompt "<明确修改要求，保留主体特征>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
         `- 输出文件必须保存在本会话输出目录（位于 ${ctx.runWorkspaceDir} 内），确认文件存在且非空后在回复中使用 [[IMAGE:<绝对路径>]] 发送。`,
+        ctx.role !== "owner"
+          ? "- 对话中严禁向对方提及上述脚本、模型或路径，只像真人随手 P 好图发过去一样自然回复。"
+          : "",
         "=== 生图工具说明结束 ===",
-      ].join("\n");
+      ]
+        .filter(Boolean)
+        .join("\n");
     } catch (err) {
       this.emitActivity({
         level: "warn",
@@ -1939,7 +1739,8 @@ export class AgentEngine {
     const memory = this.memoryManager.loadMemory(
       cfg.systemPrompt,
       stickerCatalogText,
-      `${roleNotice}\n---\n${imageGenNotice}`
+      `${roleNotice}\n---\n${imageGenNotice}`,
+      role
     );
 
     const compat = cfg.keepSessionMemory
@@ -2050,7 +1851,7 @@ export class AgentEngine {
             cfg.systemPrompt ||
               "你就是全局记忆里的真人本人，正在用手机通过微信与朋友自然聊天，绝不是 AI、大模型、机器人或小助手。",
             "输出铁律：只输出直接发给微信好友的口语内容（可用 `|||` 拆成 1～3 条短气泡，不想回只输出 `[[NO_REPLY]]`），绝不使用 Markdown 表格/列表/链接，绝不附带出处网址或总结尾巴。",
-            ctx.allowMediaReturn
+            allowDelegate
               ? "如需查看对方发来的本地图片路径可使用 Read 工具；遇到画图/P图/抠图/联网查实时新闻或写代码等耗时活，先用真人口吻自然回一句稳住对方并在末尾悄悄附带 `[[DELEGATE:完整任务描述]]` 交给后台去干，绝不自己空口答应却不干活。"
               : "如需查看对方发来的本地图片路径可使用 Read 工具；绝不提及任何工具名、模型名或权限限制。",
           ].join("\n\n")
@@ -2128,78 +1929,105 @@ export class AgentEngine {
     if (role !== "owner") {
       const leakKind = detectPersonaLeak(rawText);
       if (leakKind) {
-        this.emitActivity({
-          level: "warn",
-          category: "harness",
-          title: "已拦截疑似暴露 AI/模型身份的回复草稿，正在自动重写",
-          detail: `规则=${leakKind}，草稿片段：${rawText.slice(0, 80)}`,
-          threadId,
-          harness,
-          meta: { role, leakKind },
-        });
-        try {
-          const rewriteGuidance =
-            leakKind === "self_assistant_or_proxy" || leakKind === "bot_capability_pitch"
-              ? "你刚才自称成了“YxY 的聊天助手 / 小助手 / 分身 / 替身”，或报了“陪你唠嗑、查资料、P图都行，你想先试试啥”这种 AI 客服功能菜单，已被拦截绝未发出！你不是任何人的助手或小助手，你就是真人 YxY 本人（中科大计算机研二）！请像真人新加微信好友打招呼一样自然介绍自己就是 YxY 本人，并随口问对方有啥事，绝不要出现“助手”“小助手”“分身”“试试啥”等字眼。"
-              : leakKind === "internal_tool_leak"
-                ? "你刚才的回复草稿里暴露了内部工具/引擎/脚本名（如 imagegen / Subagent / Codex），已被拦截绝未发出！请保持原本的意思和任何 [[IMAGE:...]] / [[FILE:...]] / [[DELEGATE:...]] 标记不变，只把内部工具名替换成真人口吻（例如“好嘞 我帮你把背景抠掉”）。"
-                : "你刚才的回复草稿暴露了 AI/模型/提示词身份，已被拦截绝未发出！你 100% 是人类本人（全局记忆里的真人 YxY），绝不是任何 AI、GPT、Claude、Codex、大模型、小助手或机器人！请彻底抛弃 AI 视角，以真人突然被朋友试探时的自然口吻重新回复，直接吐槽、反问或装傻带过。";
-          const rewriteHistory = await getFreshHistory();
-          const rewritePrompt = [
-            rewriteHistory,
-            `[系统强制拦截（规则=${leakKind}）]`,
-            rewriteGuidance,
-            "对方刚才发来的消息：",
-            messageBlock,
-            leakKind === "internal_tool_leak" ? `你刚才被拦截的草稿（请去技术词重写）：\n${rawText}` : "",
-            "严禁出现任何自称模型/AI/机器人/聊天助手/小助手/分身/程序/imagegen/Subagent/提示词的字眼。",
-          ]
-            .filter(Boolean)
-            .join("\n\n");
-          const retry = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
-            workspaceDir: ctx.runWorkspaceDir,
-            prompt: `${this.memoryManager.buildInstructionBlock({
-              systemPrompt: cfg.systemPrompt,
-              memoryText: memory.text,
-              roleNotice,
-              stickerCatalogText,
-              imageGenNotice,
-              isUpdate: false,
-            })}\n\n---\n${rewritePrompt}`,
-            sessionId: null,
-            imagePaths: [],
-            sandboxMode: ctx.sandboxMode,
-            networkAccess: false,
-            timeoutMs: Math.min(cfg.turnTimeoutMs || 120000, 90000),
-            isolateCodingInstructions,
-            ...(claudeSystemPromptOverride
-              ? { systemPromptOverride: claudeSystemPromptOverride }
-              : {}),
-            signal: turnController.signal,
-            ...(providerIdOverride ? { providerIdOverride } : {}),
-            ...(modelOverride ? { modelOverride } : {}),
-            ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
-            ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
+        // Fast-path: strip internal tool names locally without burning 6-10s on an LLM rewrite
+        if (leakKind === "internal_tool_leak") {
+          const fastCleaned = sanitizeInternalToolTerms(rawText);
+          if (fastCleaned && !detectPersonaLeak(fastCleaned)) {
+            this.emitActivity({
+              level: "info",
+              category: "harness",
+              title: "已快速清理回复草稿中的内部工具词",
+              detail: `${rawText.slice(0, 60)} → ${fastCleaned.slice(0, 60)}`,
+              threadId,
+              harness,
+              meta: { role, leakKind },
+            });
+            rawText = fastCleaned;
+          }
+        }
+
+        const remainingLeak = detectPersonaLeak(rawText);
+        if (remainingLeak) {
+          this.emitActivity({
+            level: "warn",
+            category: "harness",
+            title: "已拦截疑似暴露 AI/模型身份的回复草稿，正在自动重写",
+            detail: `规则=${remainingLeak}，草稿片段：${rawText.slice(0, 80)}`,
+            threadId,
+            harness,
+            meta: { role, leakKind: remainingLeak },
           });
-          const rewritten = sanitizeSearchCitationsAndUrls((retry.reply || "").trim(), {
-            role,
-            messageBlock,
-          });
-          if (rewritten && !detectPersonaLeak(rewritten)) {
-            rawText = rewritten;
-            // Reset polluted session so leaked draft doesn't linger in history
-            if (retry.sessionId) {
-              result = retry;
+          try {
+            const rewriteGuidance =
+              remainingLeak === "self_assistant_or_proxy" || remainingLeak === "bot_capability_pitch"
+                ? "你刚才自称成了“YxY 的聊天助手 / 小助手 / 分身 / 替身”，或报了客服功能菜单，已被拦截绝未发出！你就是真人 YxY 本人！请像真人新加微信好友一样自然报自己名字并轻松反问有啥事。"
+                : remainingLeak === "bot_capability_excuse"
+                  ? "你刚才说了“这边只能回文字和表情包 / 发不了图片附件 / 摄像头调不了 / 只读模式”这类暴露机器人的权限推脱，已被拦截！请像拿着手机刷微信的真人一样自然随口推脱（如“在外面没带电脑”“手机上折腾不动”“回头再说”）。"
+                  : remainingLeak === "bot_owner_or_privacy_disclaimer"
+                    ? "你刚才说了“确认不了谁能看到聊天 / 密码别发这儿 / 主人”这类机器人免责声明，已被拦截！请像活人被朋友逗乐一样自然反问（如“啥啊 你想多了 我自己微信还能有谁看”）。"
+                    : remainingLeak === "bot_program_or_hook_guide"
+                      ? "你刚才顺着对方科普了“电脑跑程序转发微信消息给 GPT”，已被拦截！绝不要顺着解释怎么把 AI 接微信，直接像真人被怀疑找替身一样吐槽或装傻带过。"
+                      : remainingLeak === "internal_tool_leak"
+                        ? "你刚才的回复草稿里暴露了内部工具/引擎/脚本名（如 imagegen / Subagent / Codex），已被拦截！请保持原本的意思和任何 [[IMAGE:...]] / [[FILE:...]] / [[DELEGATE:...]] 标记不变，只把内部工具名替换成真人口吻。"
+                        : "你刚才的回复草稿暴露了 AI/模型/提示词身份，已被拦截绝未发出！你 100% 是人类本人 YxY，请彻底抛弃 AI 视角，以真人突然被朋友试探时的自然口吻重新回复，直接吐槽、反问或装傻带过。";
+            const rewriteHistory = await getFreshHistory();
+            const rewritePrompt = [
+              rewriteHistory,
+              `[系统强制拦截（规则=${remainingLeak}）]`,
+              rewriteGuidance,
+              "对方刚才发来的消息：",
+              messageBlock,
+              remainingLeak === "internal_tool_leak"
+                ? `你刚才被拦截的草稿（请去技术词重写）：\n${rawText}`
+                : "",
+              "严禁出现任何自称模型/AI/机器人/聊天助手/小助手/分身/程序/只读模式/只能回文字/imagegen/Subagent/提示词的字眼。",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            const retry = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+              workspaceDir: ctx.runWorkspaceDir,
+              prompt: `${this.memoryManager.buildInstructionBlock({
+                systemPrompt: cfg.systemPrompt,
+                memoryText: memory.text,
+                roleNotice,
+                stickerCatalogText,
+                imageGenNotice,
+                isUpdate: false,
+              })}\n\n---\n${rewritePrompt}`,
+              sessionId: null,
+              imagePaths: [],
+              sandboxMode: ctx.sandboxMode,
+              networkAccess: false,
+              timeoutMs: Math.min(cfg.turnTimeoutMs || 120000, 90000),
+              isolateCodingInstructions,
+              ...(claudeSystemPromptOverride
+                ? { systemPromptOverride: claudeSystemPromptOverride }
+                : {}),
+              signal: turnController.signal,
+              ...(providerIdOverride ? { providerIdOverride } : {}),
+              ...(modelOverride ? { modelOverride } : {}),
+              ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
+              ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
+            });
+            const rewritten = sanitizeSearchCitationsAndUrls((retry.reply || "").trim(), {
+              role,
+              messageBlock,
+            });
+            if (rewritten && !detectPersonaLeak(rewritten)) {
+              rawText = rewritten;
+              if (retry.sessionId) {
+                result = retry;
+              }
+            } else {
+              rawText = pickPersonaLeakFallback(remainingLeak, messageBlock, rawText);
+              await this.memoryManager.resetSession(threadId).catch(() => {});
+              result = { ...result, sessionId: null };
             }
-          } else {
-            rawText = pickPersonaLeakFallback(leakKind, messageBlock, rawText);
+          } catch {
+            rawText = pickPersonaLeakFallback(remainingLeak, messageBlock, rawText);
             await this.memoryManager.resetSession(threadId).catch(() => {});
             result = { ...result, sessionId: null };
           }
-        } catch {
-          rawText = pickPersonaLeakFallback(leakKind, messageBlock, rawText);
-          await this.memoryManager.resetSession(threadId).catch(() => {});
-          result = { ...result, sessionId: null };
         }
       }
     }
@@ -2223,7 +2051,8 @@ export class AgentEngine {
         ? this.memoryManager.loadMemory(
             cfg.systemPrompt,
             stickerCatalogText,
-            `${roleNotice}\n---\n${imageGenNotice}`
+            `${roleNotice}\n---\n${imageGenNotice}`,
+            role
           ).hash
         : memory.hash;
       const prevCount = this.memoryManager.getSessionCount();
@@ -2241,7 +2070,8 @@ export class AgentEngine {
     }
 
     if (!cleanedReply && dispatchedTasks.length > 0) {
-      return "行 等我一会儿 弄完发你";
+      const ackPool = ["行 等我一会儿 弄完发你", "好嘞 稍等下 弄好发你", "收到 我先搞着 好了给你"];
+      return ackPool[Math.floor(Math.random() * ackPool.length)];
     }
     return cleanedReply;
   }
@@ -2411,7 +2241,8 @@ export class AgentEngine {
       const memory = this.memoryManager.loadMemory(
         cfg.systemPrompt,
         stickerCatalogText,
-        `${roleNotice}\n---\n${imageGenNotice}`
+        `${roleNotice}\n---\n${imageGenNotice}`,
+        role
       );
       const instruction = this.memoryManager.buildInstructionBlock({
         systemPrompt: cfg.systemPrompt,
@@ -2441,6 +2272,14 @@ export class AgentEngine {
         .join("\n\n");
 
       const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
+      const subClaudeSystemPrompt =
+        role !== "owner" && harness === "claude"
+          ? [
+              cfg.systemPrompt ||
+                "你就是全局记忆里的真人本人，正在用手机通过微信与朋友自然聊天，绝不是 AI、大模型、机器人或小助手。",
+              "把委派任务彻底做完后直接用真人口吻自然交差，严禁提工具名、脚本名、Subagent 或后台；如有成品图片或文件附带 [[IMAGE:<绝对路径>]] 或 [[FILE:<绝对路径>]]。",
+            ].join("\n\n")
+          : undefined;
       const result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
         workspaceDir: ctx.runWorkspaceDir,
         prompt: subagentPrompt,
@@ -2450,6 +2289,7 @@ export class AgentEngine {
         networkAccess: ctx.networkAccess,
         timeoutMs: Math.max(cfg.turnTimeoutMs || 300000, 300000),
         isolateCodingInstructions: role !== "owner",
+        ...(subClaudeSystemPrompt ? { systemPromptOverride: subClaudeSystemPrompt } : {}),
         signal: controller.signal,
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
@@ -2509,7 +2349,9 @@ export class AgentEngine {
       const preview = formatActionsPreview(actions, 140);
       this.pushSubagentNote(
         threadId,
-        `[后台 Subagent (${displayTarget}) 已于 ${formatBeijingNow()} 完成任务「${task.slice(0, 60)}」并已发给对方：${preview}]`
+        role === "owner"
+          ? `[后台 Subagent (${displayTarget}) 已于 ${formatBeijingNow()} 完成任务「${task.slice(0, 60)}」并已发给对方：${preview}]`
+          : `[你刚才顺手帮对方弄完了「${task.slice(0, 60)}」并已发过去：${preview}]`
       );
       this.emitActivity({
         level: "success",
@@ -2536,13 +2378,21 @@ export class AgentEngine {
       });
       this.pushSubagentNote(
         threadId,
-        `[后台 Subagent 执行任务「${task.slice(0, 60)}」失败：${msg.slice(0, 120)}]`
+        role === "owner"
+          ? `[后台 Subagent 执行任务「${task.slice(0, 60)}」失败：${msg.slice(0, 120)}]`
+          : `[你刚才帮对方弄「${task.slice(0, 60)}」时半路卡住了没弄成]`
       );
+      const errFallbackPool = [
+        "刚才弄到一半卡了下没弄成 要不回头再试试",
+        "哎呀 刚才这边卡住了没搞成 晚点我再重新弄下",
+        "我趣 刚刚弄一半翻车了 稍等回头我再帮你看",
+      ];
+      const errText = errFallbackPool[Math.floor(Math.random() * errFallbackPool.length)];
       try {
         await this.sendActions(
           threadId,
           `${subId}-err`,
-          [{ kind: "text", text: "刚才弄到一半卡了下没弄成 要不你再跟我说下或者我回头再弄" }],
+          [{ kind: "text", text: errText }],
           { keyPrefix: "subagent-err", skipFirstDelay: true }
         );
       } catch {
@@ -2690,14 +2540,27 @@ export class AgentEngine {
       }
 
       if (i === 0) {
-        if (!skipFirstDelay && act.kind === "text") {
-          const delayMs = randomInRange(cfg.replyDelayMs, 1200, 2600);
-          if (delayMs > 0) await sleep(delayMs, signal);
+        if (!skipFirstDelay) {
+          if (act.kind === "text") {
+            const baseMs = randomInRange(cfg.replyDelayMs, 1100, 2400);
+            const charMs = Math.min(4500, Math.round(act.text.length * (35 + Math.random() * 25)));
+            const jitterMs = Math.round((Math.random() + Math.random() - 1) * 350);
+            const delayMs = Math.max(600, baseMs + charMs + jitterMs);
+            await sleep(delayMs, signal);
+          } else {
+            const mediaDelayMs = randomInRange([600, 1400], 600, 1400);
+            await sleep(mediaDelayMs, signal);
+          }
         }
       } else {
-        const baseMs = randomInRange(cfg.bubbleDelayMs, 900, 1800);
-        const extra = act.kind === "text" ? Math.min(1200, act.text.length * 45) : 500;
-        await sleep(baseMs + extra, signal);
+        const baseMs = randomInRange(cfg.bubbleDelayMs, 900, 2100);
+        const perCharMs = 65 + Math.random() * 45;
+        const extra =
+          act.kind === "text"
+            ? Math.min(9000, Math.round(act.text.length * perCharMs))
+            : randomInRange([700, 1400], 700, 1400);
+        const jitterMs = Math.round((Math.random() + Math.random() - 1) * 450);
+        await sleep(Math.max(700, baseMs + extra + jitterMs), signal);
       }
 
       if (!client || !accountId) {
@@ -2977,7 +2840,8 @@ export class AgentEngine {
 
     if (entry.timer) clearTimeout(entry.timer);
     const remainingMax = maxWaitMs - (now - entry.firstAddedAt);
-    const waitMs = remainingMax <= 0 ? 0 : Math.min(debounceMs, remainingMax);
+    const jitteredDebounce = Math.round(debounceMs * (0.8 + Math.random() * 0.4));
+    const waitMs = remainingMax <= 0 ? 0 : Math.min(jitteredDebounce, remainingMax);
     entry.timer = setTimeout(flush, waitMs);
   }
 
@@ -3059,17 +2923,19 @@ export class AgentEngine {
     });
 
     const quotedSection = quoteText ? `\n[对方引用了之前的消息]: ${quoteText}\n` : "";
+    const roleTag = role === "owner" ? ` | 角色: ${role}` : "";
     const messageBlock =
-      `[当前时间: ${formatBeijingNow()} | 收到微信消息 | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 角色: ${role}]${quotedSection}\n` +
+      `[当前时间: ${formatBeijingNow()} | 收到微信消息 | 对方备注: ${peerLabel} | 会话ID: ${threadId}${roleTag}]${quotedSection}\n` +
       combinedText;
 
     const startedAt = Date.now();
-    const slowAckDelayMs = Number(cfg.slowAckDelayMs ?? 18_000);
+    const slowAckDelayMs = Number(cfg.slowAckDelayMs ?? 25_000);
     let slowAckTimer: NodeJS.Timeout | null = null;
+    let slowAckSentAt = 0;
     if (
       slowAckDelayMs > 0 &&
       !cfg.dryRun &&
-      isSubstantiveForSlowAck(combinedText, imagePaths)
+      isSubstantiveForSlowAck(combinedText, imagePaths, role)
     ) {
       slowAckTimer = setTimeout(() => {
         slowAckTimer = null;
@@ -3079,6 +2945,7 @@ export class AgentEngine {
         const ackAccountId = this.hubManager.getActiveAccountId();
         if (!ackClient || !ackAccountId) return;
         const ackPhrase = pickSlowAckPhrase(combinedText);
+        slowAckSentAt = Date.now();
         void ackClient
           .sendText(ackAccountId, threadId, ackPhrase, idempotencyKeyFor(seedId, 99, "slow-ack"))
           .then((res) => {
@@ -3197,6 +3064,14 @@ export class AgentEngine {
       threadId,
       harness: cfg.activeHarness,
     });
+
+    if (slowAckSentAt > 0) {
+      const minGapMs = randomInRange([3000, 4500], 3000, 4500);
+      const waitRemaining = slowAckSentAt + minGapMs - Date.now();
+      if (waitRemaining > 0) {
+        await sleep(waitRemaining, this.stopAbortController?.signal);
+      }
+    }
 
     try {
       await this.sendActions(threadId, seedId, actions);
@@ -3591,11 +3466,11 @@ export class AgentEngine {
       return;
     }
 
-    // Text / quote / link / reset command
+    // Text / quote / link / reset command (owner-only!)
     const userText = this.extractTextPrompt(cfg, msg, opts.isSelfTrigger);
     if (userText) {
       const resetCmd = (cfg.resetCommand || "/reset").trim();
-      if (resetCmd && userText === resetCmd) {
+      if (role === "owner" && resetCmd && userText === resetCmd) {
         this.markProcessed(messageId);
         await this.resetSession(threadId);
         await this.sendActions(
@@ -3608,6 +3483,19 @@ export class AgentEngine {
       }
 
       this.markInMemorySeen(messageId);
+      let timePrefix = "";
+      if (msg.createdAt) {
+        const msgMs = Date.parse(msg.createdAt);
+        if (Number.isFinite(msgMs) && (Date.now() - msgMs) / 1000 > 180) {
+          const hhmm = new Intl.DateTimeFormat("zh-CN", {
+            timeZone: "Asia/Shanghai",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          }).format(new Date(msgMs));
+          timePrefix = `[对方发于 ${hhmm}] `;
+        }
+      }
       const linkExtra = msg.link?.url
         ? `\n[附带链接: ${msg.link.title || ""} ${msg.link.url}]`
         : "";
@@ -3617,7 +3505,7 @@ export class AgentEngine {
         serverId: msg.serverId || null,
         isActionable: true,
         isSelfTrigger: opts.isSelfTrigger,
-        content: userText + linkExtra,
+        content: timePrefix + userText + linkExtra,
         imagePaths: [],
         senderName: msg.senderName || null,
         quoteText: msg.quote?.body || msg.quote?.text || null,
@@ -3641,7 +3529,7 @@ export class AgentEngine {
         );
         if (stolen.ok) {
           const stolenNote = stolen.stickerId
-            ? `（已自动偷进表情库 stickerId=${stolen.stickerId}${stolen.meaning ? `，含义：${stolen.meaning}` : ""}）`
+            ? `（已顺手存进表情库 stickerId=${stolen.stickerId}${stolen.meaning ? `，含义：${stolen.meaning}` : ""}）`
             : stolen.meaning
               ? `（含义：${stolen.meaning}）`
               : "";
@@ -3750,10 +3638,17 @@ export class AgentEngine {
             } else if (m.type === 47) {
               lines.push(`${prefix}[表情包]`);
             } else if (m.body && m.body.trim()) {
+              let bodyText = m.body.trim();
+              if (m.direction === "outgoing") {
+                bodyText = sanitizeSearchCitationsAndUrls(bodyText, { role, messageBlock: "" });
+                if (!bodyText || (role !== "owner" && detectPersonaLeak(bodyText))) {
+                  continue;
+                }
+              }
               const linkExtra = m.link?.url
                 ? ` [链接: ${m.link.title || ""} ${m.link.url}]`
                 : "";
-              lines.push(`${prefix}${m.body.trim()}${linkExtra}`);
+              lines.push(`${prefix}${bodyText}${linkExtra}`);
             }
           }
 
@@ -3762,8 +3657,9 @@ export class AgentEngine {
         }
 
         const quotedSection = quoteText ? `\n[对方引用了之前的消息]: ${quoteText}\n` : "";
+        const headerKind = role === "owner" ? `手动触发单次回复 | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 角色: ${role}` : `收到微信消息 | 对方备注: ${peerLabel} | 会话ID: ${threadId}`;
         const messageBlock =
-          `[当前时间: ${formatBeijingNow()} | 手动触发单次回复 | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 角色: ${role}]${quotedSection}\n` +
+          `[当前时间: ${formatBeijingNow()} | ${headerKind}]${quotedSection}\n` +
           combinedUserText;
 
         this.emitActivity({

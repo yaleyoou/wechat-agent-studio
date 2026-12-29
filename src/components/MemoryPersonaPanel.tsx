@@ -1,15 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  BookOpenText,
   ChevronDown,
-  ChevronRight,
   Columns2,
-  FileCode2,
   Loader2,
   Plus,
   RotateCcw,
   Save,
-  Sparkles,
 } from "lucide-react";
 import type { AgentConfig } from "@shared/types";
 
@@ -22,24 +18,30 @@ interface MemoryPersonaPanelProps {
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
-const SNIPPETS: Array<{ label: string; template: string }> = [
+type DocTab = "memory" | "prompt";
+
+const SNIPPETS: Array<{ label: string; desc: string; template: string }> = [
   {
-    label: "+ 添加联系人备注",
+    label: "联系人备注",
+    desc: "记录称呼、偏好与禁忌",
     template:
       "\n### 联系人备注：[姓名 / wxid]\n- 关系：\n- 称呼习惯：\n- 聊天偏好与禁忌：\n",
   },
   {
-    label: "+ 添加口头禅",
+    label: "口头禅与语气",
+    desc: "常用表达与断句习惯",
     template:
       "\n### 常用口头禅与语气\n- 常见表达：嗯嗯 / 哈哈 / 行呀 / 晚点看\n- 标点习惯：少用句号，多用自然短句分段\n",
   },
   {
-    label: "+ 添加近期备忘",
+    label: "近期状态与日程",
+    desc: "让聊天更有真实生活感",
     template:
-      "\n### 近期备忘与日程\n- 本周安排：\n- 正在忙的项目：\n- 回复节奏说明：\n",
+      "\n### 近期状态与备忘\n- 最近在忙：\n- 本周安排：\n- 作息节奏：\n",
   },
   {
-    label: "+ 添加回复边界",
+    label: "聊天边界与禁忌",
+    desc: "不越界的敏感底线",
     template:
       "\n### 边界与禁忌规则\n- 不主动承诺金钱转账、借钱或签署协议\n- 涉及隐私验证码/账号密码一律拒绝并提醒本人确认\n",
   },
@@ -48,11 +50,11 @@ const SNIPPETS: Array<{ label: string; template: string }> = [
 function renderSimpleMarkdown(md: string): React.ReactNode {
   const lines = md.split("\n");
   return (
-    <div className="space-y-1.5 text-[13px] leading-relaxed text-secondary">
+    <div className="space-y-2 text-[14px] leading-[1.75] text-secondary">
       {lines.map((line, i) => {
         if (line.startsWith("### ")) {
           return (
-            <h4 key={i} className="text-[13.5px] font-semibold text-primary pt-2">
+            <h4 key={i} className="text-[14.5px] font-semibold text-primary pt-2.5">
               {line.slice(4)}
             </h4>
           );
@@ -61,7 +63,7 @@ function renderSimpleMarkdown(md: string): React.ReactNode {
           return (
             <h3
               key={i}
-              className="text-[14.5px] font-semibold text-primary pt-3 pb-1 border-b border-hairline"
+              className="text-[15.5px] font-semibold text-primary pt-4 pb-1.5 border-b border-hairline"
             >
               {line.slice(3)}
             </h3>
@@ -69,7 +71,7 @@ function renderSimpleMarkdown(md: string): React.ReactNode {
         }
         if (line.startsWith("# ")) {
           return (
-            <h2 key={i} className="text-[16px] font-bold text-primary pt-2">
+            <h2 key={i} className="text-[18px] font-bold text-primary pt-2">
               {line.slice(2)}
             </h2>
           );
@@ -78,7 +80,7 @@ function renderSimpleMarkdown(md: string): React.ReactNode {
           return (
             <blockquote
               key={i}
-              className="pl-3 py-0.5 border-l-2 border-indigo-500/50 text-muted italic"
+              className="pl-3.5 py-1 border-l-2 border-[var(--accent-border)] text-muted italic text-[13.5px]"
             >
               {line.slice(2)}
             </blockquote>
@@ -86,8 +88,8 @@ function renderSimpleMarkdown(md: string): React.ReactNode {
         }
         if (line.trim().startsWith("- ") || line.trim().startsWith("* ")) {
           return (
-            <div key={i} className="flex items-start gap-2 pl-2">
-              <span className="text-indigo-400 mt-1.5 w-1.5 h-1.5 rounded-full bg-indigo-400/70 shrink-0" />
+            <div key={i} className="flex items-start gap-2.5 pl-1.5">
+              <span className="mt-2.5 w-1.5 h-1.5 rounded-full bg-[var(--accent)] opacity-70 shrink-0" />
               <span>{line.trim().slice(2)}</span>
             </div>
           );
@@ -113,14 +115,16 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   onUpdateAgentConfig,
   onNotify,
 }) => {
+  const [activeDoc, setActiveDoc] = useState<DocTab>("memory");
   const [draft, setDraft] = useState(memoryText);
   const [promptDraft, setPromptDraft] = useState(agentConfig.systemPrompt || "");
   const [splitPreview, setSplitPreview] = useState(false);
-  const [promptExpanded, setPromptExpanded] = useState(false);
+  const [snippetMenuOpen, setSnippetMenuOpen] = useState(false);
   const [savingMemory, setSavingMemory] = useState(false);
   const [savingPrompt, setSavingPrompt] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const snippetMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSavedMemoryRef = useRef(memoryText);
   const lastSavedPromptRef = useRef(agentConfig.systemPrompt || "");
 
@@ -150,6 +154,28 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     return () => onDirtyChange(false);
   }, [onDirtyChange]);
 
+  // Close snippet dropdown on outside click / Escape
+  useEffect(() => {
+    if (!snippetMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        snippetMenuRef.current &&
+        !snippetMenuRef.current.contains(e.target as Node)
+      ) {
+        setSnippetMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSnippetMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [snippetMenuOpen]);
+
   const handleSaveMemoryClick = useCallback(async () => {
     if (savingMemory) return;
     setSavingMemory(true);
@@ -167,7 +193,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     try {
       await onUpdateAgentConfig({ systemPrompt: promptDraft });
       lastSavedPromptRef.current = promptDraft;
-      onNotify("success", "已保存高级 System Prompt");
+      onNotify("success", "已保存系统提示词");
     } finally {
       setSavingPrompt(false);
     }
@@ -179,10 +205,10 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         if (isMemoryDirty) {
-          handleSaveMemoryClick();
+          void handleSaveMemoryClick();
         }
         if (isPromptDirty) {
-          handleSavePromptClick();
+          void handleSavePromptClick();
         }
       }
     };
@@ -191,6 +217,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   }, [isMemoryDirty, isPromptDirty, handleSaveMemoryClick, handleSavePromptClick]);
 
   const insertSnippet = (snippet: string) => {
+    setSnippetMenuOpen(false);
     const el = textareaRef.current;
     if (!el) {
       setDraft((prev) => `${prev.trimEnd()}\n${snippet}`);
@@ -207,55 +234,121 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     });
   };
 
-  const stats = useMemo(() => {
+  const memoryStats = useMemo(() => {
     const chars = draft.length;
     const lines = draft ? draft.split("\n").length : 0;
     return { chars, lines };
   }, [draft]);
 
+  const promptStats = useMemo(() => {
+    const chars = promptDraft.length;
+    const lines = promptDraft ? promptDraft.split("\n").length : 0;
+    return { chars, lines };
+  }, [promptDraft]);
+
+  const activeDirty = activeDoc === "memory" ? isMemoryDirty : isPromptDirty;
+  const activeSaving = activeDoc === "memory" ? savingMemory : savingPrompt;
+
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full bg-canvas">
-      {/* Header with macOS drag strip */}
-      <header className="min-h-[54px] px-6 py-2 border-b border-hairline flex items-center justify-between gap-4 titlebar-drag shrink-0">
-        <div className="no-drag flex items-center gap-2.5 min-w-0">
-          <BookOpenText className="w-4 h-4 text-indigo-400 shrink-0" />
-          <h2 className="text-[14.5px] font-semibold text-primary">
-            全局记忆与人设
-          </h2>
-          <span className="px-2 py-0.5 rounded bg-surface-2 border border-hairline text-[11px] font-mono text-muted">
-            memory.md
-          </span>
-          {isMemoryDirty && (
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[11px] font-medium">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-              <span>未保存</span>
-            </span>
-          )}
+      {/* Unified 52px Header */}
+      <header className="page-header px-6 border-b border-hairline flex items-center justify-between gap-4 titlebar-drag">
+        <div className="no-drag flex items-center gap-3 min-w-0">
+          <div className="studio-segment">
+            <button
+              type="button"
+              data-active={activeDoc === "memory"}
+              onClick={() => setActiveDoc("memory")}
+              className="studio-segment-item !py-1 !px-3 !text-[13px]"
+            >
+              <span>全局记忆</span>
+              {isMemoryDirty && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                  title="有未保存更改"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              data-active={activeDoc === "prompt"}
+              onClick={() => setActiveDoc("prompt")}
+              className="studio-segment-item !py-1 !px-3 !text-[13px]"
+            >
+              <span>系统提示词</span>
+              {isPromptDirty && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                  title="有未保存更改"
+                />
+              )}
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0 no-drag">
-          <span className="text-[11.5px] font-mono text-faint hidden sm:inline">
-            {stats.chars.toLocaleString()} 字 · {stats.lines} 行
-          </span>
+          {activeDoc === "memory" && (
+            <>
+              {/* Insert Template Dropdown */}
+              <div className="relative" ref={snippetMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setSnippetMenuOpen((v) => !v)}
+                  className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                >
+                  <Plus className="w-3.5 h-3.5 text-accent" />
+                  <span>插入模板</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-muted" />
+                </button>
 
-          <button
-            type="button"
-            onClick={() => setSplitPreview((v) => !v)}
-            className={`studio-btn px-2.5 py-1.5 text-[12px] border ${
-              splitPreview
-                ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-400"
-                : "studio-btn-secondary"
-            }`}
-          >
-            <Columns2 className="w-3.5 h-3.5" />
-            <span>{splitPreview ? "关闭预览" : "分栏预览"}</span>
-          </button>
+                {snippetMenuOpen && (
+                  <div
+                    className="absolute right-0 top-full mt-1.5 w-60 rounded-xl bg-surface border border-strong p-1.5 z-40 animate-fade-up"
+                    style={{ boxShadow: "var(--shadow-modal)" }}
+                  >
+                    {SNIPPETS.map((s) => (
+                      <button
+                        key={s.label}
+                        type="button"
+                        onClick={() => insertSnippet(s.template)}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                      >
+                        <div className="text-[13px] font-medium text-primary">
+                          {s.label}
+                        </div>
+                        <div className="text-[12px] text-muted mt-0.5">
+                          {s.desc}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-          {isMemoryDirty && (
+              <button
+                type="button"
+                onClick={() => setSplitPreview((v) => !v)}
+                className={`studio-btn h-8 px-3 text-[12.5px] border ${
+                  splitPreview
+                    ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-accent"
+                    : "studio-btn-secondary"
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span>{splitPreview ? "关闭预览" : "分栏预览"}</span>
+              </button>
+            </>
+          )}
+
+          {activeDirty && (
             <button
               type="button"
-              onClick={() => setDraft(memoryText)}
-              className="studio-btn studio-btn-ghost px-2.5 py-1.5 text-[12px]"
+              onClick={() =>
+                activeDoc === "memory"
+                  ? setDraft(memoryText)
+                  : setPromptDraft(agentConfig.systemPrompt || "")
+              }
+              className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px]"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>还原</span>
@@ -264,136 +357,87 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
           <button
             type="button"
-            onClick={handleSaveMemoryClick}
-            disabled={savingMemory || !isMemoryDirty}
-            className="studio-btn studio-btn-primary px-3.5 py-1.5 text-[12px]"
+            onClick={
+              activeDoc === "memory"
+                ? handleSaveMemoryClick
+                : handleSavePromptClick
+            }
+            disabled={activeSaving || !activeDirty}
+            className="studio-btn studio-btn-primary h-8 px-3.5 text-[12.5px]"
           >
-            {savingMemory ? (
+            {activeSaving ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Save className="w-3.5 h-3.5" />
             )}
             <span>保存</span>
-            <kbd className="ml-0.5 text-[10px] font-mono opacity-80">⌘S</kbd>
+            <kbd className="ml-0.5 text-[12px] font-mono opacity-80">⌘S</kbd>
           </button>
         </div>
       </header>
 
-      {/* Quick Snippet Chips */}
-      <div className="px-6 py-2.5 border-b border-hairline flex items-center gap-2 flex-wrap bg-sidebar/30 shrink-0">
-        <span className="text-[11.5px] text-faint inline-flex items-center gap-1 mr-1">
-          <Sparkles className="w-3 h-3" />
-          <span>快捷插入：</span>
-        </span>
-        {SNIPPETS.map((s) => (
-          <button
-            key={s.label}
-            type="button"
-            onClick={() => insertSnippet(s.template)}
-            className="px-2.5 py-1 rounded-lg bg-surface border border-hairline hover:border-strong text-[11.5px] text-secondary hover:text-primary transition-colors inline-flex items-center gap-1"
+      {/* Main Document Area */}
+      {activeDoc === "memory" ? (
+        <div className="flex-1 min-h-0 flex overflow-hidden relative">
+          <div
+            className={`flex-1 flex flex-col min-w-0 min-h-0 ${
+              splitPreview ? "border-r border-hairline" : ""
+            }`}
           >
-            <Plus className="w-3 h-3 text-indigo-400" />
-            <span>{s.label.replace(/^\+\s*/, "")}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Main Editor + Optional Split Preview */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className={`flex-1 flex flex-col min-w-0 ${splitPreview ? "border-r border-hairline" : ""}`}>
-          <textarea
-            ref={textareaRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            spellCheck={false}
-            placeholder="# 全局记忆与人设&#10;&#10;在这里记录你的身份背景、语气口癖、核心联系人关系与长期备忘。每次 AI 回复与主动聊天都会自动读取这份文档..."
-            className="flex-1 w-full resize-none bg-canvas px-6 py-5 text-[13.5px] leading-7 font-mono text-primary placeholder:text-faint focus:outline-none"
-          />
-        </div>
-
-        {splitPreview && (
-          <div className="w-[46%] overflow-y-auto px-6 py-5 bg-surface/40">
-            <div className="text-[11px] font-mono uppercase tracking-wider text-faint mb-3">
-              Markdown 预览
-            </div>
-            {draft.trim() ? (
-              renderSimpleMarkdown(draft)
-            ) : (
-              <p className="text-[12.5px] text-faint">暂无内容可预览</p>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Collapsible systemPrompt Advanced Editor */}
-      <div className="border-t border-hairline bg-sidebar/50 shrink-0">
-        <button
-          type="button"
-          onClick={() => setPromptExpanded((v) => !v)}
-          className="w-full px-6 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-hover)] transition-colors"
-        >
-          <div className="flex items-center gap-2">
-            {promptExpanded ? (
-              <ChevronDown className="w-4 h-4 text-muted" />
-            ) : (
-              <ChevronRight className="w-4 h-4 text-muted" />
-            )}
-            <FileCode2 className="w-3.5 h-3.5 text-muted" />
-            <span className="text-[12.5px] font-medium text-primary">
-              高级系统提示词（systemPrompt）
-            </span>
-            <span className="text-[11px] font-mono text-faint">
-              {promptDraft.length} 字
-            </span>
-            {isPromptDirty && (
-              <span className="w-2 h-2 rounded-full bg-amber-400" title="未保存修改" />
-            )}
-          </div>
-          <span className="text-[11.5px] text-muted">
-            {promptExpanded ? "收起" : "展开高级编辑"}
-          </span>
-        </button>
-
-        {promptExpanded && (
-          <div className="px-6 pb-4 pt-1 space-y-2.5 animate-fade-up">
-            <p className="text-[11.5px] text-muted">
-              控制 Agent 的底层行为规范、分段发气泡格式（<span className="font-mono">NO_REPLY</span>、表情包调用、朋友圈互动准则等）。修改后立即作用于后续对话轮次。
-            </p>
             <textarea
-              rows={7}
+              ref={textareaRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              spellCheck={false}
+              placeholder="# 全局记忆与人设&#10;&#10;在这里记录你的身份背景、口语习惯、核心联系人关系与近期动态，对话与朋友圈互动都会自动读取。"
+              className={`flex-1 w-full h-full resize-none overflow-y-auto bg-transparent text-[14.5px] leading-[1.85] text-primary placeholder:text-faint focus:outline-none ${
+                splitPreview
+                  ? "px-7 py-6"
+                  : "px-[max(2.5rem,calc(50%-390px))] py-7"
+              }`}
+            />
+          </div>
+
+          {splitPreview && (
+            <div className="w-[46%] overflow-y-auto px-7 py-6 bg-surface/40">
+              <div className="text-[12px] font-medium text-muted mb-3">
+                Markdown 预览
+              </div>
+              {draft.trim() ? (
+                renderSimpleMarkdown(draft)
+              ) : (
+                <p className="text-[13px] text-faint">暂无内容可预览</p>
+              )}
+            </div>
+          )}
+
+          {/* Subtle bottom-right counter */}
+          <div className="pointer-events-none absolute right-5 bottom-3.5 px-2.5 py-1 rounded-full bg-surface/85 backdrop-blur border border-hairline text-[12px] font-mono tabular-nums text-faint">
+            {memoryStats.chars.toLocaleString()} 字 · {memoryStats.lines} 行
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <div className="max-w-[820px] w-full h-full mx-auto px-8 py-6 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-[13px] text-muted leading-relaxed">
+                控制 Agent 的底层聊天规范、多气泡节奏与特殊指令。保存后立即作用于后续对话。
+              </p>
+              <span className="text-[12px] font-mono tabular-nums text-faint shrink-0">
+                {promptStats.chars.toLocaleString()} 字 · {promptStats.lines} 行
+              </span>
+            </div>
+
+            <textarea
               value={promptDraft}
               onChange={(e) => setPromptDraft(e.target.value)}
               spellCheck={false}
               placeholder="输入自定义系统提示词..."
-              className="studio-input w-full px-3.5 py-2.5 text-[12px] leading-6 font-mono resize-y"
+              className="studio-input flex-1 w-full min-h-[420px] px-4 py-3.5 text-[13.5px] leading-7 font-mono resize-none"
             />
-            <div className="flex items-center justify-end gap-2">
-              {isPromptDirty && (
-                <button
-                  type="button"
-                  onClick={() => setPromptDraft(agentConfig.systemPrompt || "")}
-                  className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
-                >
-                  放弃更改
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleSavePromptClick}
-                disabled={savingPrompt || !isPromptDirty}
-                className="studio-btn studio-btn-primary px-3.5 py-1.5 text-[12px]"
-              >
-                {savingPrompt ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>保存 System Prompt</span>
-              </button>
-            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

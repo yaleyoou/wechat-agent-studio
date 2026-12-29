@@ -232,7 +232,7 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
           placeholder={placeholder}
           autoComplete="off"
           spellCheck={false}
-          className="studio-input w-full pl-2.5 pr-12 py-1.5 text-[12px] font-mono truncate"
+          className="studio-input w-full h-9 pl-3 pr-14 text-[13px] font-mono truncate"
         />
 
         <div className="absolute right-1.5 flex items-center gap-0.5">
@@ -273,7 +273,7 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
           >
             <ChevronDown
               className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                open ? "rotate-180 text-indigo-400" : ""
+                open ? "rotate-180 text-accent" : ""
               }`}
             />
           </button>
@@ -296,13 +296,13 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
             className="z-[90] flex flex-col rounded-xl bg-surface border border-strong overflow-hidden animate-fade-up"
           >
             {/* Header / Quick filter indicator */}
-            <div className="px-2.5 py-1.5 border-b border-hairline bg-surface-2/70 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-1.5 text-[10.5px] text-muted min-w-0">
-                <Search className="w-3 h-3 shrink-0 text-faint" />
+            <div className="px-3 py-2 border-b border-hairline bg-surface-2/70 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 text-[12px] text-muted min-w-0">
+                <Search className="w-3.5 h-3.5 shrink-0 text-faint" />
                 <span className="truncate">
                   {isFiltering && filterText.trim()
-                    ? `筛选「${filterText.trim()}」· ${visibleOptions.length} 项`
-                    : `全部模型 · 共 ${sortedOptions.length} 项（可输入筛选）`}
+                    ? `匹配 ${visibleOptions.length} / ${sortedOptions.length}`
+                    : `共 ${sortedOptions.length} 个模型`}
                 </span>
               </div>
               {isFiltering && filterText.trim() && (
@@ -313,9 +313,9 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                     setIsFiltering(false);
                     setFilterText("");
                   }}
-                  className="text-[10.5px] text-indigo-400 hover:underline shrink-0"
+                  className="text-[12px] text-accent hover:underline shrink-0"
                 >
-                  看全部
+                  全部
                 </button>
               )}
             </div>
@@ -331,9 +331,9 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleSelect("")}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[11.5px] flex items-center justify-between gap-2 transition-colors ${
+                  className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 transition-colors ${
                     !trimmedValue
-                      ? "bg-indigo-500/12 text-indigo-400 font-medium"
+                      ? "bg-[var(--accent-soft)] text-accent font-medium"
                       : "text-muted hover:bg-surface-2 hover:text-primary"
                   }`}
                 >
@@ -348,7 +348,7 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleSelect(trimmedValue)}
-                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[11.5px] flex items-center gap-1.5 bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500/18 transition-colors"
+                  className="w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center gap-1.5 bg-[var(--accent-soft)] text-accent hover:brightness-110 transition-colors"
                 >
                   <Sparkles className="w-3 h-3 shrink-0" />
                   <span className="truncate font-mono">
@@ -358,10 +358,10 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
               )}
 
               {visibleOptions.length === 0 ? (
-                <div className="px-2.5 py-4 text-center text-[11.5px] text-faint">
+                <div className="px-3 py-4 text-center text-[12.5px] text-faint">
                   {sortedOptions.length === 0
-                    ? "当前 Provider 暂无缓存模型列表，可直接输入模型 ID 或先在「模型与 Harness」拉取"
-                    : "没有匹配的模型，可直接回车使用自定义输入"}
+                    ? "暂无缓存模型，可直接输入模型 ID"
+                    : "没有匹配的模型，按回车使用自定义输入"}
                 </div>
               ) : (
                 visibleOptions.map((model, idx) => {
@@ -377,9 +377,9 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                       onMouseDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => handleSelect(model)}
-                      className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-mono flex items-center justify-between gap-2 transition-colors ${
+                      className={`w-full px-3 py-2 rounded-lg text-left text-[13px] font-mono flex items-center justify-between gap-2 transition-colors ${
                         isSelected
-                          ? "bg-indigo-500/15 text-indigo-400 font-medium"
+                          ? "bg-[var(--accent-soft)] text-accent font-medium"
                           : isActive
                             ? "bg-surface-2 text-primary"
                             : isSecondary
@@ -389,7 +389,7 @@ export const ModelCombobox: React.FC<ModelComboboxProps> = ({
                     >
                       <span className="truncate">{model}</span>
                       {isSelected && (
-                        <Check className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                        <Check className="w-3.5 h-3.5 shrink-0 text-accent" />
                       )}
                     </button>
                   );

@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import {
   BookOpenText,
   Check,
-  ChevronRight,
   Cpu,
   Loader2,
   MessageSquare,
@@ -68,9 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accounts,
   agentConfig,
   agentState,
-  providers,
   unreadTotal,
-  stickerCount,
   errorLogCount,
   memoryDirty,
   togglingAgent,
@@ -83,6 +80,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editingAccount, setEditingAccount] = useState(false);
   const [accountNameDraft, setAccountNameDraft] = useState("");
   const [savingAccountName, setSavingAccountName] = useState(false);
+
   const activeAccount =
     accounts.find((a) => a.id === hubStatus.activeAccountId) ||
     accounts.find((a) => a.authenticated) ||
@@ -91,15 +89,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isWeChatOnline = Boolean(hubStatus.healthy && activeAccount?.authenticated);
   const isHubUpOnly = Boolean(hubStatus.running && !isWeChatOnline);
-
-  const activeHarness = agentConfig.activeHarness || agentState.activeHarness || "codex";
-  const activeProviderId = agentConfig.activeProviderIds?.[activeHarness];
-  const activeProvider =
-    providers.find((p) => p.id === activeProviderId) ||
-    providers.find((p) => p.harness === activeHarness) ||
-    null;
-  const activeProviderLabel =
-    activeProvider?.name || agentState.activeProviderName || "未配置 Provider";
+  const accountDisplayName = activeAccount
+    ? activeAccount.alias || activeAccount.ownUsername || activeAccount.id
+    : "连接微信账号";
+  const accountInitial = Array.from(accountDisplayName.trim())[0]?.toUpperCase() || "W";
 
   const navItems: Array<{
     id: NavTab;
@@ -110,10 +103,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       id: "chat",
       label: "对话工作台",
-      icon: <MessageSquare className="w-[15px] h-[15px]" />,
+      icon: <MessageSquare className="w-4 h-4" />,
       badge:
         unreadTotal > 0 ? (
-          <span className="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded-full bg-indigo-500/20 text-indigo-400">
+          <span className="min-w-[20px] h-5 px-1.5 text-[11px] font-semibold tabular-nums rounded-full bg-[var(--accent-soft)] text-accent inline-flex items-center justify-center">
             {unreadTotal > 99 ? "99+" : unreadTotal}
           </span>
         ) : null,
@@ -121,20 +114,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       id: "harness",
       label: "模型与 Harness",
-      icon: <Cpu className="w-[15px] h-[15px]" />,
-      badge: (
-        <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-surface-3 text-muted">
-          {HARNESS_LABELS[activeHarness].short}
-        </span>
-      ),
+      icon: <Cpu className="w-4 h-4" />,
     },
     {
       id: "memory",
       label: "全局记忆与人设",
-      icon: <BookOpenText className="w-[15px] h-[15px]" />,
+      icon: <BookOpenText className="w-4 h-4" />,
       badge: memoryDirty ? (
         <span
-          className="w-2 h-2 rounded-full bg-amber-500"
+          className="w-2 h-2 rounded-full bg-[var(--amber)]"
           title="memory.md 有未保存修改"
         />
       ) : null,
@@ -142,65 +130,94 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       id: "automation",
       label: "自动化与朋友圈",
-      icon: <Sparkles className="w-[15px] h-[15px]" />,
+      icon: <Sparkles className="w-4 h-4" />,
       badge:
         agentConfig.proactive.enabled || agentConfig.moments.enabled ? (
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          <span
+            className="w-1.5 h-1.5 rounded-full bg-[var(--emerald)]"
+            title="已开启主动聊天或朋友圈自动互动"
+          />
         ) : null,
     },
     {
       id: "stickers",
       label: "表情包图库",
-      icon: <Smile className="w-[15px] h-[15px]" />,
-      badge:
-        stickerCount > 0 ? (
-          <span className="text-[11px] font-mono text-faint">{stickerCount}</span>
-        ) : null,
+      icon: <Smile className="w-4 h-4" />,
     },
     {
       id: "logs",
       label: "运行日志",
-      icon: <Terminal className="w-[15px] h-[15px]" />,
+      icon: <Terminal className="w-4 h-4" />,
       badge:
         errorLogCount > 0 ? (
-          <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-rose-500/15 text-rose-400">
-            {errorLogCount}
+          <span className="min-w-[20px] h-5 px-1.5 text-[11px] font-semibold tabular-nums rounded-full bg-[var(--rose-soft)] text-rose-tone inline-flex items-center justify-center">
+            {errorLogCount > 99 ? "99+" : errorLogCount}
           </span>
         ) : null,
     },
   ];
 
+  const busyCount =
+    agentState.inFlightThreads.length + (agentState.activeSubagents?.length || 0);
+
   return (
-    <aside className="w-[252px] shrink-0 h-full bg-sidebar border-r border-hairline flex flex-col select-none">
-      {/* macOS hiddenInset titlebar drag strip with 76px traffic-light clearance */}
-      <div className="h-10 pl-[76px] pr-3 flex items-center justify-between titlebar-drag shrink-0">
-        <span className="text-[11px] font-mono tracking-tight text-faint">
-          STUDIO
+    <aside className="w-[232px] shrink-0 h-full bg-sidebar border-r border-hairline flex flex-col select-none">
+      {/* Unified 52px macOS titlebar strip aligned across all panes */}
+      <div className="page-header pl-[78px] pr-3.5 border-b border-hairline flex items-center justify-between gap-2 titlebar-drag">
+        <span className="text-[14px] font-semibold tracking-[-0.015em] text-primary truncate">
+          WeChat Agent
         </span>
         {agentConfig.dryRun && (
-          <span className="no-drag px-1.5 py-0.5 text-[10px] font-medium rounded bg-amber-500/15 text-amber-400 border border-amber-500/25">
+          <span
+            className="no-drag px-1.5 py-0.5 text-[12px] font-medium rounded-md bg-[var(--amber-soft)] text-amber-tone shrink-0"
+            title="当前处于演练模式，不会真实发送微信消息"
+          >
             演练
           </span>
         )}
       </div>
 
-      {/* App Brand & Master Agent Toggle */}
-      <div className="px-3 pb-3 space-y-2.5 shrink-0">
-        <div className="flex items-center justify-between px-1">
-          <div className="min-w-0">
-            <h1 className="text-[13.5px] font-semibold tracking-tight text-primary truncate">
-              WeChat Agent Studio
-            </h1>
-          </div>
-        </div>
+      {/* Primary Workspace Navigation (Linear / Codex Desktop top-first hierarchy) */}
+      <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1">
+        {navItems.map((item) => {
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectTab(item.id)}
+              className={`no-drag w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] transition-colors ${
+                active
+                  ? "bg-[var(--bg-active)] text-primary font-medium"
+                  : "text-secondary hover:text-primary hover:bg-[var(--bg-hover)] font-normal"
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span className={active ? "text-accent" : "text-muted"}>
+                  {item.icon}
+                </span>
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.badge && <span className="shrink-0">{item.badge}</span>}
+            </button>
+          );
+        })}
+      </nav>
 
-        {/* Live Agent Master Switch Pill */}
+      {/* Compact Bottom Control Dock */}
+      <div className="px-2.5 pb-2.5 pt-2 space-y-2 border-t border-hairline shrink-0">
+        {/* Master Auto-Reply Switch */}
         <button
           type="button"
           onClick={() => onToggleAgentRunning(!agentState.running)}
           disabled={togglingAgent}
-          className="no-drag w-full px-3 py-2.5 rounded-xl border border-hairline bg-surface hover:border-strong transition-all flex items-center justify-between gap-2 text-left group"
-          title={agentState.running ? "点击暂停自动回复引擎" : "点击启动自动回复引擎"}
+          className="no-drag w-full px-3 py-2.5 rounded-xl bg-surface hover:bg-surface-2/80 transition-colors flex items-center justify-between gap-2 text-left"
+          style={{ boxShadow: "var(--shadow-card)" }}
+          title={
+            agentState.running
+              ? `后台自动回复运行中（${agentState.sessionCount} 个活跃会话），点击暂停`
+              : "点击开启后台自动回复守护"
+          }
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="relative flex h-2.5 w-2.5 shrink-0">
@@ -209,25 +226,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
               <span
                 className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                  agentState.running ? "bg-emerald-500" : "bg-zinc-500/60"
+                  agentState.running ? "bg-emerald-500" : "bg-zinc-400/60"
                 }`}
               />
             </span>
             <div className="min-w-0">
-              <div className="text-[12.5px] font-medium text-primary leading-tight">
-                {agentState.running ? "自动回复运行中" : "自动回复已暂停"}
+              <div className="text-[13px] font-medium text-primary leading-tight truncate">
+                {agentState.running ? "自动回复开启" : "自动回复暂停"}
               </div>
-              <div className="text-[11px] text-muted truncate mt-0.5 font-mono">
-                {agentState.inFlightThreads.length > 0
-                  ? `处理中 ${agentState.inFlightThreads.length} 个会话`
-                  : agentState.running
-                    ? `${agentState.sessionCount} 个活跃会话`
-                    : "点击开启后台守护"}
-              </div>
+              {busyCount > 0 && (
+                <div className="text-[12px] text-accent truncate mt-0.5 tabular-nums">
+                  正在处理 {busyCount} 项任务
+                </div>
+              )}
             </div>
           </div>
 
-          {/* macOS Pill Switch */}
           <div
             className={`w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
               agentState.running ? "bg-emerald-500" : "bg-surface-3"
@@ -245,206 +259,147 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </button>
 
-        {/* WeChat Connection Card */}
-        <div className="rounded-xl border border-hairline bg-surface p-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="px-1.5 py-0.5 text-[10.5px] font-medium rounded bg-surface-2 text-muted border border-hairline">
-              {hubConfig.mode === "embedded" ? "内置独立引擎" : "直连现有 Hub"}
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  isWeChatOnline
-                    ? "bg-emerald-500"
-                    : isHubUpOnly
-                      ? "bg-amber-500"
-                      : "bg-rose-500/80"
-                }`}
+        {/* WeChat Account Profile Pill */}
+        <div
+          className="rounded-xl bg-surface px-2.5 py-2 transition-colors"
+          style={{ boxShadow: "var(--shadow-card)" }}
+        >
+          {editingAccount && activeAccount ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (savingAccountName) return;
+                setSavingAccountName(true);
+                try {
+                  await onRenameAccount(activeAccount.id, accountNameDraft);
+                  setEditingAccount(false);
+                } finally {
+                  setSavingAccountName(false);
+                }
+              }}
+              className="flex items-center gap-1.5 no-drag"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={accountNameDraft}
+                onChange={(e) => setAccountNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setEditingAccount(false);
+                }}
+                placeholder="输入账号显示名"
+                className="studio-input flex-1 min-w-0 px-2 py-1 text-[12.5px]"
               />
-              <span
-                className={
-                  isWeChatOnline
-                    ? "text-emerald-500"
-                    : isHubUpOnly
-                      ? "text-amber-500"
-                      : "text-muted"
+              <button
+                type="submit"
+                disabled={savingAccountName}
+                className="studio-btn studio-btn-primary w-7 h-7 p-0 shrink-0"
+                title="保存"
+              >
+                {savingAccountName ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingAccount(false)}
+                className="studio-btn studio-btn-ghost w-7 h-7 p-0 shrink-0"
+                title="取消"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          ) : (
+            <div className="flex items-center gap-2.5 group">
+              <button
+                type="button"
+                onClick={onOpenAuthModal}
+                className="no-drag flex-1 flex items-center gap-2.5 min-w-0 text-left rounded-lg py-0.5 hover:opacity-90 transition-opacity"
+                title={
+                  activeAccount
+                    ? `${accountDisplayName}${activeAccount.ownUsername ? ` (${activeAccount.ownUsername})` : ""} · ${hubConfig.mode === "embedded" ? "内置独立引擎" : "外部 Hub"} · 点击管理微信账号与扫码登录`
+                    : "点击扫码登录微信账号"
                 }
               >
-                {isWeChatOnline ? "在线" : isHubUpOnly ? "待扫码" : "未连接"}
-              </span>
-            </span>
-          </div>
-
-          <div className="px-0.5 min-w-0">
-            {editingAccount && activeAccount ? (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (savingAccountName) return;
-                  setSavingAccountName(true);
-                  try {
-                    await onRenameAccount(activeAccount.id, accountNameDraft);
-                    setEditingAccount(false);
-                  } finally {
-                    setSavingAccountName(false);
-                  }
-                }}
-                className="flex items-center gap-1 no-drag"
-              >
-                <input
-                  type="text"
-                  autoFocus
-                  value={accountNameDraft}
-                  onChange={(e) => setAccountNameDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setEditingAccount(false);
-                  }}
-                  placeholder="输入账号显示名"
-                  className="studio-input flex-1 min-w-0 px-2 py-0.5 text-[12px]"
-                />
-                <button
-                  type="submit"
-                  disabled={savingAccountName}
-                  className="studio-btn studio-btn-primary w-6 h-6 p-0 shrink-0"
-                  title="保存"
-                >
-                  {savingAccountName ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Check className="w-3 h-3" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingAccount(false)}
-                  className="studio-btn studio-btn-ghost w-6 h-6 p-0 shrink-0"
-                  title="取消"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </form>
-            ) : (
-              <div className="flex items-center justify-between gap-1 group">
-                <div
-                  className="text-[12.5px] font-medium text-primary truncate cursor-pointer"
-                  title={activeAccount ? "双击修改账号名称" : undefined}
-                  onDoubleClick={() => {
-                    if (!activeAccount) return;
-                    setAccountNameDraft(activeAccount.alias || activeAccount.ownUsername || "");
-                    setEditingAccount(true);
-                  }}
-                >
-                  {activeAccount
-                    ? activeAccount.alias || activeAccount.ownUsername || activeAccount.id
-                    : "未登录微信账号"}
+                <div className="relative shrink-0">
+                  <div className="w-8 h-8 rounded-full bg-surface-2 flex items-center justify-center text-[13px] font-semibold text-secondary">
+                    {activeAccount ? accountInitial : <QrCode className="w-4 h-4 text-muted" />}
+                  </div>
+                  <span
+                    className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
+                      isWeChatOnline
+                        ? "bg-emerald-500"
+                        : isHubUpOnly
+                          ? "bg-amber-500"
+                          : "bg-zinc-400"
+                    }`}
+                  />
                 </div>
-                {activeAccount && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountNameDraft(activeAccount.alias || activeAccount.ownUsername || "");
+
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="text-[13px] font-medium text-primary truncate leading-tight"
+                    onDoubleClick={(e) => {
+                      if (!activeAccount) return;
+                      e.stopPropagation();
+                      setAccountNameDraft(
+                        activeAccount.alias || activeAccount.ownUsername || "",
+                      );
                       setEditingAccount(true);
                     }}
-                    className="no-drag text-faint hover:text-primary p-0.5 rounded shrink-0 opacity-70 hover:opacity-100"
-                    title="修改登录账号显示名"
                   >
-                    <Pencil className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            )}
-            <div className="text-[11px] font-mono text-faint truncate">
-              {activeAccount?.ownUsername
-                ? activeAccount.ownUsername
-                : hubStatus.url || `127.0.0.1:${hubConfig.embeddedPort}`}
-            </div>
-          </div>
+                    {accountDisplayName}
+                  </div>
+                  <div className="text-[12px] text-muted truncate mt-0.5">
+                    {isWeChatOnline ? "微信在线" : isHubUpOnly ? "待扫码登录" : "未连接微信"}
+                  </div>
+                </div>
+              </button>
 
+              {activeAccount && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountNameDraft(
+                      activeAccount.alias || activeAccount.ownUsername || "",
+                    );
+                    setEditingAccount(true);
+                  }}
+                  className="no-drag opacity-0 group-hover:opacity-100 text-muted hover:text-primary p-1.5 rounded-lg hover:bg-[var(--bg-hover)] transition-all shrink-0"
+                  title="修改登录账号名称"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer Version + Theme Toggle */}
+        <div className="px-1 pt-0.5 flex items-center justify-between gap-2">
+          <span className="text-[12px] font-mono text-faint">v0.1.0</span>
           <button
             type="button"
-            onClick={onOpenAuthModal}
-            className="no-drag w-full studio-btn studio-btn-secondary py-1.5 px-2.5 text-[12px]"
+            onClick={onToggleTheme}
+            className="no-drag studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px] shrink-0"
+            title={theme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
+            aria-label="切换主题"
           >
-            <QrCode className="w-3.5 h-3.5 text-muted" />
-            <span>扫码登录 / 账号管理</span>
+            {theme === "dark" ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-tone" />
+                <span>浅色</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-accent" />
+                <span>暗色</span>
+              </>
+            )}
           </button>
         </div>
-
-        {/* Active Harness Pill */}
-        <button
-          type="button"
-          onClick={() => onSelectTab("harness")}
-          className="no-drag w-full px-2.5 py-2 rounded-xl border border-hairline bg-surface hover:border-strong transition-colors flex items-center justify-between gap-2 text-left"
-        >
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-medium">
-                {HARNESS_LABELS[activeHarness].label}
-              </span>
-            </div>
-            <div className="text-[11.5px] text-secondary truncate mt-1">
-              {activeProviderLabel}
-            </div>
-          </div>
-          <ChevronRight className="w-3.5 h-3.5 text-faint shrink-0" />
-        </button>
-      </div>
-
-      {/* Navigation List */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-1 space-y-0.5">
-        <div className="px-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-faint">
-          工作区
-        </div>
-        {navItems.map((item) => {
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectTab(item.id)}
-              className={`no-drag w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium transition-colors ${
-                active
-                  ? "bg-surface text-primary border border-hairline shadow-sm"
-                  : "text-muted hover:text-primary hover:bg-[var(--bg-hover)] border border-transparent"
-              }`}
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <span className={active ? "text-indigo-400" : "text-muted"}>
-                  {item.icon}
-                </span>
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.badge && <span className="shrink-0">{item.badge}</span>}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Sidebar Bottom Footer */}
-      <div className="p-2.5 border-t border-hairline flex items-center justify-between gap-2 shrink-0">
-        <span className="px-1.5 text-[11px] font-mono text-faint truncate">
-          Studio · v0.1.0
-        </span>
-
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          className="no-drag studio-btn studio-btn-secondary h-8 px-2.5 text-[11.5px] shrink-0"
-          title={theme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
-          aria-label="切换主题"
-        >
-          {theme === "dark" ? (
-            <>
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
-              <span>浅色</span>
-            </>
-          ) : (
-            <>
-              <Moon className="w-3.5 h-3.5 text-indigo-500" />
-              <span>暗色</span>
-            </>
-          )}
-        </button>
       </div>
     </aside>
   );

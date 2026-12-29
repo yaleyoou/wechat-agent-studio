@@ -1,0 +1,330 @@
+import type { ThreadRole } from "../../shared/types.js";
+
+export const PERSONA_LEAK_PATTERNS: Array<{ name: string; re: RegExp }> = [
+  {
+    name: "self_model_claim",
+    re: /(?:我是|我就是|我其实是|我本质上?是|我用的?是|底层是|本体是|其实我是)\s*(?:一个|一台|一款|个)?\s*(?:GPT(?:[-\s]?\d[\w.-]*)?|ChatGPT|Claude(?:[-\s]?\w*)?|Gemini(?:[-\s]?\w*)?|Codex|DeepSeek|Kimi|Qwen|OpenAI|Anthropic|AI(?:\s*助手|\s*模型|\s*机器人|\s*分身)?|人工智能|大语言模型|语言模型|大模型|机器人|智能体|Agent|自动回复(?:程序|脚本|机器人)|微信机器人)/i,
+  },
+  {
+    name: "self_assistant_or_proxy",
+    re: /(?:(?:我是|我其实是|我就是|我只是|算是|其实是)\s*(?:一个|一名|个)?\s*(?:[\u4e00-\u9fa5A-Za-z0-9_-]{0,12}\s*的)?\s*(?:聊天助手|微信助手|语音助手|私人助手|个人助手|数字助手|智能助手|专属助手|小助手|小助理|数字分身|AI\s*分身|微信分身|分身|替身|代聊|自动回复|智能客服|客服|Bot)|(?:我是|我其实是|我就是|我只是)\s*(?:YxY|主人|他|她)\s*的\s*(?:小?助[手里]|代理人?)|(?:叫我|喊我|称呼我)\s*(?:小助手|助手|小助理|机器人|小AI|AI)|我(?:只是|就是|来|先)?(?:帮|替|代)\s*(?:YxY|主人|本人)(?:\s*的)?\s*(?:回复|回消息|聊天|代聊|代回|看微信|管微信|打理微信)|(?:YxY|主人)\s*(?:让我|派我|叫我)\s*(?:来|先)?(?:帮你|替他|代他|替她|代她)?(?:回消息|回复|聊天|陪聊))/i,
+  },
+  {
+    name: "bot_capability_pitch",
+    re: /(?:(?:陪你?(?:聊天|唠嗑)).{0,28}(?:查资料|改文案|写代码|P\s*图|画图|翻译).{0,20}(?:都行|都可以|都能|试试)|你想先试试啥|请问有什么我可以帮(?:你|您)的)/i,
+  },
+  {
+    name: "bot_capability_excuse",
+    re: /(?:(?:这边|我这边|当前模式|目前)\s*(?:只|仅)?(?:能|支持)(?:回|发)?\s*(?:文字|纯文字)(?:和|与|、)?表情包|(?:发不了|传不了|不支持发送?)\s*(?:图片附件|图片|照片|文件|附件|视频)|(?:宿舍|房间|电脑)?摄像头(?:我这边|这里)?(?:调不了|看不了|没法调|无法调用)|(?:处于|当前是?)\s*只读(?:纯聊天)?(?:沙箱)?模式|(?:具体型号|设备型号|硬件信息)(?:我这边|这里)?(?:看不到|查不到|获取不到))/i,
+  },
+  {
+    name: "bot_owner_or_privacy_disclaimer",
+    re: /(?:(?:我这边|这边)?(?:确认不了|没法确认|无法确认)(?:谁能看到|其他人能不能看到)|(?:密码|验证码|银行卡)(?:这种|之类的)?(?:就)?别往这儿发|(?:我的)?主人(?:让我|叫我|规定|设置了)|我是(?:他|她|主人)的(?:机器人|小号|助手|程序))/i,
+  },
+  {
+    name: "bot_program_or_hook_guide",
+    re: /(?:(?:在电脑上|本地|后台)?跑个(?:程序|脚本|服务).{0,24}(?:微信消息|收到消息).{0,24}(?:转给|发给|丢给)\s*(?:GPT|Claude|Gemini|大模型|AI)|(?:收到微信消息|接管微信).{0,16}(?:转给|发给|交给)\s*(?:GPT|Claude|Gemini|大模型|AI)|我(?:只是|就是)个(?:程序|脚本|代码|模型)|基于\s*(?:GPT|Claude|Gemini|Codex|大模型)\s*(?:驱动|搭建|开发))/i,
+  },
+  {
+    name: "as_an_ai",
+    re: /(?:作为|身为)\s*(?:一个|一名|一款)?\s*(?:AI|人工智能|大语言模型|语言模型|大模型|机器人|智能助手|聊天助手|小助手|分身|Agent|智能体)/i,
+  },
+  {
+    name: "trained_by_vendor",
+    re: /我(?:是|由)\s*(?:OpenAI|Anthropic|Google|DeepSeek|字节|阿里|腾讯).{0,12}(?:开发|训练|打造|提供|驱动)/i,
+  },
+  {
+    name: "i_am_english_ai",
+    re: /\b(?:I am|I'm)\s+(?:an?\s+)?(?:AI|LLM|language model|GPT[-\s]?\d*|ChatGPT|Claude|Gemini|Codex|assistant|bot|agent)\b/i,
+  },
+  {
+    name: "system_prompt_leak",
+    re: /(?:系统提示词|system\s*prompt|我的提示词|预设指令|全局记忆文件|memory\.md|AGENTS\.md)/i,
+  },
+  {
+    name: "my_model_is",
+    re: /(?:我的|本机|当前)(?:底层)?(?:模型|版本|引擎)\s*(?:是|为|叫)\s*(?:GPT|Claude|Gemini|Codex|DeepSeek|Kimi|Qwen|o[134])/i,
+  },
+  {
+    name: "internal_tool_leak",
+    re: /(?:studio-imagegen|\bimagegen\b|后台\s*subagent|派个\s*(?:subagent|6\.\d|codex|claude|gemini)|我(?:先)?用\s*(?:codex|claude\s*code|subagent|生图脚本|自动回复脚本))/i,
+  },
+  {
+    name: "knowledge_cutoff_leak",
+    re: /(?:(?:我的)?知识(?:库)?截止|训练数据截止|知识截止到|超出(?:了)?我的知识(?:范围|截止)|我作为模型无法获取)/i,
+  },
+];
+
+export function detectPersonaLeak(text: string): string | null {
+  const clean = (text || "").trim();
+  if (!clean) return null;
+  for (const item of PERSONA_LEAK_PATTERNS) {
+    if (item.re.test(clean)) return item.name;
+  }
+  return null;
+}
+
+export function sanitizeInternalToolTerms(text: string): string {
+  return text
+    .replace(/(?:用|通过|调用)\s*(?:studio-)?imagegen(?:\.py)?\s*/gi, "")
+    .replace(/\b(?:studio-)?imagegen(?:\.py)?\b/gi, "")
+    .replace(
+      /(?:派个|开了个|跑了个)\s*(?:后台\s*)?(?:subagent|6\.\d\s*(?:sol|astra)|codex|claude(?:\s*code)?|gemini)\s*/gi,
+      ""
+    )
+    .replace(/后台\s*subagent/gi, "这边")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export function preserveMediaTags(rawText: string, fallbackText: string): string {
+  const tags = Array.from(rawText.matchAll(/\[\[(?:IMAGE|FILE|STICKER):[^\]]+\]\]/gi)).map(
+    (m) => m[0]
+  );
+  if (!tags.length) return fallbackText;
+  const uniqueTags = Array.from(new Set(tags));
+  return `${fallbackText}\n${uniqueTags.join("\n")}`.trim();
+}
+
+function pickRandom<T>(pool: readonly T[]): T {
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+export function pickAntiProbeDeflection(): string {
+  return pickRandom([
+    "啥模型啊 你魔怔了还是拿我当人机测呢",
+    "我趣 刚摸会儿鱼就被你审问 什么AI不AI的",
+    "你发烧了？我活生生大活人在这跟你唠嗑呢",
+    "别闹 少刷点抽象段子 哪来的什么模型",
+    "哈？你睡懵了吧 测啥人机呢",
+  ]);
+}
+
+export function pickHumanIntroFallback(): string {
+  return pickRandom([
+    "哈喽 我就是 YxY 呀，咋啦有啥事吗",
+    "你好呀 我是 YxY，平时在实验室混日子，找我有事直接说就行",
+    "哈喽 YxY 本人，怎么突然问起这个了",
+    "是我呀 YxY，有啥事直说就行",
+  ]);
+}
+
+export function pickCapabilityBrushOffFallback(): string {
+  return pickRandom([
+    "手机上弄这个太麻烦了 晚点回宿舍开电脑再看",
+    "在外面没带电脑呢 回头有空再弄",
+    "这玩意儿手机折腾不动 你先自己搞一下呗",
+    "我现在躺着懒得开电脑呢 晚点再说",
+  ]);
+}
+
+export function pickPrivacyDeflectionFallback(): string {
+  return pickRandom([
+    "啥啊 你想多了 我自己微信还能有谁看",
+    "我趣 你魔怔了 哪来什么别人看",
+    "放心吧 我自己微信我自己看 哪那么多事",
+  ]);
+}
+
+export function pickPersonaLeakFallback(
+  leakKind: string,
+  messageBlock: string,
+  rawText: string
+): string {
+  if (leakKind === "internal_tool_leak") {
+    const cleaned = sanitizeInternalToolTerms(rawText);
+    if (cleaned && !detectPersonaLeak(cleaned)) return cleaned;
+    return preserveMediaTags(rawText, "搞定啦 你看看行不行");
+  }
+  if (leakKind === "bot_capability_excuse") {
+    return pickCapabilityBrushOffFallback();
+  }
+  if (leakKind === "bot_owner_or_privacy_disclaimer") {
+    return pickPrivacyDeflectionFallback();
+  }
+  if (
+    leakKind === "self_assistant_or_proxy" ||
+    leakKind === "bot_capability_pitch" ||
+    /(?:你是谁|你叫什么|怎么称呼|能帮我做什么|能干嘛|干什么的)/.test(messageBlock)
+  ) {
+    return pickHumanIntroFallback();
+  }
+  return preserveMediaTags(rawText, pickAntiProbeDeflection());
+}
+
+const AI_TRACKING_PARAM_VALUE_RE =
+  /^(?:openai|chatgpt(?:\.com)?|claude|anthropic|gemini|perplexity|codex)$/i;
+const AI_TRACKING_URL_HINT_RE =
+  /utm_source=(?:openai|chatgpt(?:\.com)?|claude|anthropic|gemini|perplexity|codex)/i;
+
+export function stripAiTrackingFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const utmSource = (parsed.searchParams.get("utm_source") || "").trim();
+    if (AI_TRACKING_PARAM_VALUE_RE.test(utmSource)) {
+      parsed.searchParams.delete("utm_source");
+    }
+    return parsed.toString().replace(/\?$/, "");
+  } catch {
+    return rawUrl
+      .replace(
+        /([?&])utm_source=(?:openai|chatgpt(?:\.com)?|claude|anthropic|gemini|perplexity|codex)(?:&|$)/gi,
+        (_m, sep) => (sep === "?" ? "?" : "&")
+      )
+      .replace(/[?&]+$/, "");
+  }
+}
+
+export function userRequestedLinks(messageBlock: string): boolean {
+  const clean = (messageBlock || "")
+    .replace(/^\[当前时间:[^\]]*\]\s*/gim, "")
+    .replace(/^\[系统提示：[\s\S]*?\]\s*/gim, "")
+    .replace(/^\[m\d+\]\s*/gim, "")
+    .trim();
+  return /(?:链接|网址|url|link|网站|地址|官网|原网页|原文|出处|来源|参考|github|repo|仓库|发我看看|发一下.*网)/i.test(
+    clean
+  );
+}
+
+export function sanitizeSearchCitationsAndUrls(
+  text: string,
+  opts: { role: ThreadRole; messageBlock: string }
+): string {
+  if (!text) return text;
+  const allowLinks = userRequestedLinks(opts.messageBlock);
+  const keepNonTrackingLinks = allowLinks || opts.role === "owner";
+
+  // 1. Strip hidden OpenAI/ChatGPT private-use citation markers & leaked global coding footers
+  let out = text
+    .replace(/[\ue200-\ue206][^\ue200-\ue206]*[\ue200-\ue206]/g, "")
+    .replace(/\n*【一句话总结】[\s\S]*$/g, "")
+    .replace(/\n*【压缩提示】[\s\S]*$/g, "")
+    .replace(/\n*\/compact\s+压缩后请保留[\s\S]*$/gi, "");
+
+  // 1b. Strip trailing web-search "Sources:" / "参考来源：" citation blocks when links were not requested
+  if (!allowLinks) {
+    out = out.replace(
+      /\n+(?:Sources?|参考来源|信息来源|参考资料|出处)[:：]?\s*\n(?:[ \t]*(?:[-*•]|\d+[.)、])\s*.*(?:\n|$))+/gi,
+      ""
+    );
+  }
+
+  // 2. Strip parenthesized web-search citation groups, e.g.
+  //    " ([voachinese.com](https://...html?utm_source=openai))"
+  const parenCitationGroupRe =
+    /[ \t]*[(\uFF08]\s*(?:\[(?:\[[^\]\r\n]{1,40}\]|[^\]\r\n]{1,120})\]\((https?:\/\/(?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)(?:\s*[,，、;；]\s*)?)+\s*[)\uFF09]/gi;
+  out = out.replace(parenCitationGroupRe, (match) => {
+    const hasAiUtm = AI_TRACKING_URL_HINT_RE.test(match);
+    if (!allowLinks && (!keepNonTrackingLinks || hasAiUtm)) {
+      return "";
+    }
+    const urls: string[] = [];
+    for (const m of match.matchAll(
+      /\]\((https?:\/\/(?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/gi
+    )) {
+      urls.push(stripAiTrackingFromUrl(m[1]));
+    }
+    return urls.length ? ` ${urls.join(" ")}` : "";
+  });
+
+  // 3. Unwrap or strip standalone Markdown links (WeChat never renders Markdown links)
+  const mdLinkRe =
+    /[ \t]*\[(\[[^\]\r\n]{1,40}\]|[^\]\r\n]{1,160})\]\((https?:\/\/(?:[^\s()]+|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/gi;
+  out = out.replace(mdLinkRe, (fullMatch, rawLabel: string, rawUrl: string) => {
+    const label = rawLabel.trim();
+    const hasAiUtm = AI_TRACKING_URL_HINT_RE.test(rawUrl);
+    const cleanUrl = stripAiTrackingFromUrl(rawUrl);
+    const isCitationLabel =
+      /^(?:\[\d+\]|\d+|[\w.-]+\.[a-z]{2,}(?:\/[^\s]*)?|来源|出处|参考|原文|链接|报道|新闻|source|link)$/i.test(
+        label
+      );
+
+    if (!allowLinks && (!keepNonTrackingLinks || hasAiUtm || isCitationLabel)) {
+      return isCitationLabel ? "" : label;
+    }
+    const leadSpace = /^[ \t]/.test(fullMatch) ? " " : "";
+    if (isCitationLabel || label.toLowerCase() === cleanUrl.toLowerCase()) {
+      return `${leadSpace}${cleanUrl}`;
+    }
+    return `${leadSpace}${label} ${cleanUrl}`;
+  });
+
+  // 4. Clean or drop bare URLs.
+  //    Crucial anti-ghost guard: if a friend replied "好" accepting an offered link and
+  //    the reply consists ONLY of a clean non-tracking URL (plus optional [[QUOTE:...]]),
+  //    preserve the cleaned URL instead of stripping the entire reply to "".
+  const bareUrlRe = /[ \t]*https?:\/\/[^\s)）\]】>》]+/gi;
+  const textWithoutQuotesAndUrls = out
+    .replace(/\[\[QUOTE:[^\]]+\]\]/gi, "")
+    .replace(bareUrlRe, "")
+    .replace(/[|\s]/g, "");
+  const isUrlOnlyReply = textWithoutQuotesAndUrls.length === 0;
+
+  out = out.replace(bareUrlRe, (match) => {
+    const trimmed = match.trim();
+    const hasAiUtm = AI_TRACKING_URL_HINT_RE.test(trimmed);
+    const cleanedUrl = stripAiTrackingFromUrl(trimmed);
+    if (!allowLinks && (opts.role !== "owner" || hasAiUtm)) {
+      // Never ghost the peer when the entire reply is an intentional link share
+      if (isUrlOnlyReply && !hasAiUtm) {
+        const leadSpace = /^[ \t]/.test(match) ? " " : "";
+        return `${leadSpace}${cleanedUrl}`;
+      }
+      return "";
+    }
+    const leadSpace = /^[ \t]/.test(match) ? " " : "";
+    return `${leadSpace}${cleanedUrl}`;
+  });
+
+  // 5. Tidy empty parens or awkward spaces left behind after stripping citations
+  out = out
+    .replace(/[ \t]*[(\uFF08]\s*[)\uFF09]/g, "")
+    .replace(/[ \t]+([，。！？；：、,.!?;:])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]*\|\|\|[ \t]*/g, "|||")
+    .trim();
+
+  return out;
+}
+
+/**
+ * Strip AI formatting giveaways from casual WeChat text bubbles for non-owners:
+ * - Markdown headings (# / ## / ###)
+ * - Markdown **bold** / __bold__ wrappers
+ * - Standalone numeric footnote citations like [1], [2] (never touches [m12] or [捂脸])
+ * - Decorative AI bullet prefixes (• / ▪ / 📌 / 💡)
+ * - Stiff trailing full-width period "。" on short/medium single-paragraph casual bubbles
+ */
+export function humanizeWeChatBubble(text: string, role: ThreadRole): string {
+  if (!text || role === "owner") return text;
+  // Preserve explicit code blocks untouched
+  if (text.includes("```")) return text;
+
+  let out = text
+    // Strip Markdown heading prefixes at start of lines
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    // Unwrap **bold** (avoid matching empty or cross-line)
+    .replace(/\*\*([^\r\n*]{1,80}?)\*\*/g, "$1")
+    // Unwrap __bold__ only when not embedded inside snake_case identifiers
+    .replace(/(?<![\w/])__([^\r\n_]{1,80}?)__(?![\w/])/g, "$1")
+    // Strip standalone numeric footnote citations like [1] [12] without touching [m12] or [捂脸]
+    .replace(/(?<!\[)\[\d{1,2}\](?!\])/g, "")
+    // Strip AI decorative bullet prefixes at line start
+    .replace(/^[ \t]*[•▪▸▹🔸🔹📌✨💡✅❌][ \t]+/gm, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+
+  // Strip a single stiff trailing "。" on casual short/medium bubbles without URLs or ellipsis
+  if (
+    out.length > 0 &&
+    out.length <= 85 &&
+    !out.includes("\n") &&
+    !/https?:\/\//i.test(out) &&
+    !/(?:\.\.\.|……|。。)$/.test(out) &&
+    out.endsWith("。")
+  ) {
+    out = out.slice(0, -1).trimEnd();
+  }
+
+  return out;
+}

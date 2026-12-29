@@ -237,13 +237,12 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
 
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full bg-canvas">
-      {/* Header */}
-      <header className="min-h-[54px] px-6 py-2 border-b border-hairline flex items-center justify-between gap-4 titlebar-drag shrink-0">
+      {/* Unified 52px Header */}
+      <header className="page-header px-6 border-b border-hairline flex items-center justify-between gap-4 titlebar-drag">
         <div className="no-drag flex items-center gap-2.5 min-w-0">
-          <Smile className="w-4 h-4 text-indigo-400 shrink-0" />
-          <h2 className="text-[14.5px] font-semibold text-primary">表情包图库</h2>
-          <span className="px-2 py-0.5 rounded bg-surface-2 border border-hairline text-[11px] font-mono text-muted">
-            {stickers.length} 个
+          <h2 className="text-[15px] font-semibold text-primary">表情包图库</h2>
+          <span className="text-[13px] font-mono tabular-nums text-muted">
+            {stickers.length}
           </span>
         </div>
 
@@ -258,9 +257,9 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                 },
               })
             }
-            className={`studio-btn px-2.5 py-1.5 text-[11.5px] border ${
+            className={`studio-btn h-8 px-3 text-[12.5px] border ${
               agentConfig.stickers.autoSteal
-                ? "bg-emerald-500/12 border-emerald-500/25 text-emerald-500"
+                ? "bg-[var(--emerald-soft)] border-emerald-500/25 text-emerald-tone"
                 : "studio-btn-secondary text-muted"
             }`}
             title="聊天中收到好友发的有趣表情包时自动收录并打标签"
@@ -275,49 +274,49 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
             type="button"
             onClick={handleImportLocal}
             disabled={importing}
-            className="studio-btn studio-btn-secondary px-3 py-1.5 text-[12px]"
+            className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
             title="选择本地 PNG/JPG/GIF/WebP 图片添加到微信收藏表情库"
           >
             {importing ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <ImagePlus className="w-3.5 h-3.5 text-indigo-400" />
+              <ImagePlus className="w-3.5 h-3.5 text-accent" />
             )}
-            <span>导入本地图片</span>
+            <span>导入图片</span>
           </button>
 
           <button
             type="button"
             onClick={handleSync}
             disabled={syncing}
-            className="studio-btn studio-btn-primary px-3 py-1.5 text-[12px]"
+            className="studio-btn studio-btn-primary h-8 px-3.5 text-[12.5px]"
           >
             {syncing ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <RefreshCw className="w-3.5 h-3.5" />
             )}
-            <span>同步微信收藏表情</span>
+            <span>同步收藏</span>
           </button>
         </div>
       </header>
 
       {/* Toolbar: Search & Quick-Send Target */}
-      <div className="px-6 py-3 border-b border-hairline flex flex-wrap items-center justify-between gap-3 bg-sidebar/30 shrink-0">
+      <div className="px-6 py-3 border-b border-hairline flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="relative flex-1 min-w-[220px] max-w-sm">
-          <Search className="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索表情含义、标签或来源..."
-            className="studio-input w-full pl-8 pr-7 py-1.5 text-[12px]"
+            placeholder="搜索表情含义、标签或来源…"
+            className="studio-input w-full h-8 pl-9 pr-8 text-[13px]"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -325,14 +324,14 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-[11.5px] text-muted shrink-0">快捷发送目标：</span>
+          <span className="text-[12.5px] text-muted shrink-0">发送到</span>
           <select
             value={targetThreadId}
             onChange={(e) => setTargetThreadId(e.target.value)}
-            className="studio-input px-2.5 py-1.5 text-[12px] min-w-[200px] max-w-[280px]"
+            className="studio-input h-8 px-2.5 text-[12.5px] min-w-[190px] max-w-[260px]"
           >
             {sendTargets.length === 0 ? (
-              <option value="">暂无可选白名单会话</option>
+              <option value="">暂无可选会话</option>
             ) : (
               sendTargets.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -352,28 +351,28 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
             <div className="w-12 h-12 rounded-2xl bg-surface border border-hairline flex items-center justify-center text-muted">
               <Smile className="w-6 h-6" />
             </div>
-            <div className="space-y-1 max-w-sm">
-              <p className="text-[13.5px] font-medium text-primary">
+            <div className="space-y-1.5 max-w-sm">
+              <p className="text-[14px] font-medium text-primary">
                 {stickers.length === 0 ? "图库里还没有表情包" : "没有找到匹配的表情包"}
               </p>
-              <p className="text-[12px] text-muted leading-relaxed">
+              <p className="text-[13px] text-muted leading-relaxed">
                 {stickers.length === 0
-                  ? "点击右上角同步你的微信收藏表情，或开启「自动偷图」让 AI 在聊天中自动收录并理解语义。"
+                  ? "点击右上角同步你的微信收藏表情，或开启「自动偷图」在聊天中自动收录。"
                   : "尝试更换搜索关键词或清空筛选条件。"}
               </p>
             </div>
             {stickers.length === 0 && (
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={handleImportLocal}
                   disabled={importing}
-                  className="studio-btn studio-btn-secondary px-3.5 py-2 text-[12.5px]"
+                  className="studio-btn studio-btn-secondary h-9 px-3.5 text-[13px]"
                 >
                   {importing ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <ImagePlus className="w-3.5 h-3.5 text-indigo-400" />
+                    <ImagePlus className="w-3.5 h-3.5 text-accent" />
                   )}
                   <span>导入本地图片</span>
                 </button>
@@ -381,31 +380,33 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                   type="button"
                   onClick={handleSync}
                   disabled={syncing}
-                  className="studio-btn studio-btn-primary px-3.5 py-2 text-[12.5px]"
+                  className="studio-btn studio-btn-primary h-9 px-3.5 text-[13px]"
                 >
                   {syncing ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <RefreshCw className="w-3.5 h-3.5" />
                   )}
-                  <span>立即同步微信收藏表情</span>
+                  <span>同步微信收藏</span>
                 </button>
               </div>
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
             {filtered.map((sticker) => {
               const isSending = sendingId === sticker.id;
               const isSent = Boolean(sentIds[sticker.id]);
+              const isDeleting = deletingId === sticker.id;
+              const keepActionsVisible = isSending || isSent || isDeleting;
 
               return (
                 <div
                   key={sticker.id}
                   className="studio-card overflow-hidden flex flex-col group hover:border-strong transition-all"
                 >
-                  {/* Thumbnail Stage */}
-                  <div className="aspect-square sticker-stage bg-surface-2/60 border-b border-hairline flex items-center justify-center p-3 relative overflow-hidden">
+                  {/* Thumbnail Stage with Hover-Reveal Action Dock */}
+                  <div className="aspect-square bg-surface-2/55 group-hover:sticker-stage border-b border-hairline flex items-center justify-center p-4 relative overflow-hidden">
                     {sticker.previewDataUrl ? (
                       <img
                         src={sticker.previewDataUrl}
@@ -416,104 +417,99 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                     ) : (
                       <div className="flex flex-col items-center gap-1.5 text-faint">
                         <Smile className="w-8 h-8 opacity-50" />
-                        <span className="text-[10.5px] font-mono">无预览图</span>
+                        <span className="text-[12px]">无预览图</span>
                       </div>
                     )}
+
+                    {/* Hover-reveal floating actions */}
+                    <div
+                      className={`absolute inset-x-2.5 bottom-2.5 flex items-center gap-1 p-1 rounded-xl bg-surface/92 backdrop-blur-md border border-strong shadow-sm transition-all duration-150 ${
+                        keepActionsVisible
+                          ? "opacity-100 translate-y-0"
+                          : "opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSendSticker(sticker)}
+                        disabled={isSending || !targetThreadId}
+                        className={`studio-btn flex-1 h-7 px-2 text-[12px] ${
+                          isSent
+                            ? "bg-[var(--emerald-soft)] text-emerald-tone"
+                            : "studio-btn-primary"
+                        }`}
+                        title="发送此表情包到当前选中的会话"
+                      >
+                        {isSending ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isSent ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isSent ? "已发送" : "发送"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(sticker)}
+                        className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-secondary hover:text-primary"
+                        title="编辑标注"
+                        aria-label="编辑标注"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={async () => {
+                          if (!window.studio || deletingId) return;
+                          setDeletingId(sticker.id);
+                          try {
+                            await window.studio.removeSticker(sticker.id);
+                            onNotify("info", "已删除该表情包");
+                          } catch (err) {
+                            onNotify(
+                              "error",
+                              `删除失败：${err instanceof Error ? err.message : String(err)}`,
+                            );
+                          } finally {
+                            setDeletingId(null);
+                          }
+                        }}
+                        className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-secondary hover:text-rose-tone"
+                        title="从表情库删除"
+                        aria-label="删除表情包"
+                      >
+                        {isDeleting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Metadata */}
-                  <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
-                    <div className="space-y-1.5">
-                      <p
-                        className="text-[12px] text-primary font-medium leading-snug line-clamp-2"
-                        title={sticker.meaning}
-                      >
-                        {sticker.meaning || "未标注语义"}
-                      </p>
+                  {/* Clean Metadata Footer */}
+                  <div className="px-3.5 py-3 flex-1 flex flex-col justify-between gap-2">
+                    <p
+                      className="text-[13px] text-primary font-medium leading-snug line-clamp-2"
+                      title={
+                        sticker.tags?.length
+                          ? `${sticker.meaning}\n标签：${sticker.tags.join("、")}`
+                          : sticker.meaning
+                      }
+                    >
+                      {sticker.meaning || "未标注语义"}
+                    </p>
 
-                      {sticker.tags && sticker.tags.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {sticker.tags.slice(0, 4).map((tag, idx) => (
-                            <span
-                              key={idx}
-                              className="px-1.5 py-0.5 rounded bg-surface-2 border border-hairline text-[10px] text-muted"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-hairline">
-                      <span
-                        className="text-[10.5px] font-mono text-faint truncate"
-                        title={`来源: ${sticker.from}`}
-                      >
-                        {sticker.from || "收藏"} · {formatDate(sticker.addedAt)}
-                      </span>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(sticker)}
-                          className="studio-btn studio-btn-ghost p-1.5 text-muted hover:text-primary"
-                          title="编辑标注"
-                          aria-label="编辑标注"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={deletingId === sticker.id}
-                          onClick={async () => {
-                            if (!window.studio || deletingId) return;
-                            setDeletingId(sticker.id);
-                            try {
-                              await window.studio.removeSticker(sticker.id);
-                              onNotify("info", "已删除该表情包");
-                            } catch (err) {
-                              onNotify(
-                                "error",
-                                `删除失败：${err instanceof Error ? err.message : String(err)}`,
-                              );
-                            } finally {
-                              setDeletingId(null);
-                            }
-                          }}
-                          className="studio-btn studio-btn-ghost p-1.5 text-muted hover:text-rose-400"
-                          title="从收藏表情库删除"
-                          aria-label="删除表情包"
-                        >
-                          {deletingId === sticker.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleSendSticker(sticker)}
-                          disabled={isSending || !targetThreadId}
-                          className={`studio-btn px-2 py-1 text-[11px] shrink-0 ${
-                            isSent
-                              ? "bg-emerald-500/15 text-emerald-500 border border-emerald-500/25"
-                              : "studio-btn-secondary"
-                          }`}
-                          title="发送此表情包到当前选中的会话"
-                        >
-                          {isSending ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : isSent ? (
-                            <Check className="w-3 h-3" />
-                          ) : (
-                            <Send className="w-3 h-3" />
-                          )}
-                          <span>{isSent ? "已发" : "发送"}</span>
-                        </button>
-                      </div>
+                    <div
+                      className="text-[12px] text-faint truncate tabular-nums"
+                      title={`来源：${sticker.from || "收藏"}`}
+                    >
+                      {sticker.from || "收藏"}
+                      {sticker.addedAt ? ` · ${formatDate(sticker.addedAt)}` : ""}
                     </div>
                   </div>
                 </div>
@@ -535,10 +531,10 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
             className="w-full max-w-[440px] rounded-2xl bg-surface border border-strong overflow-hidden animate-fade-up"
             style={{ boxShadow: "var(--shadow-modal)" }}
           >
-            <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3">
+            <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
-                <Pencil className="w-4 h-4 text-indigo-400 shrink-0" />
-                <h3 className="text-[13.5px] font-semibold text-primary truncate">
+                <Pencil className="w-4 h-4 text-accent shrink-0" />
+                <h3 className="text-[14.5px] font-semibold text-primary truncate">
                   编辑表情标注
                 </h3>
               </div>
@@ -546,7 +542,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                 type="button"
                 disabled={savingMeta}
                 onClick={() => setEditingSticker(null)}
-                className="text-faint hover:text-primary p-1 rounded-md hover:bg-[var(--bg-hover)]"
+                className="studio-btn studio-btn-ghost w-8 h-8 p-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -567,37 +563,40 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                   )}
                 </div>
                 <div className="min-w-0 space-y-1">
-                  <div className="text-[11.5px] text-muted">
-                    来源：{editingSticker.from || "收藏"} · {formatDate(editingSticker.addedAt)}
+                  <div className="text-[13px] text-secondary">
+                    来源：{editingSticker.from || "收藏"}
+                    {editingSticker.addedAt
+                      ? ` · ${formatDate(editingSticker.addedAt)}`
+                      : ""}
                   </div>
-                  <div className="text-[10.5px] font-mono text-faint truncate">
-                    ID: {editingSticker.id}
+                  <div className="text-[12px] font-mono text-faint truncate">
+                    {editingSticker.id}
                   </div>
                 </div>
               </div>
 
               {/* Meaning */}
               <div className="space-y-1.5">
-                <label className="text-[12px] font-medium text-secondary">
+                <label className="text-[12.5px] font-medium text-secondary">
                   表情含义描述
                 </label>
                 <textarea
                   rows={2}
                   value={editMeaning}
                   onChange={(e) => setEditMeaning(e.target.value)}
-                  placeholder="描述这个表情包的含义与适用语境，便于 AI 在聊天中准确选用..."
+                  placeholder="描述这个表情包的含义与适用语境，便于 AI 准确选用…"
                   autoFocus
-                  className="studio-input w-full px-3 py-2 text-[12.5px] resize-none"
+                  className="studio-input w-full px-3 py-2 text-[13px] resize-none"
                 />
               </div>
 
               {/* Tags */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-[12px] font-medium text-secondary">
-                    标签列表
+                  <label className="text-[12.5px] font-medium text-secondary">
+                    搜索标签
                   </label>
-                  <span className="text-[11px] text-faint">
+                  <span className="text-[12px] text-faint">
                     逗号或空格分隔（最多 12 个）
                   </span>
                 </div>
@@ -606,14 +605,14 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                   value={editTagsInput}
                   onChange={(e) => setEditTagsInput(e.target.value)}
                   placeholder="例如：开心, 偷笑, 撒娇, 猫咪"
-                  className="studio-input w-full px-3 py-2 text-[12.5px]"
+                  className="studio-input w-full px-3 py-2 text-[13px]"
                 />
                 {parsedEditTags.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pt-0.5">
+                  <div className="flex flex-wrap gap-1.5 pt-1">
                     {parsedEditTags.map((tag) => (
                       <span
                         key={tag}
-                        className="px-1.5 py-0.5 rounded bg-indigo-500/12 border border-indigo-500/25 text-[10.5px] text-indigo-400"
+                        className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[12px] text-accent"
                       >
                         {tag}
                       </span>
@@ -623,19 +622,19 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
               </div>
             </div>
 
-            <div className="px-5 py-3 border-t border-hairline bg-sidebar/30 flex items-center justify-end gap-2">
+            <div className="px-5 py-3.5 border-t border-hairline flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={savingMeta}
                 onClick={() => setEditingSticker(null)}
-                className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
+                className="studio-btn studio-btn-ghost h-8 px-3 text-[12.5px]"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={savingMeta || !editMeaning.trim()}
-                className="studio-btn studio-btn-primary px-3.5 py-1.5 text-[12px]"
+                className="studio-btn studio-btn-primary h-8 px-4 text-[12.5px]"
               >
                 {savingMeta ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -19,15 +19,18 @@ import {
   sleep,
 } from "./memory-manager.js";
 
+import {
+  detectPersonaLeak,
+  humanizeWeChatBubble,
+  sanitizeSearchCitationsAndUrls,
+} from "./persona-guard.js";
+
 interface MomentsPersistedState {
   seenPostIds: string[];
   seenReplyKeys: string[];
   dailyLikes: Record<string, number>;
   dailyComments: Record<string, number>;
 }
-
-const MOMENT_AI_LEAK_RE =
-  /(?:我是|我其实是|作为一个?)\s*(?:GPT|ChatGPT|Claude|Gemini|Codex|AI|人工智能|大模型|机器人|聊天助手|小助手|智能助手|分身|替身|智能体)|(?:叫我小助手|系统提示词|system\s*prompt)/i;
 
 export interface MomentsEngineOptions {
   storeDir: string;
@@ -193,13 +196,37 @@ export class MomentsEngine {
     return results.filter((p): p is string => Boolean(p));
   }
 
+  private resolveMomentsExecution(cfg: AgentConfig) {
+    const friendOv = cfg.threadOverrides?.["role:friend"];
+    const harness = friendOv?.harness || cfg.activeHarness;
+    const providerIdOverride = friendOv?.providerId;
+    const modelOverride = friendOv?.model;
+    const reasoningEffortOverride = friendOv?.reasoningEffort as
+      | "low"
+      | "medium"
+      | "high"
+      | "xhigh"
+      | undefined;
+    const claudeSystemPromptOverride =
+      harness === "claude"
+        ? "你就是全局记忆里的真人本人，正在手机上刷微信朋友圈。只按要求输出一行合法 JSON，语言松弛口语像真人好友，绝不自称 AI、模型、机器人或小助手，不使用 Markdown 或句末死板句号。"
+        : undefined;
+    return {
+      harness,
+      providerIdOverride,
+      modelOverride,
+      reasoningEffortOverride,
+      claudeSystemPromptOverride,
+    };
+  }
+
   private async decideMomentInteraction(
     cfg: AgentConfig,
     post: WeChatMoment,
     imagePaths: string[]
   ): Promise<MomentDecision | null> {
     await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
-    const memoryText = this.memoryManager.readMemory().trim();
+    const memoryText = this.memoryManager.readMemoryForRole("friend").trim();
 
     const existingComments = (post.comments || [])
       .slice(-5)
@@ -214,7 +241,7 @@ export class MomentsEngine {
       "要求：",
       "1. 像真人刷朋友圈一样自然，不要客服腔、不说教、不强行押韵写诗、绝不自称 AI 或模型、不泄露全局记忆里的私密资料（绝不原样复述对方偏好）。",
       "2. 如果有多张配图（九宫格等），请结合全部附带图片一起看，抓住最有梗或最值得聊的细节（比如其中某张图里的食物、风景、小动物、书名、梗图等），不要逐张报菜名。",
-      '3. 评论要非常简短口语（一般 2～25 字），也可以顺手带上或只发一个微信原生表情（如 [旺柴]、[捂脸]、[破涕为笑]、[呲牙]、[让我看看]、[吃瓜]、[偷笑]）；觉得只点赞就够了就把 comment 留空字符串 ""。',
+      '3. 评论要非常简短口语（一般 2～25 字，短句末尾不打死板句号），也可以顺手带上或只发一个微信原生表情（如 [旺柴]、[捂脸]、[破涕为笑]、[呲牙]、[让我看看]、[吃瓜]、[偷笑]）；觉得只点赞就够了就把 comment 留空字符串 ""。',
       '4. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"like": true, "comment": "..."}',
       "",
       memoryText ? `=== 全局记忆 ===\n${memoryText}\n=== 全局记忆结束 ===` : "",
@@ -234,8 +261,9 @@ export class MomentsEngine {
       .filter(Boolean)
       .join("\n");
 
+    const exec = this.resolveMomentsExecution(cfg);
     const maxDecisionTimeout = validImages.length > 2 ? 150000 : 90000;
-    const res = await this.providerManager.runWithHarness(cfg.activeHarness, cfg.activeProviderIds, {
+    const res = await this.providerManager.runWithHarness(exec.harness, cfg.activeProviderIds, {
       workspaceDir: this.workspaceDir,
       prompt,
       imagePaths: validImages,
@@ -244,6 +272,14 @@ export class MomentsEngine {
       timeoutMs: Math.min(cfg.turnTimeoutMs || maxDecisionTimeout, maxDecisionTimeout),
       ephemeral: true,
       isolateCodingInstructions: true,
+      ...(exec.claudeSystemPromptOverride
+        ? { systemPromptOverride: exec.claudeSystemPromptOverride }
+        : {}),
+      ...(exec.providerIdOverride ? { providerIdOverride: exec.providerIdOverride } : {}),
+      ...(exec.modelOverride ? { modelOverride: exec.modelOverride } : {}),
+      ...(exec.reasoningEffortOverride
+        ? { reasoningEffortOverride: exec.reasoningEffortOverride }
+        : {}),
       extraEnv: { ...ISOLATED_WX_ENV },
     });
 
@@ -252,8 +288,15 @@ export class MomentsEngine {
     if (!jsonMatch) return null;
     const parsed = JSON.parse(jsonMatch[0]) as { like?: unknown; comment?: unknown };
     let comment = typeof parsed.comment === "string" ? parsed.comment.trim() : "";
-    if (comment && MOMENT_AI_LEAK_RE.test(comment)) {
-      comment = "";
+    if (comment) {
+      if (detectPersonaLeak(comment)) {
+        comment = "";
+      } else {
+        comment = humanizeWeChatBubble(
+          sanitizeSearchCitationsAndUrls(comment, { role: "friend", messageBlock: "" }),
+          "friend"
+        ).slice(0, 80);
+      }
     }
     return {
       like: Boolean(parsed.like),
@@ -268,7 +311,7 @@ export class MomentsEngine {
     myWxid: string
   ): Promise<string> {
     await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
-    const memoryText = this.memoryManager.readMemory().trim();
+    const memoryText = this.memoryManager.readMemoryForRole("friend").trim();
 
     const nameMap = new Map<string, string>();
     if (post.author) {
@@ -311,8 +354,8 @@ export class MomentsEngine {
       "你就是全局记忆里的真人本人，正在看微信朋友圈评论区。有好友在朋友圈回复了你的评论（或在你的动态下留言），请像真人一样酌情决定要不要再回复这一条。",
       "要求：",
       '1. **完全可以不回**：如果对方只是随口笑一声、收尾句或已经聊完，没必要硬接尬聊，直接返回 {"reply": ""} 自然结束。',
-      '2. **可以发个表情敷衍/接梗**：真人刷朋友圈常常用 1 个微信原生方括号表情敷衍或卖萌收尾，例如 "[旺柴]"、"[捂脸]"、"[破涕为笑]"、"[让我看看]"、"[吃瓜]"、"[呲牙]"、"[偷笑]"、"[抱拳]"、"[合十]"、"哈哈哈[捂脸]" 等（朋友圈会自动渲染成微信小表情）。',
-      "3. **也可以正常短句回复**：4～22 字以内，轻松口语、有活人感或俏皮反调戏；严禁客服腔、严禁自称 AI 或模型。",
+      '2. **可以发个表情敷衍/接梗**：真人刷朋友圈常常用 1 个微信原生方括号表情随手接梗或收尾，例如 "[旺柴]"、"[捂脸]"、"[破涕为笑]"、"[让我看看]"、"[吃瓜]"、"[呲牙]"、"[偷笑]"、"[抱拳]"、"[合十]"、"哈哈哈[捂脸]" 等（朋友圈会自动渲染成微信小表情）。',
+      "3. **也可以正常短句回复**：4～22 字以内，轻松口语、短句末尾不打死板句号、有活人感或俏皮反调戏；严禁客服腔、严禁自称 AI 或模型。",
       '4. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"reply": "..."}（决定不回则输出 {"reply": ""}）',
       "",
       memoryText ? `=== 全局记忆 ===\n${memoryText}\n=== 全局记忆结束 ===` : "",
@@ -326,7 +369,8 @@ export class MomentsEngine {
       .filter(Boolean)
       .join("\n");
 
-    const res = await this.providerManager.runWithHarness(cfg.activeHarness, cfg.activeProviderIds, {
+    const exec = this.resolveMomentsExecution(cfg);
+    const res = await this.providerManager.runWithHarness(exec.harness, cfg.activeProviderIds, {
       workspaceDir: this.workspaceDir,
       prompt,
       imagePaths: [],
@@ -335,6 +379,14 @@ export class MomentsEngine {
       timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 75000),
       ephemeral: true,
       isolateCodingInstructions: true,
+      ...(exec.claudeSystemPromptOverride
+        ? { systemPromptOverride: exec.claudeSystemPromptOverride }
+        : {}),
+      ...(exec.providerIdOverride ? { providerIdOverride: exec.providerIdOverride } : {}),
+      ...(exec.modelOverride ? { modelOverride: exec.modelOverride } : {}),
+      ...(exec.reasoningEffortOverride
+        ? { reasoningEffortOverride: exec.reasoningEffortOverride }
+        : {}),
       extraEnv: { ...ISOLATED_WX_ENV },
     });
 
@@ -343,9 +395,15 @@ export class MomentsEngine {
     if (!jsonMatch) return "";
     const parsed = JSON.parse(jsonMatch[0]) as { reply?: unknown };
     let reply = typeof parsed.reply === "string" ? parsed.reply.trim() : "";
-    if (!reply || reply.length > 80) return reply.slice(0, 80);
-    if (MOMENT_AI_LEAK_RE.test(reply)) return "[旺柴]";
-    return reply;
+    if (!reply) return "";
+    // Check leak BEFORE length clamp so long AI refusals can never bypass the guard
+    if (detectPersonaLeak(reply)) return "";
+    reply = humanizeWeChatBubble(
+      sanitizeSearchCitationsAndUrls(reply, { role: "friend", messageBlock: "" }),
+      "friend"
+    );
+    if (!reply || detectPersonaLeak(reply)) return "";
+    return reply.slice(0, 80);
   }
 
   async checkAndInteract(opts: MomentsCheckOptions = {}): Promise<MomentsCheckResult> {
@@ -599,7 +657,12 @@ export class MomentsEngine {
 
           if (wantComment) {
             if (wantLike) {
-              await sleep(randomInRange([2000, 5000], 2000, 5000), opts.signal);
+              const typingGapMs = Math.min(
+                12000,
+                randomInRange([2500, 5000], 2500, 5000) +
+                  decision.comment.length * randomInRange([80, 140], 80, 140)
+              );
+              await sleep(typingGapMs, opts.signal);
               if (opts.signal?.aborted) break;
             }
             try {

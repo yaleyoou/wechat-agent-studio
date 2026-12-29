@@ -231,6 +231,8 @@ export class ProactiveScheduler {
             });
           }
         );
+        // At most one proactive message per tick to avoid simultaneous wake-from-sleep bursts
+        break;
       }
     }
   }
@@ -298,8 +300,8 @@ export class ProactiveScheduler {
     const silentMins = Math.max(1, Math.round((now - entry.lastActivityAt) / 60_000));
     const block =
       `[当前时间: ${formatBeijingNow()} | 主动找对方聊天 | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 距上次对话约 ${silentMins} 分钟]\n` +
-      "现在你想主动找对方随手冒泡聊一句（结合你的人设、当下时段或日常碎碎念，自然提起个轻松话题或顺嘴问问对方在干嘛）。" +
-      "像真人突然想起对方随手打字一样自然简短（1～2 条短气泡，可用 ||| 分隔），贴合前面聊过的氛围，绝不要像群发问候或打卡。只输出要发给对方的正文。";
+      "现在你想主动找对方随手冒泡聊一句（结合你当下在实验室或宿舍的真实状态、时段或刚才刷到的碎碎念，自然提起个轻松话题或顺嘴问问对方在干嘛）。" +
+      "像真人突然想起对方随手打字一样自然简短（1～2 条短气泡，可用 ||| 分隔），贴合前面聊过的氛围，绝不要像群发问候或打卡；如果前面记录里对方明确说过在忙、要睡了或连续没回，可以直接输出 [[NO_REPLY]] 暂不打扰。只输出要发给对方的正文。";
 
     this.emitActivity({
       level: "info",

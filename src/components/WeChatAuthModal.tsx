@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
   Loader2,
@@ -62,14 +64,14 @@ function getQrStateCopy(state: string, error?: string | null): {
     case "awaiting_qr":
       return {
         title: "正在生成微信登录二维码",
-        desc: "正在向内置微信引擎申请二维码，请稍候...",
+        desc: "正在向内置微信引擎申请二维码，请稍候…",
         tone: "neutral",
       };
     case "qr_ready":
     case "awaiting_scan":
       return {
-        title: "等待扫码",
-        desc: "请打开手机微信「扫一扫」扫描上方二维码",
+        title: "请使用微信扫一扫",
+        desc: "打开手机微信扫描上方二维码完成登录",
         tone: "amber",
       };
     case "awaiting_approval":
@@ -82,14 +84,14 @@ function getQrStateCopy(state: string, error?: string | null): {
       };
     case "authenticating":
       return {
-        title: "手机已确认，正在建立连接",
-        desc: "正在完成微信认证并同步账号状态，请稍候...",
+        title: "正在建立连接",
+        desc: "手机已确认，正在同步微信账号与会话列表…",
         tone: "emerald",
       };
     case "completed":
     case "succeeded":
       return {
-        title: "登录成功！",
+        title: "登录成功",
         desc: "微信账号已成功接入，联系人与会话列表已同步",
         tone: "emerald",
       };
@@ -103,7 +105,7 @@ function getQrStateCopy(state: string, error?: string | null): {
     case "expired":
       return {
         title: "二维码已过期",
-        desc: error || "二维码已超时失效，请点击刷新二维码重试",
+        desc: error || "二维码已超时失效，请点击刷新重试",
         tone: "rose",
       };
     case "failed":
@@ -115,7 +117,7 @@ function getQrStateCopy(state: string, error?: string | null): {
     default:
       return {
         title: `登录状态：${state}`,
-        desc: error || "正在同步状态...",
+        desc: error || "正在同步状态…",
         tone: "neutral",
       };
   }
@@ -138,6 +140,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   );
   const [externalToken, setExternalToken] = useState(hubConfig.externalToken || "");
   const [showToken, setShowToken] = useState(false);
+  const [engineSettingsOpen, setEngineSettingsOpen] = useState(false);
 
   const [newAlias, setNewAlias] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -173,11 +176,12 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
         hubConfig.externalTokenFile || "~/.config/agent-wechat/desktop.token",
       );
       setExternalToken(hubConfig.externalToken || "");
+      setEngineSettingsOpen(Boolean(hubStatus.error) || !hubStatus.healthy);
     } else {
       setQrOp(null);
       handledSuccessOpRef.current = null;
     }
-  }, [open, hubConfig]);
+  }, [open, hubConfig, hubStatus.error, hubStatus.healthy]);
 
   // Close on Escape
   useEffect(() => {
@@ -439,7 +443,12 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       await window.studio.renameAccount(accountId, editingAlias.trim());
       await onAfterChange();
       setEditingAccountId(null);
-      onNotify("success", editingAlias.trim() ? `已将账号改名为「${editingAlias.trim()}」` : "已恢复默认账号名");
+      onNotify(
+        "success",
+        editingAlias.trim()
+          ? `已将账号改名为「${editingAlias.trim()}」`
+          : "已恢复默认账号名",
+      );
     } catch (err) {
       onNotify("error", `改名失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -450,42 +459,53 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   if (!open) return null;
 
   const qrCopy = qrOp ? getQrStateCopy(qrOp.state, qrOp.error) : null;
+  const embeddedHealthy = hubConfig.mode === "embedded" && hubStatus.healthy;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-up"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px] animate-fade-up"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[640px] max-h-[88vh] flex flex-col rounded-2xl bg-surface border border-strong overflow-hidden"
+        className="w-full max-w-[600px] max-h-[86vh] flex flex-col rounded-2xl bg-surface border border-strong overflow-hidden"
         style={{ boxShadow: "var(--shadow-modal)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
+        {/* Clean Modal Header */}
         <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/25 flex items-center justify-center text-indigo-400 shrink-0">
-              <QrCode className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-[14.5px] font-semibold text-primary leading-tight">
-                微信连接与扫码登录
-              </h2>
-              <div className="flex items-center gap-2 mt-0.5 text-[11.5px] text-muted font-mono truncate">
-                <span
-                  className={`inline-block w-1.5 h-1.5 rounded-full ${
-                    hubStatus.healthy
-                      ? "bg-emerald-500"
-                      : hubStatus.running
-                        ? "bg-amber-500"
-                        : "bg-zinc-500"
-                  }`}
-                />
-                <span>{hubStatus.url || `http://127.0.0.1:${hubConfig.embeddedPort}`}</span>
-                {hubStatus.version && <span>· v{hubStatus.version}</span>}
-                {hubStatus.pid && <span>· PID {hubStatus.pid}</span>}
-              </div>
-            </div>
+            <h2 className="text-[15px] font-semibold text-primary truncate">
+              微信连接与扫码登录
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[12px] font-medium shrink-0 ${
+                hubStatus.healthy
+                  ? "bg-[var(--emerald-soft)] text-emerald-tone"
+                  : hubStatus.running
+                    ? "bg-[var(--amber-soft)] text-amber-tone"
+                    : "bg-surface-2 text-muted"
+              }`}
+              title={[
+                hubStatus.url || `http://127.0.0.1:${hubConfig.embeddedPort}`,
+                hubStatus.version ? `v${hubStatus.version}` : "",
+                hubStatus.pid ? `PID ${hubStatus.pid}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  hubStatus.healthy
+                    ? "bg-emerald-500"
+                    : hubStatus.running
+                      ? "bg-amber-500"
+                      : "bg-zinc-400"
+                }`}
+              />
+              <span>
+                {hubStatus.healthy ? "已连接" : hubStatus.running ? "启动中" : "未连接"}
+              </span>
+            </span>
           </div>
 
           <button
@@ -498,40 +518,34 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
           </button>
         </div>
 
-        {/* Mode Tabs */}
-        <div className="px-5 pt-3.5 pb-2 shrink-0">
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-2 border border-hairline">
+        {/* Mode Segmented Switcher */}
+        <div className="px-5 pt-4 pb-1 shrink-0">
+          <div className="studio-segment w-full grid grid-cols-2">
             <button
               type="button"
+              data-active={modeTab === "embedded"}
               onClick={() => setModeTab("embedded")}
-              className={`py-2 px-3 rounded-lg text-[12.5px] font-medium transition-all flex items-center justify-center gap-2 ${
-                modeTab === "embedded"
-                  ? "bg-surface text-primary shadow-sm border border-hairline"
-                  : "text-muted hover:text-primary border border-transparent"
-              }`}
+              className="studio-segment-item !py-1.5"
             >
               <Smartphone className="w-3.5 h-3.5" />
-              <span>内置独立引擎（扫码登录微信）</span>
+              <span>应用内扫码登录</span>
             </button>
             <button
               type="button"
+              data-active={modeTab === "external"}
               onClick={() => setModeTab("external")}
-              className={`py-2 px-3 rounded-lg text-[12.5px] font-medium transition-all flex items-center justify-center gap-2 ${
-                modeTab === "external"
-                  ? "bg-surface text-primary shadow-sm border border-hairline"
-                  : "text-muted hover:text-primary border border-transparent"
-              }`}
+              className="studio-segment-item !py-1.5"
             >
               <Server className="w-3.5 h-3.5" />
-              <span>直连现有 Hub</span>
+              <span>连接外部 Hub</span>
             </button>
           </div>
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-5 py-3 space-y-4">
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {hubStatus.error && (
-            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-start gap-2.5 text-[12px] text-rose-400">
+            <div className="p-3.5 rounded-xl bg-[var(--rose-soft)] border border-rose-500/25 flex items-start gap-2.5 text-[12.5px] text-rose-tone">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="min-w-0 break-words">{hubStatus.error}</div>
             </div>
@@ -539,103 +553,34 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
           {modeTab === "embedded" ? (
             <>
-              {/* Embedded Engine Status Bar */}
-              <div className="p-3.5 rounded-xl bg-surface-2/70 border border-hairline flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[12.5px] font-medium text-primary">
-                        内置独立引擎状态
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
-                          hubConfig.mode === "embedded" && hubStatus.healthy
-                            ? "bg-emerald-500/15 text-emerald-500"
-                            : "bg-surface-3 text-muted"
-                        }`}
-                      >
-                        {hubConfig.mode === "embedded" && hubStatus.healthy
-                          ? "运行正常"
-                          : hubConfig.mode === "embedded" && hubStatus.running
-                            ? "启动中"
-                            : "未启用"}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[11.5px] text-muted font-mono">
-                      <span>监听端口</span>
-                      <input
-                        type="number"
-                        value={embeddedPort}
-                        onChange={(e) => setEmbeddedPort(e.target.value)}
-                        className="studio-input w-20 px-2 py-0.5 text-[11.5px] font-mono"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  {hubConfig.mode === "embedded" && hubStatus.running ? (
-                    <button
-                      type="button"
-                      onClick={handleStopHub}
-                      disabled={busyAction !== null}
-                      className="studio-btn studio-btn-secondary px-2.5 py-1.5 text-[12px]"
-                    >
-                      {busyAction === "stop-hub" ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Square className="w-3 h-3 text-rose-400" />
-                      )}
-                      <span>停止引擎</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleStartEmbedded}
-                      disabled={busyAction !== null}
-                      className="studio-btn studio-btn-primary px-3 py-1.5 text-[12px]"
-                    >
-                      {busyAction === "start-embedded" ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {hubConfig.mode === "embedded" ? "启动引擎" : "切换并启动引擎"}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* QR Code Active Stage OR New Account Launcher */}
+              {/* Primary Action: QR Code Active Stage OR New Account Launcher */}
               {qrOp ? (
-                <div className="p-5 rounded-2xl bg-surface-2/60 border border-hairline flex flex-col items-center text-center space-y-4">
+                <div className="p-6 rounded-2xl bg-surface-2/55 border border-hairline flex flex-col items-center text-center space-y-4">
                   {/* Crisp White QR Card */}
                   <div className="w-56 h-56 rounded-2xl bg-white p-3.5 shadow-md flex items-center justify-center relative overflow-hidden">
                     {SUCCESS_QR_STATES.has(qrOp.state) ? (
                       <div className="flex flex-col items-center gap-2.5 text-emerald-600">
                         <CheckCircle2 className="w-14 h-14 text-emerald-500" />
-                        <span className="text-[13px] font-semibold">微信已登录</span>
+                        <span className="text-[13.5px] font-semibold">微信已登录</span>
                       </div>
                     ) : FAILED_QR_STATES.has(qrOp.state) ? (
                       <div className="flex flex-col items-center gap-2.5 text-rose-500 px-3">
                         <AlertCircle className="w-12 h-12 text-rose-500" />
-                        <span className="text-[12.5px] font-medium text-zinc-700">
+                        <span className="text-[13px] font-medium text-zinc-700">
                           {qrOp.state === "expired" ? "二维码已过期" : "登录未完成"}
                         </span>
                       </div>
                     ) : CANCELLED_QR_STATES.has(qrOp.state) ? (
                       <div className="flex flex-col items-center gap-2 text-zinc-500">
                         <X className="w-10 h-10 text-zinc-400" />
-                        <span className="text-[12.5px]">已取消扫码</span>
+                        <span className="text-[13px]">已取消扫码</span>
                       </div>
                     ) : POST_SCAN_QR_STATES.has(qrOp.state) ? (
                       <div className="flex flex-col items-center gap-2.5 text-emerald-600 px-3">
                         <Smartphone className="w-12 h-12 text-emerald-500" />
-                        <span className="text-[12.5px] font-medium text-zinc-700">
+                        <span className="text-[13px] font-medium text-zinc-700">
                           {qrOp.state === "authenticating"
-                            ? "正在完成登录..."
+                            ? "正在完成登录…"
                             : "请在手机微信确认"}
                         </span>
                       </div>
@@ -648,7 +593,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                     ) : (
                       <div className="flex flex-col items-center gap-2 text-zinc-500">
                         <Loader2 className="w-7 h-7 animate-spin text-indigo-500" />
-                        <span className="text-[11.5px]">获取二维码中...</span>
+                        <span className="text-[12.5px]">获取二维码中…</span>
                       </div>
                     )}
                   </div>
@@ -656,28 +601,25 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                   {/* Live State Text */}
                   {qrCopy && (
                     <div className="space-y-1 max-w-sm">
-                      <div className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold">
+                      <div className="inline-flex items-center gap-1.5 text-[14px] font-semibold">
                         {!TERMINAL_QR_STATES.has(qrOp.state) && (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
                         )}
                         <span
                           className={
                             qrCopy.tone === "emerald"
-                              ? "text-emerald-500"
+                              ? "text-emerald-tone"
                               : qrCopy.tone === "amber"
-                                ? "text-amber-400"
+                                ? "text-amber-tone"
                                 : qrCopy.tone === "rose"
-                                  ? "text-rose-400"
+                                  ? "text-rose-tone"
                                   : "text-primary"
                           }
                         >
                           {qrCopy.title}
                         </span>
                       </div>
-                      <p className="text-[12px] text-muted">{qrCopy.desc}</p>
-                      <p className="text-[10.5px] font-mono text-faint">
-                        account: {qrOp.accountId} · state: {qrOp.state}
-                      </p>
+                      <p className="text-[13px] text-muted">{qrCopy.desc}</p>
                     </div>
                   )}
 
@@ -688,7 +630,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                         <button
                           type="button"
                           onClick={onClose}
-                          className="studio-btn studio-btn-primary px-4 py-1.5 text-[12px]"
+                          className="studio-btn studio-btn-primary h-8 px-4 text-[12.5px]"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>完成并关闭</span>
@@ -696,7 +638,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setQrOp(null)}
-                          className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
+                          className="studio-btn studio-btn-ghost h-8 px-3 text-[12.5px]"
                         >
                           收起
                         </button>
@@ -707,7 +649,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                           type="button"
                           onClick={() => handleRescanAccount(qrOp.accountId)}
                           disabled={busyAction !== null}
-                          className="studio-btn studio-btn-secondary px-3 py-1.5 text-[12px]"
+                          className="studio-btn studio-btn-secondary h-8 px-3.5 text-[12.5px]"
                         >
                           <RefreshCw
                             className={`w-3.5 h-3.5 ${
@@ -719,7 +661,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                         <button
                           type="button"
                           onClick={handleCancelQr}
-                          className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
+                          className="studio-btn studio-btn-ghost h-8 px-3 text-[12.5px]"
                         >
                           {TERMINAL_QR_STATES.has(qrOp.state) ? "收起" : "取消扫码"}
                         </button>
@@ -729,40 +671,118 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                 </div>
               ) : (
                 <div className="p-4 rounded-xl bg-surface-2/50 border border-hairline space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-[13px] font-medium text-primary">
-                        添加微信账号（应用内扫码）
-                      </h3>
-                      <p className="text-[11.5px] text-muted mt-0.5">
-                        内置独立引擎无需额外终端，直接在桌面端完成扫码登录与会话同步。
-                      </p>
-                    </div>
+                  <div>
+                    <h3 className="text-[13.5px] font-semibold text-primary">
+                      添加微信账号
+                    </h3>
+                    <p className="text-[12.5px] text-muted mt-0.5">
+                      使用内置独立引擎直接生成二维码，无需额外终端即可完成登录。
+                    </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
                       value={newAlias}
                       onChange={(e) => setNewAlias(e.target.value)}
-                      placeholder="账号备注名（可选，如：工作号 / 主号）"
-                      className="studio-input flex-1 px-3 py-1.5 text-[12.5px]"
+                      placeholder="账号备注名（可选，如：工作号）"
+                      className="studio-input flex-1 h-9 px-3 text-[13px]"
                     />
                     <button
                       type="button"
                       onClick={handleCreateAndScan}
                       disabled={busyAction !== null}
-                      className="studio-btn studio-btn-primary px-3.5 py-1.5 text-[12.5px] shrink-0"
+                      className="studio-btn studio-btn-primary h-9 px-4 text-[13px] shrink-0"
                     >
                       {busyAction === "create-qr" ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <Plus className="w-3.5 h-3.5" />
                       )}
-                      <span>新建账号并扫码登录</span>
+                      <span>新建并扫码</span>
                     </button>
                   </div>
                 </div>
               )}
+
+              {/* Collapsible Engine Settings Disclosure */}
+              <div className="rounded-xl border border-hairline bg-surface-2/35 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setEngineSettingsOpen((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-hover)] transition-colors"
+                >
+                  <div className="flex items-center gap-2 text-[12.5px] text-secondary">
+                    {engineSettingsOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-muted" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-muted" />
+                    )}
+                    <span className="font-medium text-primary">内置引擎设置</span>
+                    <span className="text-muted font-mono">
+                      · 端口 {embeddedPort}
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[12px] font-medium ${
+                      embeddedHealthy ? "text-emerald-tone" : "text-muted"
+                    }`}
+                  >
+                    {embeddedHealthy
+                      ? "运行正常"
+                      : hubConfig.mode === "embedded" && hubStatus.running
+                        ? "启动中"
+                        : "未启动"}
+                  </span>
+                </button>
+
+                {engineSettingsOpen && (
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-hairline flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-[12.5px] text-muted">
+                      <span>监听端口</span>
+                      <input
+                        type="number"
+                        value={embeddedPort}
+                        onChange={(e) => setEmbeddedPort(e.target.value)}
+                        className="studio-input w-24 h-8 px-2.5 text-[12.5px] font-mono"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {hubConfig.mode === "embedded" && hubStatus.running ? (
+                        <button
+                          type="button"
+                          onClick={handleStopHub}
+                          disabled={busyAction !== null}
+                          className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                        >
+                          {busyAction === "stop-hub" ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Square className="w-3 h-3 text-rose-tone" />
+                          )}
+                          <span>停止引擎</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleStartEmbedded}
+                          disabled={busyAction !== null}
+                          className="studio-btn studio-btn-primary h-8 px-3.5 text-[12.5px]"
+                        >
+                          {busyAction === "start-embedded" ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {hubConfig.mode === "embedded" ? "启动引擎" : "切换并启动"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </>
           ) : (
             /* External Hub Mode */
@@ -771,27 +791,27 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
               className="p-4 rounded-xl bg-surface-2/50 border border-hairline space-y-3.5"
             >
               <div>
-                <h3 className="text-[13px] font-medium text-primary">
-                  直连本机或局域网已运行的 Hub
+                <h3 className="text-[13.5px] font-semibold text-primary">
+                  连接已有 Hub 服务
                 </h3>
-                <p className="text-[11.5px] text-muted mt-0.5">
-                  复用你已启动的 <span className="font-mono">wx / agent-wechat</span> 守护进程，不抢占已有微信登录态。
+                <p className="text-[12.5px] text-muted mt-0.5">
+                  复用本机或局域网已运行的 <span className="font-mono">wx / agent-wechat</span> 守护进程。
                 </p>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[11.5px] font-medium text-secondary">Hub URL</label>
+                <label className="text-[12.5px] font-medium text-secondary">Hub URL</label>
                 <input
                   type="text"
                   value={externalUrl}
                   onChange={(e) => setExternalUrl(e.target.value)}
                   placeholder="http://127.0.0.1:6174"
-                  className="studio-input w-full px-3 py-2 text-[12.5px] font-mono"
+                  className="studio-input w-full h-9 px-3 text-[13px] font-mono"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[11.5px] font-medium text-secondary">
+                <label className="text-[12.5px] font-medium text-secondary">
                   Token 文件路径
                 </label>
                 <input
@@ -799,13 +819,13 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                   value={externalTokenFile}
                   onChange={(e) => setExternalTokenFile(e.target.value)}
                   placeholder="~/.config/agent-wechat/desktop.token"
-                  className="studio-input w-full px-3 py-2 text-[12.5px] font-mono"
+                  className="studio-input w-full h-9 px-3 text-[13px] font-mono"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[11.5px] font-medium text-secondary">
-                  内联 Token（可选，填写后优先于 Token 文件）
+                <label className="text-[12.5px] font-medium text-secondary">
+                  内联 Token（可选，填写后优先于文件）
                 </label>
                 <div className="relative">
                   <input
@@ -813,7 +833,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                     value={externalToken}
                     onChange={(e) => setExternalToken(e.target.value)}
                     placeholder="留空则自动读取上方 Token 文件"
-                    className="studio-input w-full pl-3 pr-9 py-2 text-[12.5px] font-mono"
+                    className="studio-input w-full h-9 pl-3 pr-9 text-[13px] font-mono"
                   />
                   <button
                     type="button"
@@ -829,7 +849,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                 <button
                   type="submit"
                   disabled={busyAction !== null}
-                  className="studio-btn studio-btn-primary px-4 py-2 text-[12.5px]"
+                  className="studio-btn studio-btn-primary h-9 px-4 text-[13px]"
                 >
                   {busyAction === "save-external" ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -842,45 +862,48 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
             </form>
           )}
 
-          {/* Existing Accounts Switcher (shared across both tabs) */}
-          <div className="space-y-2">
+          {/* Existing Accounts Switcher */}
+          <div className="space-y-2.5 pt-1">
             <div className="flex items-center justify-between">
-              <h3 className="text-[12px] font-medium text-muted uppercase tracking-wider">
+              <h3 className="text-[13px] font-medium text-secondary">
                 已有账号 ({accounts.length})
               </h3>
               <button
                 type="button"
                 onClick={handleRefreshAccounts}
                 disabled={busyAction !== null}
-                className="studio-btn studio-btn-ghost px-2 py-1 text-[11.5px]"
+                className="studio-btn studio-btn-ghost h-7 px-2.5 text-[12px]"
               >
                 <RefreshCw
-                  className={`w-3 h-3 ${
+                  className={`w-3.5 h-3.5 ${
                     busyAction === "refresh-accounts" ? "animate-spin" : ""
                   }`}
                 />
-                <span>刷新列表</span>
+                <span>刷新</span>
               </button>
             </div>
 
             {accounts.length === 0 ? (
-              <div className="p-5 rounded-xl border border-dashed border-hairline text-center text-[12px] text-muted">
-                当前 Hub 暂无已注册账号
+              <div className="p-5 rounded-xl border border-dashed border-hairline text-center text-[13px] text-muted">
+                当前暂无已登录的微信账号
               </div>
             ) : (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {accounts.map((acc) => {
                   const isActive = acc.id === hubStatus.activeAccountId;
                   return (
                     <div
                       key={acc.id}
-                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                      className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition-colors group ${
                         isActive
-                          ? "bg-indigo-500/8 border-indigo-500/30"
-                          : "bg-surface-2/40 border-hairline"
+                          ? "bg-[var(--accent-soft)] border-[var(--accent-border)]"
+                          : "bg-surface-2/45 border-hairline"
                       }`}
                     >
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      <div
+                        className="min-w-0 flex-1 space-y-1"
+                        title={`账号 ID：${acc.id}`}
+                      >
                         {editingAccountId === acc.id ? (
                           <form
                             onSubmit={(e) => {
@@ -898,31 +921,31 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                                 if (e.key === "Escape") setEditingAccountId(null);
                               }}
                               placeholder="输入新的账号显示名"
-                              className="studio-input flex-1 max-w-[220px] px-2.5 py-1 text-[12px]"
+                              className="studio-input flex-1 max-w-[220px] h-8 px-2.5 text-[12.5px]"
                             />
                             <button
                               type="submit"
                               disabled={busyAction !== null}
-                              className="studio-btn studio-btn-primary px-2 py-1 text-[11.5px]"
+                              className="studio-btn studio-btn-primary h-8 px-2.5 text-[12px]"
                             >
                               {busyAction === `rename-${acc.id}` ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <Check className="w-3 h-3" />
+                                <Check className="w-3.5 h-3.5" />
                               )}
                               <span>保存</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setEditingAccountId(null)}
-                              className="studio-btn studio-btn-ghost px-1.5 py-1 text-[11.5px]"
+                              className="studio-btn studio-btn-ghost h-8 px-2 text-[12px]"
                             >
                               取消
                             </button>
                           </form>
                         ) : (
-                          <div className="flex items-center gap-2">
-                            <span className="text-[13px] font-medium text-primary truncate">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[13.5px] font-semibold text-primary truncate">
                               {acc.alias || acc.ownUsername || acc.id}
                             </span>
                             <button
@@ -931,30 +954,29 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                                 setEditingAccountId(acc.id);
                                 setEditingAlias(acc.alias || acc.ownUsername || "");
                               }}
-                              className="text-faint hover:text-primary p-0.5 rounded shrink-0"
+                              className="text-faint hover:text-primary p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0"
                               title="修改账号名称"
                             >
-                              <Pencil className="w-3 h-3" />
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
+                              className={`px-2 py-0.5 rounded-full text-[12px] font-medium ${
                                 acc.authenticated
-                                  ? "bg-emerald-500/15 text-emerald-500"
-                                  : "bg-amber-500/15 text-amber-400"
+                                  ? "bg-[var(--emerald-soft)] text-emerald-tone"
+                                  : "bg-[var(--amber-soft)] text-amber-tone"
                               }`}
                             >
                               {acc.authenticated ? "已登录" : "待扫码"}
                             </span>
                             {isActive && (
-                              <span className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-indigo-500/15 text-indigo-400">
+                              <span className="px-2 py-0.5 rounded-full text-[12px] font-medium bg-[var(--accent-soft)] text-accent">
                                 当前使用
                               </span>
                             )}
                           </div>
                         )}
-                        <div className="text-[11px] font-mono text-faint truncate">
-                          {acc.ownUsername ? `${acc.ownUsername} · ` : ""}
-                          id={acc.id} · {acc.connection || "idle"}
+                        <div className="text-[12px] font-mono text-muted truncate">
+                          {acc.ownUsername || acc.id}
                           {acc.contactSyncReady ? " · 联系人已同步" : ""}
                         </div>
                       </div>
@@ -965,7 +987,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                             type="button"
                             onClick={() => handleSelectAccount(acc.id)}
                             disabled={busyAction !== null}
-                            className="studio-btn studio-btn-secondary px-2.5 py-1 text-[11.5px]"
+                            className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12.5px]"
                           >
                             <UserCheck className="w-3.5 h-3.5" />
                             <span>切换</span>
@@ -976,17 +998,17 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                             type="button"
                             onClick={() => handleRescanAccount(acc.id)}
                             disabled={busyAction !== null}
-                            className="studio-btn studio-btn-secondary px-2.5 py-1 text-[11.5px]"
+                            className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12.5px]"
                           >
                             <QrCode className="w-3.5 h-3.5" />
-                            <span>重新扫码登录</span>
+                            <span>重新扫码</span>
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => handleLogoutAccount(acc.id)}
                           disabled={busyAction !== null}
-                          className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-muted hover:text-rose-400"
+                          className="studio-btn studio-btn-ghost w-8 h-8 p-0 text-muted hover:text-rose-tone"
                           title="退出登录"
                         >
                           <LogOut className="w-3.5 h-3.5" />
