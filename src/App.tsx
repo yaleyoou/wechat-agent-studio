@@ -357,6 +357,34 @@ export default function App() {
     }
   }, [isWeChatAuthenticated, snapshot.hubStatus.activeAccountId]);
 
+  // Auto-sync account auth state while Hub is up and reconnecting on launch
+  useEffect(() => {
+    if (!window.studio || !snapshot.hubStatus.running || isWeChatAuthenticated) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const list = await window.studio.refreshAccounts();
+        if (alive && Array.isArray(list)) {
+          setSnapshot((prev) => ({
+            ...prev,
+            accounts: list,
+            hubStatus: {
+              ...prev.hubStatus,
+              healthy: prev.hubStatus.healthy || list.some((a) => a.authenticated),
+            },
+          }));
+        }
+      } catch {
+        // Ignore transient startup polling errors
+      }
+    };
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [snapshot.hubStatus.running, isWeChatAuthenticated]);
+
   const handleToggleAgentRunning = async (next: boolean) => {
     if (!window.studio) {
       setSnapshot((prev) => ({
