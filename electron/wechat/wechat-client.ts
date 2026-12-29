@@ -552,6 +552,29 @@ export class WeChatClient implements IWeChatClient {
     return mapAccount(raw);
   }
 
+  async connectAccount(accountId: string, waitSeconds = 15): Promise<boolean> {
+    try {
+      const res = await this.runWxJson(
+        accountId,
+        ["accounts", "connect", "--wait", String(clamp(waitSeconds, 3, 45))],
+        Math.max(10_000, (waitSeconds + 6) * 1000)
+      );
+      if (res && typeof res === "object") {
+        const obj = res as Record<string, unknown>;
+        if (obj.state === "succeeded" || obj.authenticated === true) return true;
+      }
+      const accounts = await this.listAccounts();
+      return Boolean(accounts.find((a) => a.id === accountId)?.authenticated);
+    } catch {
+      try {
+        const accounts = await this.listAccounts();
+        return Boolean(accounts.find((a) => a.id === accountId)?.authenticated);
+      } catch {
+        return false;
+      }
+    }
+  }
+
   async startLogin(accountId: string, forceQr = false): Promise<QrLoginOperation> {
     const body = {
       forceQr: Boolean(forceQr),

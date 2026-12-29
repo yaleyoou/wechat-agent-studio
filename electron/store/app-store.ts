@@ -129,9 +129,8 @@ function normalizeStateFilename(name: string): string {
 
 export function createDefaultHubConfig(): HubConfig {
   const externalTokenFile = path.join(os.homedir(), ".config", "agent-wechat", "desktop.token");
-  const hasDesktopToken = fs.existsSync(externalTokenFile);
   return {
-    mode: hasDesktopToken ? "external" : "embedded",
+    mode: "embedded",
     embeddedPort: 16174,
     externalUrl: "http://127.0.0.1:6174",
     externalTokenFile,

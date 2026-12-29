@@ -193,7 +193,8 @@ export class HubManager implements IHubManager {
       return this.activeAccountId;
     }
     const authenticated = accounts.find((a) => a.authenticated);
-    const picked = authenticated?.id ?? null;
+    const savedProfile = accounts.find((a) => Boolean(a.ownUsername));
+    const picked = authenticated?.id ?? savedProfile?.id ?? accounts[0]?.id ?? null;
     if (picked !== this.activeAccountId) {
       this.activeAccountId = picked;
       this.store.setSelectedAccountId(picked);
@@ -210,7 +211,6 @@ export class HubManager implements IHubManager {
     }
 
     candidates.push(path.join(this.repoRoot, "resources", "bin", name));
-    candidates.push(path.join("/Applications/AgentWechat.app/Contents/MacOS", name));
     candidates.push(path.join(os.homedir(), ".local", "bin", name));
 
     const envPath = process.env.PATH || "";
@@ -280,10 +280,34 @@ export class HubManager implements IHubManager {
       return {};
     }
 
+    ensurePrivateDir(this.store.hubDataDir);
+    const clientConfigPath = path.join(this.store.hubDataDir, "studio-client.toml");
+    const tomlLines = [
+      "schemaVersion = 1",
+      'activeServer = "studio"',
+      "",
+      "[servers.studio]",
+      `url = ${JSON.stringify(this.status.url)}`,
+      `tokenFile = ${JSON.stringify(tokenFile)}`,
+      `defaultAccountId = ${JSON.stringify(this.activeAccountId)}`,
+      "",
+      "[localProfiles]",
+      "",
+    ].join("\n");
+    const tmpCfg = `${clientConfigPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpCfg, tomlLines, { encoding: "utf8", mode: 0o600 });
+    try {
+      fs.chmodSync(tmpCfg, 0o600);
+    } catch {
+      // Best-effort chmod.
+    }
+    fs.renameSync(tmpCfg, clientConfigPath);
+
     return {
       AGENT_WECHAT_URL: this.status.url,
       AGENT_WECHAT_TOKEN_FILE: tokenFile,
       AGENT_WECHAT_ACCOUNT: this.activeAccountId,
+      AGENT_WECHAT_CONFIG: clientConfigPath,
     };
   }
 
@@ -494,10 +518,21 @@ export class HubManager implements IHubManager {
     this.client = probeClient;
 
     try {
-      const accounts = await probeClient.listAccounts();
-      this.selectInitialAccount(accounts);
+      let accounts = await probeClient.listAccounts();
+      const selectedId = this.selectInitialAccount(accounts);
+      const target = accounts.find((a) => a.id === selectedId) || accounts[0];
+      // Automatically reconnect saved WeChat session when embedded hub cold-starts
+      if (target && !target.authenticated && target.ownUsername) {
+        this.onLog?.("info", "正在恢复已保存的微信登录态", target.alias || target.id);
+        const reconnected = await probeClient.connectAccount(target.id, 15);
+        if (reconnected) {
+          this.onLog?.("success", "已自动恢复微信在线状态", target.alias || target.id);
+          accounts = await probeClient.listAccounts();
+          this.selectInitialAccount(accounts);
+        }
+      }
     } catch {
-      // Account list may fail transiently or be empty; hub itself is healthy.
+      // Account list or auto-reconnect may fail transiently; hub itself is healthy.
     }
 
     this.onLog?.(

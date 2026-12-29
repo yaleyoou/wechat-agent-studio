@@ -676,8 +676,8 @@ export class AgentEngine {
       const wxBin = this.hubManager.resolveBinary("wx");
       const accountId = this.hubManager.getActiveAccountId();
       const wxHint = accountId
-        ? `当前 wx 命令：\`${wxBin}\`（活动账号：\`${accountId}\`，环境变量已自动注入）。`
-        : `当前 wx 命令：\`${wxBin}\`。`;
+        ? `当前 wx 命令：\`"${wxBin}"\`（活动账号：\`${accountId}\`，AGENT_WECHAT_URL / AGENT_WECHAT_TOKEN_FILE / AGENT_WECHAT_ACCOUNT 已自动注入，执行时无需额外加 --server-name，直接运行 \`"${wxBin}" --json ...\` 即可）。`
+        : `当前 wx 命令：\`"${wxBin}"\`。`;
       return [
         "=== 当前会话权限级别：主人 (owner) ===",
         "- 当前对话对象是账号主人/管理员，拥有完整工作区与本机工具权限。",
