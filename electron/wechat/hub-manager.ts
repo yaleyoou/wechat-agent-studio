@@ -251,6 +251,42 @@ export class HubManager implements IHubManager {
     this.updateStatus({ activeAccountId: normalized });
   }
 
+  getOwnerWxEnv(): Record<string, string> {
+    if (!this.status.running || !this.status.healthy || !this.client || !this.activeAccountId) {
+      return {};
+    }
+
+    const cfg = this.store.getHubConfig();
+    let tokenFile = "";
+
+    if (cfg.mode === "embedded") {
+      tokenFile = path.join(this.store.hubDataDir, "studio-owner.token");
+    } else if (typeof cfg.externalToken === "string" && cfg.externalToken.trim()) {
+      ensurePrivateDir(this.store.hubDataDir);
+      tokenFile = path.join(this.store.hubDataDir, "external-owner.token");
+      const tmpPath = `${tokenFile}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpPath, `${cfg.externalToken.trim()}\n`, { encoding: "utf8", mode: 0o600 });
+      try {
+        fs.chmodSync(tmpPath, 0o600);
+      } catch {
+        // Best-effort chmod.
+      }
+      fs.renameSync(tmpPath, tokenFile);
+    } else if (cfg.externalTokenFile) {
+      tokenFile = expandHome(cfg.externalTokenFile);
+    }
+
+    if (!tokenFile || !fs.existsSync(tokenFile)) {
+      return {};
+    }
+
+    return {
+      AGENT_WECHAT_URL: this.status.url,
+      AGENT_WECHAT_TOKEN_FILE: tokenFile,
+      AGENT_WECHAT_ACCOUNT: this.activeAccountId,
+    };
+  }
+
   async updateConfig(patch: Partial<HubConfig>): Promise<HubStatus> {
     return this.enqueue(async () => {
       this.store.updateHubConfig(patch);

@@ -1,0 +1,82 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type {
+  ActivityEvent,
+  AgentConfig,
+  AppSnapshot,
+  HarnessId,
+  HubConfig,
+  ProviderProfile,
+  StudioApi,
+} from "../shared/types.js";
+
+function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, payload: T) => cb(payload);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
+const api: StudioApi = {
+  // Bootstrap & state
+  getSnapshot: () => ipcRenderer.invoke("studio:getSnapshot"),
+  importLegacyBot: () => ipcRenderer.invoke("studio:importLegacyBot"),
+
+  // WeChat Hub & QR Auth
+  updateHubConfig: (cfg: Partial<HubConfig>) => ipcRenderer.invoke("studio:updateHubConfig", cfg),
+  startHub: () => ipcRenderer.invoke("studio:startHub"),
+  stopHub: () => ipcRenderer.invoke("studio:stopHub"),
+  refreshAccounts: () => ipcRenderer.invoke("studio:refreshAccounts"),
+  createAccount: (alias?: string) => ipcRenderer.invoke("studio:createAccount", alias),
+  selectAccount: (accountId: string) => ipcRenderer.invoke("studio:selectAccount", accountId),
+  startQrLogin: (accountId: string, forceQr?: boolean) =>
+    ipcRenderer.invoke("studio:startQrLogin", accountId, forceQr),
+  pollQrLogin: (accountId: string, operationId: string) =>
+    ipcRenderer.invoke("studio:pollQrLogin", accountId, operationId),
+  cancelQrLogin: (accountId: string, operationId: string) =>
+    ipcRenderer.invoke("studio:cancelQrLogin", accountId, operationId),
+  logoutAccount: (accountId: string) => ipcRenderer.invoke("studio:logoutAccount", accountId),
+
+  // Chats & Messages
+  listChats: (limit?: number) => ipcRenderer.invoke("studio:listChats", limit),
+  listMessages: (threadId: string, limit?: number) => ipcRenderer.invoke("studio:listMessages", threadId, limit),
+  sendText: (threadId: string, text: string) => ipcRenderer.invoke("studio:sendText", threadId, text),
+  sendSticker: (threadId: string, stickerId: string) =>
+    ipcRenderer.invoke("studio:sendSticker", threadId, stickerId),
+  generateReplyOnce: (threadId: string, promptOverride?: string) =>
+    ipcRenderer.invoke("studio:generateReplyOnce", threadId, promptOverride),
+
+  // Harnesses & Providers
+  detectHarnesses: () => ipcRenderer.invoke("studio:detectHarnesses"),
+  listProviders: () => ipcRenderer.invoke("studio:listProviders"),
+  upsertProvider: (profile: Omit<ProviderProfile, "createdAt" | "updatedAt"> & { createdAt?: number }) =>
+    ipcRenderer.invoke("studio:upsertProvider", profile),
+  deleteProvider: (providerId: string) => ipcRenderer.invoke("studio:deleteProvider", providerId),
+  selectHarnessProvider: (harness: HarnessId, providerId: string) =>
+    ipcRenderer.invoke("studio:selectHarnessProvider", harness, providerId),
+  importLocalProviders: () => ipcRenderer.invoke("studio:importLocalProviders"),
+  testProvider: (providerId: string) => ipcRenderer.invoke("studio:testProvider", providerId),
+
+  // Agent config, Memory, Automation
+  updateAgentConfig: (patch: Partial<AgentConfig>) => ipcRenderer.invoke("studio:updateAgentConfig", patch),
+  toggleAgentRunning: (running: boolean) => ipcRenderer.invoke("studio:toggleAgentRunning", running),
+  getMemory: () => ipcRenderer.invoke("studio:getMemory"),
+  saveMemory: (content: string) => ipcRenderer.invoke("studio:saveMemory", content),
+  resetSession: (threadId?: string) => ipcRenderer.invoke("studio:resetSession", threadId),
+  triggerProactiveNow: (threadId: string, dryRun?: boolean) =>
+    ipcRenderer.invoke("studio:triggerProactiveNow", threadId, dryRun),
+  checkMomentsNow: (dryRun?: boolean) => ipcRenderer.invoke("studio:checkMomentsNow", dryRun),
+  listMoments: (limit?: number) => ipcRenderer.invoke("studio:listMoments", limit),
+  likeMoment: (postId: string) => ipcRenderer.invoke("studio:likeMoment", postId),
+  commentMoment: (postId: string, text: string) => ipcRenderer.invoke("studio:commentMoment", postId, text),
+  syncStickers: () => ipcRenderer.invoke("studio:syncStickers"),
+
+  // Push subscriptions
+  onActivity: (cb: (event: ActivityEvent) => void) => subscribe<ActivityEvent>("studio:activity", cb),
+  onStateChanged: (cb: (patch: Partial<AppSnapshot>) => void) =>
+    subscribe<Partial<AppSnapshot>>("studio:stateChanged", cb),
+  onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) =>
+    subscribe<{ threadId: string; messageId: string }>("studio:messageCommitted", cb),
+};
+
+contextBridge.exposeInMainWorld("studio", api);

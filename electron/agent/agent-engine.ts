@@ -9,6 +9,7 @@ import type {
   AppSnapshot,
   ProviderProfile,
   StickerEntry,
+  ThreadRole,
   WeChatMessage,
 } from "../../shared/types.js";
 import type { IImageGenService, IProviderManager } from "../harness/interface.js";
@@ -18,9 +19,11 @@ import {
   extFromContentType,
   formatBeijingNow,
   idempotencyKeyFor,
+  ISOLATED_WX_ENV,
   loadJsonFile,
   MemoryManager,
   randomInRange,
+  resolveThreadRole,
   safeId,
   saveJsonAtomic,
   saveTextAtomic,
@@ -53,10 +56,24 @@ interface DebounceItem {
   seq: number;
   messageId: string;
   isActionable: boolean;
+  isSelfTrigger: boolean;
   content: string;
   imagePaths: string[];
   senderName: string | null;
   quoteText: string | null;
+}
+
+interface ThreadIsolationContext {
+  role: ThreadRole;
+  runWorkspaceDir: string;
+  threadInbox: string;
+  threadOutbox: string;
+  mediaAllowedRoot: string | null;
+  sandboxMode: "workspace-write" | "read-only";
+  networkAccess: boolean;
+  allowMediaReturn: boolean;
+  allowImageGen: boolean;
+  extraEnv?: Record<string, string>;
 }
 
 interface DebounceEntry {
@@ -178,8 +195,8 @@ export class AgentEngine {
       allowRateLimit: (maxPerMinute) => this.rateLimiter.allow(maxPerMinute),
       callHarnessForThread: (threadId, block, imagePaths) =>
         this.callHarnessForThread(threadId, block, imagePaths),
-      parseOutgoingActions: (rawReply, cfgOverride) =>
-        this.parseOutgoingActions(rawReply, cfgOverride),
+      parseOutgoingActions: (rawReply, cfgOverride, context) =>
+        this.parseOutgoingActions(rawReply, cfgOverride, context),
       sendActions: (threadId, seedId, actions, sendOpts) =>
         this.sendActions(threadId, seedId, actions, sendOpts),
       onActivity: this.onActivity,
@@ -205,6 +222,7 @@ export class AgentEngine {
       fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 }),
       fsp.mkdir(this.inboxDir, { recursive: true, mode: 0o700 }),
       fsp.mkdir(this.outboxDir, { recursive: true, mode: 0o700 }),
+      fsp.mkdir(path.join(this.workspaceDir, "threads"), { recursive: true, mode: 0o700 }),
       fsp.mkdir(path.join(this.workspaceDir, "moments"), { recursive: true, mode: 0o700 }),
       fsp.mkdir(path.join(this.workspaceDir, "stickers"), { recursive: true, mode: 0o700 }),
     ]);
@@ -556,16 +574,151 @@ export class AgentEngine {
     }
   }
 
-  private isSafeWorkspaceFile(candidatePath: string): string | null {
+  private resolveOwnerWxEnv(): Record<string, string> | undefined {
+    const maybeExtended = this.hubManager as IHubManager & {
+      getOwnerWxEnv?: () => Record<string, string>;
+    };
+    if (typeof maybeExtended.getOwnerWxEnv === "function") {
+      try {
+        const custom = maybeExtended.getOwnerWxEnv();
+        if (custom && typeof custom === "object" && Object.keys(custom).length > 0) {
+          return { ...custom };
+        }
+      } catch {
+        // Fallback to status/config-based env below
+      }
+    }
+
+    const env: Record<string, string> = {};
+    const status = this.hubManager.getStatus();
+    const hubCfg = this.hubManager.getConfig();
+    const accountId = this.hubManager.getActiveAccountId() || status.activeAccountId;
+
+    if (status.url) {
+      env.AGENT_WECHAT_URL = status.url;
+    } else if (hubCfg.mode === "external" && hubCfg.externalUrl) {
+      env.AGENT_WECHAT_URL = hubCfg.externalUrl;
+    } else if (hubCfg.mode === "embedded" && hubCfg.embeddedPort) {
+      env.AGENT_WECHAT_URL = `http://127.0.0.1:${hubCfg.embeddedPort}`;
+    }
+
+    if (accountId) {
+      env.AGENT_WECHAT_ACCOUNT = accountId;
+    }
+
+    if (hubCfg.mode === "external") {
+      if (hubCfg.externalToken) {
+        env.AGENT_WECHAT_TOKEN = hubCfg.externalToken;
+      } else if (hubCfg.externalTokenFile) {
+        env.AGENT_WECHAT_TOKEN_FILE = hubCfg.externalTokenFile;
+      }
+    }
+
+    return Object.keys(env).length > 0 ? env : undefined;
+  }
+
+  private getThreadIsolationContext(
+    cfg: AgentConfig,
+    threadId: string,
+    role: ThreadRole
+  ): ThreadIsolationContext {
+    const threadKey = safeId(threadId);
+    if (role === "owner") {
+      return {
+        role,
+        runWorkspaceDir: this.workspaceDir,
+        threadInbox: path.join(this.inboxDir, threadKey),
+        threadOutbox: path.join(this.outboxDir, threadKey),
+        mediaAllowedRoot: this.workspaceDir,
+        sandboxMode: cfg.sandboxMode || "workspace-write",
+        networkAccess: cfg.networkAccess !== false,
+        allowMediaReturn: true,
+        allowImageGen: Boolean(cfg.imageGen?.enabled),
+        extraEnv: this.resolveOwnerWxEnv(),
+      };
+    }
+
+    const threadRoot = path.join(this.workspaceDir, "threads", threadKey);
+    const threadInbox = path.join(threadRoot, "inbox");
+    const threadOutbox = path.join(threadRoot, "outbox");
+
+    if (role === "friend") {
+      return {
+        role,
+        runWorkspaceDir: threadRoot,
+        threadInbox,
+        threadOutbox,
+        mediaAllowedRoot: threadRoot,
+        sandboxMode: cfg.sandboxMode || "workspace-write",
+        networkAccess: cfg.networkAccess !== false,
+        allowMediaReturn: true,
+        allowImageGen: Boolean(cfg.imageGen?.enabled),
+        extraEnv: { ...ISOLATED_WX_ENV },
+      };
+    }
+
+    return {
+      role: "guest",
+      runWorkspaceDir: threadRoot,
+      threadInbox,
+      threadOutbox,
+      mediaAllowedRoot: null,
+      sandboxMode: "read-only",
+      networkAccess: false,
+      allowMediaReturn: false,
+      allowImageGen: false,
+      extraEnv: { ...ISOLATED_WX_ENV },
+    };
+  }
+
+  private buildRoleNotice(role: ThreadRole, ctx: ThreadIsolationContext): string {
+    if (role === "owner") {
+      const wxBin = this.hubManager.resolveBinary("wx");
+      const accountId = this.hubManager.getActiveAccountId();
+      const wxHint = accountId
+        ? `当前 wx 命令：\`${wxBin}\`（活动账号：\`${accountId}\`，环境变量已自动注入）。`
+        : `当前 wx 命令：\`${wxBin}\`。`;
+      return [
+        "=== 当前会话权限级别：主人 (owner) ===",
+        "- 当前对话对象是账号主人/管理员，拥有完整工作区与本机工具权限。",
+        `- 可按主人明确要求使用 wx CLI 查阅其他聊天记录/朋友圈或跨会话发送消息；${wxHint}`,
+        "- 支持使用 `/remember <备忘>` 写入全局记忆、`/memory` 查看全局记忆、`/reset` 重置本会话上下文。",
+        "=== 权限说明结束 ===",
+      ].join("\n");
+    }
+
+    if (role === "friend") {
+      return [
+        "=== 当前会话权限级别：信任好友 (friend) ===",
+        `- 当前对话对象是白名单好友，运行在独立会话工作区 (${ctx.runWorkspaceDir}) 中。`,
+        "- 可使用生图/P图、联网检索与当前会话工作区内的文件能力帮助对方；无权访问其他联系人的聊天记录、朋友圈或本机密钥，且不可执行管理员指令。",
+        "=== 权限说明结束 ===",
+      ].join("\n");
+    }
+
+    return [
+      "=== 当前会话权限级别：访客/群聊 (guest) ===",
+      "- 当前会话处于只读纯聊天沙箱模式（无联网、无文件写入、无生图与文件回传权限）。",
+      "- 仅可输出自然文字回复或表情包库里的 `[[STICKER:<id>]]`；严禁输出 `[[IMAGE:...]]` 或 `[[FILE:...]]`，严禁透露其他联系人信息或本机路径。",
+      "=== 权限说明结束 ===",
+    ].join("\n");
+  }
+
+  private isSafeWorkspaceFile(
+    candidatePath: string,
+    opts: { allowedRoot?: string | null; allowMediaReturn?: boolean } = {}
+  ): string | null {
+    if (opts.allowMediaReturn === false || opts.allowedRoot === null) {
+      return null;
+    }
     try {
       const raw = candidatePath.trim();
       if (!raw) return null;
-      const target = path.isAbsolute(raw)
-        ? path.resolve(raw)
-        : path.resolve(this.workspaceDir, raw);
+      const rootDir = opts.allowedRoot || this.workspaceDir;
+      const target = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(rootDir, raw);
       const resolved = fs.realpathSync(target);
-      const wsRoot = fs.realpathSync(this.workspaceDir);
-      if (resolved !== wsRoot && !resolved.startsWith(wsRoot + path.sep)) {
+      const allowedRootReal = fs.realpathSync(rootDir);
+      if (resolved !== allowedRootReal && !resolved.startsWith(allowedRootReal + path.sep)) {
         return null;
       }
       if (fs.existsSync(this.toolsDir)) {
@@ -592,7 +745,11 @@ export class AgentEngine {
     }
   }
 
-  parseOutgoingActions(rawReply: string, cfgOverride?: Partial<AgentConfig>): OutgoingAction[] {
+  parseOutgoingActions(
+    rawReply: string,
+    cfgOverride?: Partial<AgentConfig>,
+    context?: { threadId?: string; role?: ThreadRole; isSelfTrigger?: boolean }
+  ): OutgoingAction[] {
     if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
       return [];
     }
@@ -600,6 +757,20 @@ export class AgentEngine {
     if (!cleanedRaw) return [];
 
     const cfg = { ...this.getConfig(), ...cfgOverride };
+    const threadId = context?.threadId;
+    const role: ThreadRole = context?.role
+      ? context.role
+      : threadId
+        ? resolveThreadRole(
+            cfg,
+            threadId,
+            context?.isSelfTrigger ?? Boolean(cfg.selfTriggerThreads?.includes(threadId))
+          )
+        : "owner";
+    const iso = threadId ? this.getThreadIsolationContext(cfg, threadId, role) : null;
+    const allowMediaReturn = iso ? iso.allowMediaReturn : role !== "guest";
+    const mediaAllowedRoot = iso ? iso.mediaAllowedRoot : role === "guest" ? null : this.workspaceDir;
+
     const maxBubbles = Math.max(1, Math.min(5, Number(cfg.maxBubbles) || 3));
     const maxChars = Math.max(100, Number(cfg.maxReplyChars) || 2000);
     const segments = cleanedRaw.split(/\s*\|\|\|\s*/);
@@ -631,10 +802,25 @@ export class AgentEngine {
               category: "sticker",
               title: "已拦截无效表情包指令",
               detail: rawVal,
+              threadId,
             });
           }
         } else if (kind === "image" || kind === "file") {
-          const safePath = this.isSafeWorkspaceFile(rawVal);
+          if (!allowMediaReturn) {
+            this.emitActivity({
+              level: "warn",
+              category: "chat",
+              title: "已拦截访客角色的媒体发送指令",
+              detail: `${kind.toUpperCase()}: ${rawVal} (role=${role})`,
+              threadId,
+              meta: { role, kind },
+            });
+            continue;
+          }
+          const safePath = this.isSafeWorkspaceFile(rawVal, {
+            allowedRoot: mediaAllowedRoot,
+            allowMediaReturn,
+          });
           if (safePath) {
             mediaInSeg.push({ kind, filePath: safePath });
           } else {
@@ -642,7 +828,9 @@ export class AgentEngine {
               level: "warn",
               category: "chat",
               title: "已拦截越界或敏感路径的媒体发送指令",
-              detail: `${kind.toUpperCase()}: ${rawVal}`,
+              detail: `${kind.toUpperCase()}: ${rawVal} (role=${role})`,
+              threadId,
+              meta: { role, kind },
             });
           }
         }
@@ -687,8 +875,11 @@ export class AgentEngine {
     return actions;
   }
 
-  private async resolveImageGenNotice(cfg: AgentConfig): Promise<string> {
-    if (!cfg.imageGen || !cfg.imageGen.enabled) return "";
+  private async resolveImageGenNotice(
+    cfg: AgentConfig,
+    ctx: ThreadIsolationContext
+  ): Promise<string> {
+    if (!ctx.allowImageGen || !cfg.imageGen || !cfg.imageGen.enabled) return "";
     let activeCodexProvider: ProviderProfile | undefined;
     try {
       activeCodexProvider = this.providerManager.getActiveProvider("codex", cfg.activeProviderIds);
@@ -709,9 +900,9 @@ export class AgentEngine {
         "=== 本机生图与 P 图工具（studio-imagegen.py，已自动配置就绪） ===",
         `- 脚本绝对路径: ${scriptPath}`,
         `- 默认模型: ${model}（默认尺寸 ${size}，画质 ${quality}）`,
-        `- 文生图命令: python3 "${scriptPath}" generate --prompt "<清晰具体的提示词>" --size ${size} --quality ${quality} --out "<本会话输出目录>/<文件名>.png" --force`,
-        `- P 图 / 改图命令: python3 "${scriptPath}" edit --image "<对方图片的本地路径>" --prompt "<明确修改要求，保留主体特征>" --size ${size} --quality ${quality} --out "<本会话输出目录>/<文件名>.png" --force`,
-        `- 输出文件必须保存在本会话输出目录（位于 ${this.workspaceDir} 内），确认文件存在且非空后在回复中使用 [[IMAGE:<绝对路径>]] 发送。`,
+        `- 文生图命令: python3 "${scriptPath}" generate --prompt "<清晰具体的提示词>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
+        `- P 图 / 改图命令: python3 "${scriptPath}" edit --image "<对方图片的本地路径>" --prompt "<明确修改要求，保留主体特征>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
+        `- 输出文件必须保存在本会话输出目录（位于 ${ctx.runWorkspaceDir} 内），确认文件存在且非空后在回复中使用 [[IMAGE:<绝对路径>]] 发送。`,
         "=== 生图工具说明结束 ===",
       ].join("\n");
     } catch (err) {
@@ -728,16 +919,19 @@ export class AgentEngine {
   private async callHarnessForThread(
     threadId: string,
     messageBlock: string,
-    imagePaths: string[] = []
+    imagePaths: string[] = [],
+    isSelfTrigger?: boolean
   ): Promise<string> {
     const cfg = this.getConfig();
-    const threadOutbox = path.join(this.outboxDir, safeId(threadId));
-    await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
-    await fsp.mkdir(threadOutbox, { recursive: true, mode: 0o700 });
+    const selfFlag = isSelfTrigger ?? Boolean(cfg.selfTriggerThreads?.includes(threadId));
+    const role = resolveThreadRole(cfg, threadId, selfFlag);
+    const ctx = this.getThreadIsolationContext(cfg, threadId, role);
+
+    await fsp.mkdir(ctx.runWorkspaceDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
 
     const harness = cfg.activeHarness;
-    const sandboxMode = cfg.sandboxMode || "workspace-write";
-    const networkAccess = cfg.networkAccess !== false;
 
     let activeProviderId = cfg.activeProviderIds?.[harness] || "";
     try {
@@ -747,21 +941,23 @@ export class AgentEngine {
       // Surface provider resolution error inside runWithHarness
     }
 
-    const imageGenNotice = await this.resolveImageGenNotice(cfg);
+    const roleNotice = this.buildRoleNotice(role, ctx);
+    const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
     const stickerCatalogText = this.stickerManager.formatCatalogForPrompt(
       cfg.stickers?.maxCatalogInPrompt
     );
     const memory = this.memoryManager.loadMemory(
       cfg.systemPrompt,
       stickerCatalogText,
-      imageGenNotice
+      `${roleNotice}\n---\n${imageGenNotice}`
     );
 
     const compat = cfg.keepSessionMemory
       ? this.memoryManager.getCompatibleSession(threadId, {
           harness,
           providerId: activeProviderId,
-          sandboxMode,
+          sandboxMode: ctx.sandboxMode,
+          role,
           memoryHash: memory.hash,
         })
       : { session: null, memoryChanged: false, resetReason: null, previous: null };
@@ -769,19 +965,23 @@ export class AgentEngine {
     if (
       compat.resetReason === "harness_changed" ||
       compat.resetReason === "provider_changed" ||
-      compat.resetReason === "sandbox_changed"
+      compat.resetReason === "sandbox_changed" ||
+      compat.resetReason === "role_changed"
     ) {
       this.emitActivity({
         level: "info",
         category: "harness",
-        title: "运行时配置变更，已为该会话开启全新上下文",
-        detail: `原因: ${compat.resetReason} (harness=${harness}, provider=${activeProviderId}, sandbox=${sandboxMode})`,
+        title: "运行时配置或角色变更，已为该会话开启全新上下文",
+        detail: `原因: ${compat.resetReason} (role=${role}, harness=${harness}, provider=${activeProviderId}, sandbox=${ctx.sandboxMode})`,
         threadId,
         harness,
+        meta: { role, resetReason: compat.resetReason },
       });
     }
 
-    const enrichedBlock = `${messageBlock}\n[本会话文件/图片输出目录: ${threadOutbox}]`;
+    const enrichedBlock = ctx.allowMediaReturn
+      ? `${messageBlock}\n[本会话文件/图片输出目录: ${ctx.threadOutbox}]`
+      : messageBlock;
     const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
 
     const buildPrompt = (isFresh: boolean, isUpdate: boolean): string => {
@@ -789,6 +989,7 @@ export class AgentEngine {
         const instruction = this.memoryManager.buildInstructionBlock({
           systemPrompt: cfg.systemPrompt,
           memoryText: memory.text,
+          roleNotice,
           stickerCatalogText,
           imageGenNotice,
           isUpdate: false,
@@ -799,6 +1000,7 @@ export class AgentEngine {
         const instruction = this.memoryManager.buildInstructionBlock({
           systemPrompt: cfg.systemPrompt,
           memoryText: memory.text,
+          roleNotice,
           stickerCatalogText,
           imageGenNotice,
           isUpdate: true,
@@ -810,13 +1012,14 @@ export class AgentEngine {
 
     const runAttempt = async (sessionId: string | null, isFresh: boolean, isUpdate: boolean) => {
       return this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
-        workspaceDir: this.workspaceDir,
+        workspaceDir: ctx.runWorkspaceDir,
         prompt: buildPrompt(isFresh, isUpdate),
         sessionId,
         imagePaths: validImages,
-        sandboxMode,
-        networkAccess,
+        sandboxMode: ctx.sandboxMode,
+        networkAccess: ctx.networkAccess,
         timeoutMs: cfg.turnTimeoutMs || 300000,
+        ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
       });
     };
 
@@ -832,6 +1035,7 @@ export class AgentEngine {
           detail: err instanceof Error ? err.message : String(err),
           threadId,
           harness,
+          meta: { role },
         });
         await this.memoryManager.resetSession(threadId);
         result = await runAttempt(null, true, false);
@@ -847,7 +1051,8 @@ export class AgentEngine {
         harness: result.harness || harness,
         providerId: activeProviderId,
         memoryHash: memory.hash,
-        sandboxMode,
+        sandboxMode: ctx.sandboxMode,
+        role,
       });
       if (this.memoryManager.getSessionCount() !== prevCount) {
         this.emitRuntimeState();
@@ -951,10 +1156,10 @@ export class AgentEngine {
     accountId: string,
     threadId: string,
     messageId: string,
-    opts: { kindHint?: string; filenameHint?: string | null } = {}
+    opts: { kindHint?: string; filenameHint?: string | null; inboxDir?: string } = {}
   ): Promise<MediaDownloadResult | null> {
     const kindHint = opts.kindHint || "image";
-    const threadInbox = path.join(this.inboxDir, safeId(threadId));
+    const threadInbox = opts.inboxDir || path.join(this.inboxDir, safeId(threadId));
     await fsp.mkdir(threadInbox, { recursive: true, mode: 0o700 });
     const shortHash = createHash("sha256").update(String(messageId)).digest("hex").slice(0, 12);
     const stamp = Date.now();
@@ -1055,19 +1260,25 @@ export class AgentEngine {
     return { ok: true, isSelfTrigger: false };
   }
 
-  private parseSelfAdminCommand(
+  private parseOwnerAdminCommand(
     rawBody: string,
-    prefix: string
+    prefixes: string[]
   ): { cmd: "memory" } | { cmd: "remember"; note: string } | null {
     const trimmed = rawBody.trim();
-    const withoutPrefix =
-      prefix && trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed;
-    if (withoutPrefix === "/memory") {
-      return { cmd: "memory" };
+    const candidates = [trimmed];
+    for (const prefix of prefixes) {
+      if (prefix && trimmed.startsWith(prefix)) {
+        candidates.push(trimmed.slice(prefix.length).trim());
+      }
     }
-    if (withoutPrefix.startsWith("/remember ")) {
-      const note = withoutPrefix.slice("/remember ".length).trim();
-      if (note) return { cmd: "remember", note };
+    for (const text of candidates) {
+      if (text === "/memory") {
+        return { cmd: "memory" };
+      }
+      if (text.startsWith("/remember ")) {
+        const note = text.slice("/remember ".length).trim();
+        if (note) return { cmd: "remember", note };
+      }
     }
     return null;
   }
@@ -1162,6 +1373,8 @@ export class AgentEngine {
     const lastItem = items[items.length - 1];
     const seedId = lastItem.messageId;
     const batchMaxSeq = Math.max(...items.map((it) => it.seq || 0));
+    const isSelfTrigger = items.some((it) => it.isSelfTrigger);
+    const role = resolveThreadRole(cfg, threadId, isSelfTrigger);
 
     if (!this.rateLimiter.allow(cfg.maxRepliesPerMinute || 12)) {
       this.emitActivity({
@@ -1169,7 +1382,7 @@ export class AgentEngine {
         category: "chat",
         title: "触发每分钟频率限制，跳过本次自动回复",
         threadId,
-        meta: { seedId },
+        meta: { seedId, role },
       });
       return;
     }
@@ -1187,21 +1400,21 @@ export class AgentEngine {
       level: "info",
       category: "harness",
       title: `正在为 ${peerLabel} 生成回复`,
-      detail: `${combinedText.slice(0, 100)}${imagePaths.length ? ` [附图 ${imagePaths.length}]` : ""}`,
+      detail: `[${role}] ${combinedText.slice(0, 100)}${imagePaths.length ? ` [附图 ${imagePaths.length}]` : ""}`,
       threadId,
       harness: cfg.activeHarness,
-      meta: { batchSize: items.length, images: imagePaths.length, dryRun: cfg.dryRun },
+      meta: { role, batchSize: items.length, images: imagePaths.length, dryRun: cfg.dryRun },
     });
 
     const quotedSection = quoteText ? `\n[对方引用了之前的消息]: ${quoteText}\n` : "";
     const messageBlock =
-      `[当前时间: ${formatBeijingNow()} | 收到微信消息 | 对方备注: ${peerLabel} | 会话ID: ${threadId}]${quotedSection}\n` +
+      `[当前时间: ${formatBeijingNow()} | 收到微信消息 | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 角色: ${role}]${quotedSection}\n` +
       combinedText;
 
     const startedAt = Date.now();
     let rawReply: string;
     try {
-      rawReply = await this.callHarnessForThread(threadId, messageBlock, imagePaths);
+      rawReply = await this.callHarnessForThread(threadId, messageBlock, imagePaths, isSelfTrigger);
     } catch (err) {
       this.emitActivity({
         level: "error",
@@ -1210,7 +1423,7 @@ export class AgentEngine {
         detail: err instanceof Error ? err.message : String(err),
         threadId,
         harness: cfg.activeHarness,
-        meta: { seedId },
+        meta: { seedId, role },
       });
       return;
     }
@@ -1222,7 +1435,7 @@ export class AgentEngine {
         title: "模型返回了空回复",
         threadId,
         harness: cfg.activeHarness,
-        meta: { seedId },
+        meta: { seedId, role },
       });
       return;
     }
@@ -1235,11 +1448,16 @@ export class AgentEngine {
         detail: `耗时 ${Date.now() - startedAt}ms`,
         threadId,
         harness: cfg.activeHarness,
+        meta: { role },
       });
       return;
     }
 
-    const actions = this.parseOutgoingActions(rawReply);
+    const actions = this.parseOutgoingActions(rawReply, undefined, {
+      threadId,
+      role,
+      isSelfTrigger,
+    });
     if (!actions.length) {
       this.emitActivity({
         level: "info",
@@ -1338,22 +1556,41 @@ export class AgentEngine {
     const decision = this.shouldRespond(cfg, evtData, msg);
     if (!decision.ok) return;
 
+    const role = resolveThreadRole(cfg, threadId, decision.isSelfTrigger);
+    const iso = this.getThreadIsolationContext(cfg, threadId, role);
     const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
 
-    // Self-trigger admin commands (/remember, /memory in filehelper)
-    if (decision.isSelfTrigger && rawBody) {
-      const adminCmd = this.parseSelfAdminCommand(rawBody, cfg.selfTriggerPrefix || "/ai ");
+    // Code-level Owner admin commands (/remember, /memory) — allowed ONLY for role === "owner"
+    if (rawBody) {
+      const prefixes = decision.isSelfTrigger
+        ? [cfg.selfTriggerPrefix || "/ai "]
+        : cfg.directTriggerPrefix
+          ? [cfg.directTriggerPrefix]
+          : [];
+      const adminCmd = this.parseOwnerAdminCommand(rawBody, prefixes);
       if (adminCmd) {
         this.markProcessed(messageId);
+        if (role !== "owner") {
+          this.emitActivity({
+            level: "warn",
+            category: "system",
+            title: "已拦截非 Owner 角色的管理指令",
+            detail: `角色 ${role} 尝试执行 /${adminCmd.cmd}，已被代码级权限校验拒绝`,
+            threadId,
+            meta: { role, cmd: adminCmd.cmd, messageId },
+          });
+          return;
+        }
         if (adminCmd.cmd === "remember") {
           const added = await this.memoryManager.appendMemory(adminCmd.note);
           this.emitStatePatch({ memoryText: this.memoryManager.readMemory() });
           this.emitActivity({
             level: "success",
             category: "system",
-            title: "已通过快捷指令写入全局记忆",
+            title: "已通过 Owner 管理指令写入全局记忆",
             detail: added,
             threadId,
+            meta: { role },
           });
           await this.sendActions(
             threadId,
@@ -1383,12 +1620,14 @@ export class AgentEngine {
       this.markProcessed(messageId);
       const dl = await this.downloadWechatMedia(client, accountId, threadId, messageId, {
         kindHint: "image",
+        inboxDir: iso.threadInbox,
       });
       if (dl?.filePath) {
         this.bufferForDebounce(cfg, threadId, {
           seq,
           messageId,
           isActionable: true,
+          isSelfTrigger: decision.isSelfTrigger,
           content: `[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`,
           imagePaths: [dl.filePath],
           senderName: msg.senderName || null,
@@ -1399,6 +1638,7 @@ export class AgentEngine {
           seq,
           messageId,
           isActionable: false,
+          isSelfTrigger: decision.isSelfTrigger,
           content: "[对方发了一张图片，但下载暂未成功]",
           imagePaths: [],
           senderName: msg.senderName || null,
@@ -1429,6 +1669,7 @@ export class AgentEngine {
           seq,
           messageId,
           isActionable: true,
+          isSelfTrigger: decision.isSelfTrigger,
           content: `[对方发了一条语音，转文字]: ${transcript.trim()}`,
           imagePaths: [],
           senderName: msg.senderName || null,
@@ -1439,6 +1680,7 @@ export class AgentEngine {
           seq,
           messageId,
           isActionable: false,
+          isSelfTrigger: decision.isSelfTrigger,
           content: "[对方发了一条语音，暂未转出文字]",
           imagePaths: [],
           senderName: msg.senderName || null,
@@ -1455,12 +1697,14 @@ export class AgentEngine {
       const dl = await this.downloadWechatMedia(client, accountId, threadId, messageId, {
         kindHint: "file",
         filenameHint: fileMedia?.filename || rawBody || null,
+        inboxDir: iso.threadInbox,
       });
       if (dl?.filePath) {
         this.bufferForDebounce(cfg, threadId, {
           seq,
           messageId,
           isActionable: true,
+          isSelfTrigger: decision.isSelfTrigger,
           content: `[对方发了一个文件 (${path.basename(dl.filePath)})，已保存到本地路径: ${dl.filePath}]`,
           imagePaths: [],
           senderName: msg.senderName || null,
@@ -1494,6 +1738,7 @@ export class AgentEngine {
         seq,
         messageId,
         isActionable: true,
+        isSelfTrigger: decision.isSelfTrigger,
         content: userText + linkExtra,
         imagePaths: [],
         senderName: msg.senderName || null,
@@ -1526,6 +1771,7 @@ export class AgentEngine {
             seq,
             messageId,
             isActionable: true,
+            isSelfTrigger: decision.isSelfTrigger,
             content: `[对方发了一个表情包${stolenNote}]`,
             imagePaths: stolen.previewPng ? [stolen.previewPng] : [],
             senderName: msg.senderName || null,
@@ -1539,6 +1785,7 @@ export class AgentEngine {
         seq,
         messageId,
         isActionable: false,
+        isSelfTrigger: decision.isSelfTrigger,
         content: "[对方发了一个表情包]",
         imagePaths: [],
         senderName: msg.senderName || null,
@@ -1559,6 +1806,9 @@ export class AgentEngine {
 
     await this.ensureDirectories();
     const cfg = this.getConfig();
+    const isSelfTrigger = Boolean(cfg.selfTriggerThreads?.includes(threadId));
+    const role = resolveThreadRole(cfg, threadId, isSelfTrigger);
+    const iso = this.getThreadIsolationContext(cfg, threadId, role);
 
     return this.enqueueThread(threadId, async () => {
       try {
@@ -1598,6 +1848,7 @@ export class AgentEngine {
             if (m.type === 3 && m.direction === "incoming") {
               const dl = await this.downloadWechatMedia(client, accountId, threadId, m.id, {
                 kindHint: "image",
+                inboxDir: iso.threadInbox,
               });
               if (dl?.filePath) {
                 imagePaths.push(dl.filePath);
@@ -1628,24 +1879,34 @@ export class AgentEngine {
 
         const quotedSection = quoteText ? `\n[对方引用了之前的消息]: ${quoteText}\n` : "";
         const messageBlock =
-          `[当前时间: ${formatBeijingNow()} | 手动触发单次回复 | 对方备注: ${peerLabel} | 会话ID: ${threadId}]${quotedSection}\n` +
+          `[当前时间: ${formatBeijingNow()} | 手动触发单次回复 | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 角色: ${role}]${quotedSection}\n` +
           combinedUserText;
 
         this.emitActivity({
           level: "info",
           category: "harness",
           title: `手动触发单次回复：${peerLabel}`,
-          detail: combinedUserText.slice(0, 100),
+          detail: `[${role}] ${combinedUserText.slice(0, 100)}`,
           threadId,
           harness: cfg.activeHarness,
+          meta: { role },
         });
 
-        const rawReply = await this.callHarnessForThread(threadId, messageBlock, imagePaths);
+        const rawReply = await this.callHarnessForThread(
+          threadId,
+          messageBlock,
+          imagePaths,
+          isSelfTrigger
+        );
         if (!rawReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
           return { ok: true, reply: "[[NO_REPLY]]" };
         }
 
-        const actions = this.parseOutgoingActions(rawReply);
+        const actions = this.parseOutgoingActions(rawReply, undefined, {
+          threadId,
+          role,
+          isSelfTrigger,
+        });
         if (!actions.length) {
           return { ok: true, reply: "[[NO_REPLY]]" };
         }

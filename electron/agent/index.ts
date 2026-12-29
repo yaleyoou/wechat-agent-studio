@@ -12,11 +12,13 @@ export {
   type MemoryManagerOptions,
   type SessionCompatibilityResult,
   type ThreadSessionEntry,
+  ISOLATED_WX_ENV,
   createActivityEvent,
   formatBeijingNow,
   getBeijingParts,
   idempotencyKeyFor,
   isWithinActiveHours,
+  resolveThreadRole,
 } from "./memory-manager.js";
 
 export {

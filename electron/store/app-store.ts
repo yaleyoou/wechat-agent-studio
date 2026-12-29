@@ -11,6 +11,7 @@ import type {
   ProviderProfile,
   StickerEntry,
   StickersConfig,
+  ThreadRole,
 } from "../../shared/types.js";
 
 const DEFAULT_SYSTEM_PROMPT = [
@@ -81,6 +82,28 @@ function normalizeStringArray(value: unknown, fallback: string[]): string[] {
   return value
     .map((item) => (typeof item === "string" ? item.trim() : String(item ?? "").trim()))
     .filter(Boolean);
+}
+
+function isThreadRole(value: unknown): value is ThreadRole {
+  return value === "owner" || value === "friend" || value === "guest";
+}
+
+function normalizeThreadRoles(
+  value: unknown,
+  fallback: Record<string, ThreadRole>
+): Record<string, ThreadRole> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ...fallback };
+  }
+  const out: Record<string, ThreadRole> = {};
+  for (const [rawKey, rawRole] of Object.entries(value as Record<string, unknown>)) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    if (isThreadRole(rawRole)) {
+      out[key] = rawRole;
+    }
+  }
+  return out;
 }
 
 function normalizeTuple(
@@ -214,6 +237,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     allowAllDirect: false,
     allowDirectThreads: [],
     allowGroupThreads: [],
+    threadRoles: {},
     groupRequireMention: true,
     directTriggerPrefix: "",
     selfTriggerThreads: ["filehelper"],
@@ -370,6 +394,10 @@ export class AppStore {
         patch.allowGroupThreads !== undefined
           ? normalizeStringArray(patch.allowGroupThreads, base.allowGroupThreads)
           : [...base.allowGroupThreads],
+      threadRoles:
+        patch.threadRoles !== undefined
+          ? normalizeThreadRoles(patch.threadRoles, {})
+          : { ...base.threadRoles },
       groupRequireMention:
         typeof patch.groupRequireMention === "boolean" ? patch.groupRequireMention : base.groupRequireMention,
       directTriggerPrefix:
@@ -733,6 +761,35 @@ export class AppStore {
             }
           : undefined;
 
+        const allowDirectThreads = Array.isArray(legacy.allowDirectThreads)
+          ? normalizeStringArray(legacy.allowDirectThreads, [])
+          : undefined;
+        const allowGroupThreads = Array.isArray(legacy.allowGroupThreads)
+          ? normalizeStringArray(legacy.allowGroupThreads, [])
+          : undefined;
+        const selfTriggerThreads = Array.isArray(legacy.selfTriggerThreads)
+          ? normalizeStringArray(legacy.selfTriggerThreads, ["filehelper"])
+          : undefined;
+
+        const importedRoles = normalizeThreadRoles(legacy.threadRoles, {});
+        const knownThreads = new Set<string>([
+          ...(allowDirectThreads ?? this.agentConfig.allowDirectThreads),
+          ...(allowGroupThreads ?? this.agentConfig.allowGroupThreads),
+          ...(selfTriggerThreads ?? this.agentConfig.selfTriggerThreads),
+          ...(Array.isArray(legacyProactive?.threads) ? legacyProactive.threads : []),
+          ...Object.keys(importedRoles),
+        ]);
+
+        if (!importedRoles.filehelper) {
+          importedRoles.filehelper = "owner";
+        }
+        if (knownThreads.has("wxid_zi1641d328rv22") && !importedRoles.wxid_zi1641d328rv22) {
+          importedRoles.wxid_zi1641d328rv22 = "owner";
+        }
+        if (knownThreads.has("wxid_5tbhezpgqwrl12") && !importedRoles.wxid_5tbhezpgqwrl12) {
+          importedRoles.wxid_5tbhezpgqwrl12 = "friend";
+        }
+
         const patch: Partial<AgentConfig> = {
           ...(typeof legacy.dryRun === "boolean" ? { dryRun: legacy.dryRun } : {}),
           ...(legacy.sandboxMode === "workspace-write" || legacy.sandboxMode === "read-only"
@@ -740,21 +797,16 @@ export class AppStore {
             : {}),
           ...(typeof legacy.networkAccess === "boolean" ? { networkAccess: legacy.networkAccess } : {}),
           ...(typeof legacy.allowAllDirect === "boolean" ? { allowAllDirect: legacy.allowAllDirect } : {}),
-          ...(Array.isArray(legacy.allowDirectThreads)
-            ? { allowDirectThreads: normalizeStringArray(legacy.allowDirectThreads, []) }
-            : {}),
-          ...(Array.isArray(legacy.allowGroupThreads)
-            ? { allowGroupThreads: normalizeStringArray(legacy.allowGroupThreads, []) }
-            : {}),
+          ...(allowDirectThreads !== undefined ? { allowDirectThreads } : {}),
+          ...(allowGroupThreads !== undefined ? { allowGroupThreads } : {}),
+          threadRoles: importedRoles,
           ...(typeof legacy.groupRequireMention === "boolean"
             ? { groupRequireMention: legacy.groupRequireMention }
             : {}),
           ...(typeof legacy.directTriggerPrefix === "string"
             ? { directTriggerPrefix: legacy.directTriggerPrefix }
             : {}),
-          ...(Array.isArray(legacy.selfTriggerThreads)
-            ? { selfTriggerThreads: normalizeStringArray(legacy.selfTriggerThreads, ["filehelper"]) }
-            : {}),
+          ...(selfTriggerThreads !== undefined ? { selfTriggerThreads } : {}),
           ...(typeof legacy.selfTriggerPrefix === "string" ? { selfTriggerPrefix: legacy.selfTriggerPrefix } : {}),
           ...(typeof legacy.resetCommand === "string" ? { resetCommand: legacy.resetCommand } : {}),
           ...(typeof legacy.debounceMs === "number" ? { debounceMs: legacy.debounceMs } : {}),

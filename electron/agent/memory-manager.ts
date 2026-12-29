@@ -3,7 +3,30 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { ActivityEvent, HarnessId } from "../../shared/types.js";
+import type { ActivityEvent, AgentConfig, HarnessId, ThreadRole } from "../../shared/types.js";
+
+export const ISOLATED_WX_ENV: Readonly<Record<string, string>> = Object.freeze({
+  AGENT_WECHAT_CONFIG: "/dev/null",
+  AGENT_WECHAT_TOKEN_FILE: "/dev/null",
+  AGENT_WECHAT_TOKEN: "",
+  AGENT_WECHAT_URL: "http://127.0.0.1:1",
+  AGENT_WECHAT_SERVER: "",
+  AGENT_WECHAT_ACCOUNT: "",
+});
+
+export function resolveThreadRole(
+  cfg: Pick<AgentConfig, "threadRoles">,
+  threadId: string,
+  isSelfTrigger = false
+): ThreadRole {
+  const explicit = cfg.threadRoles?.[threadId];
+  if (explicit === "owner" || explicit === "friend" || explicit === "guest") {
+    return explicit;
+  }
+  if (isSelfTrigger) return "owner";
+  if (threadId.endsWith("@chatroom")) return "guest";
+  return "friend";
+}
 
 export interface BeijingTimeParts {
   dateKey: string;
@@ -225,6 +248,7 @@ export interface ThreadSessionEntry {
   providerId: string;
   memoryHash: string | null;
   sandboxMode: "workspace-write" | "read-only";
+  role?: ThreadRole;
   updatedAt?: number;
 }
 
@@ -237,13 +261,20 @@ export interface LoadedMemory {
 export interface SessionCompatibilityResult {
   session: ThreadSessionEntry | null;
   memoryChanged: boolean;
-  resetReason: "missing" | "harness_changed" | "provider_changed" | "sandbox_changed" | null;
+  resetReason:
+    | "missing"
+    | "harness_changed"
+    | "provider_changed"
+    | "sandbox_changed"
+    | "role_changed"
+    | null;
   previous: ThreadSessionEntry | null;
 }
 
 export interface InstructionBlockOptions {
   systemPrompt: string;
   memoryText: string;
+  roleNotice?: string;
   stickerCatalogText?: string;
   imageGenNotice?: string;
   isUpdate: boolean;
@@ -295,12 +326,16 @@ export class MemoryManager {
         harnessRaw === "codex" || harnessRaw === "claude" || harnessRaw === "agy" ? harnessRaw : "codex";
       const sandboxMode: "workspace-write" | "read-only" =
         obj.sandboxMode === "workspace-write" ? "workspace-write" : "read-only";
+      const roleRaw = obj.role;
+      const role: ThreadRole | undefined =
+        roleRaw === "owner" || roleRaw === "friend" || roleRaw === "guest" ? roleRaw : undefined;
       return {
         sessionId: obj.sessionId.trim(),
         harness,
         providerId: typeof obj.providerId === "string" ? obj.providerId : "",
         memoryHash: typeof obj.memoryHash === "string" ? obj.memoryHash : null,
         sandboxMode,
+        ...(role ? { role } : {}),
         updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : undefined,
       };
     }
@@ -376,6 +411,10 @@ export class MemoryManager {
       parts.push(`=== 全局记忆（长期有效、跨会话共享） ===\n${opts.memoryText}\n=== 全局记忆结束 ===`);
     }
 
+    if (opts.roleNotice) {
+      parts.push(opts.roleNotice);
+    }
+
     if (opts.imageGenNotice) {
       parts.push(opts.imageGenNotice);
     }
@@ -403,6 +442,7 @@ export class MemoryManager {
       harness: HarnessId;
       providerId: string;
       sandboxMode: "workspace-write" | "read-only";
+      role: ThreadRole;
       memoryHash: string;
     }
   ): SessionCompatibilityResult {
@@ -418,6 +458,9 @@ export class MemoryManager {
     }
     if (existing.sandboxMode !== current.sandboxMode) {
       return { session: null, memoryChanged: false, resetReason: "sandbox_changed", previous: existing };
+    }
+    if (existing.role !== current.role) {
+      return { session: null, memoryChanged: false, resetReason: "role_changed", previous: existing };
     }
     return {
       session: existing,

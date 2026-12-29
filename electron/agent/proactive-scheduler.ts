@@ -44,7 +44,11 @@ export interface ProactiveSchedulerOptions {
   enqueueThread: <T>(threadId: string, fn: () => Promise<T>) => Promise<T>;
   allowRateLimit: (maxPerMinute: number) => boolean;
   callHarnessForThread: (threadId: string, messageBlock: string, imagePaths?: string[]) => Promise<string>;
-  parseOutgoingActions: (rawReply: string, cfgOverride?: Partial<AgentConfig>) => OutgoingAction[];
+  parseOutgoingActions: (
+    rawReply: string,
+    cfgOverride?: Partial<AgentConfig>,
+    context?: { threadId?: string }
+  ) => OutgoingAction[];
   sendActions: (
     threadId: string,
     seedId: string,
@@ -87,7 +91,8 @@ export class ProactiveScheduler {
   ) => Promise<string>;
   private readonly parseOutgoingActions: (
     rawReply: string,
-    cfgOverride?: Partial<AgentConfig>
+    cfgOverride?: Partial<AgentConfig>,
+    context?: { threadId?: string }
   ) => OutgoingAction[];
   private readonly sendActions: (
     threadId: string,
@@ -334,9 +339,11 @@ export class ProactiveScheduler {
       return { ok: true, preview: "[[NO_REPLY]]" };
     }
 
-    const actions = this.parseOutgoingActions(rawReply, {
-      maxBubbles: Math.min(2, Number(cfg.maxBubbles) || 2),
-    });
+    const actions = this.parseOutgoingActions(
+      rawReply,
+      { maxBubbles: Math.min(2, Number(cfg.maxBubbles) || 2) },
+      { threadId }
+    );
     if (!actions.length) {
       return { ok: true, preview: "[[NO_REPLY]]" };
     }

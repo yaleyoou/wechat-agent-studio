@@ -9,6 +9,7 @@ import {
   formatBeijingNow,
   getBeijingParts,
   idempotencyKeyFor,
+  ISOLATED_WX_ENV,
   isWithinActiveHours,
   loadJsonFile,
   MemoryManager,
@@ -206,6 +207,7 @@ export class MomentsEngine {
       networkAccess: false,
       timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 90000),
       ephemeral: true,
+      extraEnv: { ...ISOLATED_WX_ENV },
     });
 
     const raw = (res.reply || "").trim();

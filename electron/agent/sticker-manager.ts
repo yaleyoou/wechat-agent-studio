@@ -10,6 +10,7 @@ import {
   execFileAsync,
   extFromContentType,
   idempotencyKeyFor,
+  ISOLATED_WX_ENV,
   loadJsonFile,
   safeId,
   saveJsonAtomic,
@@ -229,6 +230,7 @@ export class StickerManager {
         networkAccess: false,
         timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 90000),
         ephemeral: true,
+        extraEnv: { ...ISOLATED_WX_ENV },
       });
       const raw = (result.reply || "").trim();
       const match = raw.match(/\{[\s\S]*\}/);
