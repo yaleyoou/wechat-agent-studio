@@ -35,7 +35,20 @@ interface WeChatAuthModalProps {
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
-const TERMINAL_QR_STATES = new Set(["completed", "failed", "cancelled"]);
+const SUCCESS_QR_STATES = new Set(["completed", "succeeded"]);
+const CANCELLED_QR_STATES = new Set(["cancelled", "canceled"]);
+const FAILED_QR_STATES = new Set(["failed", "expired"]);
+const POST_SCAN_QR_STATES = new Set([
+  "awaiting_approval",
+  "authenticating",
+  "scanned",
+  "confirming",
+]);
+const TERMINAL_QR_STATES = new Set([
+  ...SUCCESS_QR_STATES,
+  ...CANCELLED_QR_STATES,
+  ...FAILED_QR_STATES,
+]);
 
 function getQrStateCopy(state: string, error?: string | null): {
   title: string;
@@ -43,6 +56,8 @@ function getQrStateCopy(state: string, error?: string | null): {
   tone: "neutral" | "amber" | "emerald" | "rose";
 } {
   switch (state) {
+    case "starting":
+    case "queued":
     case "pending":
     case "awaiting_qr":
       return {
@@ -51,28 +66,45 @@ function getQrStateCopy(state: string, error?: string | null): {
         tone: "neutral",
       };
     case "qr_ready":
+    case "awaiting_scan":
       return {
         title: "等待扫码",
         desc: "请打开手机微信「扫一扫」扫描上方二维码",
         tone: "amber",
       };
     case "awaiting_approval":
+    case "scanned":
+    case "confirming":
       return {
         title: "已扫码，请在手机确认",
         desc: "请在手机微信上点击「登录」按钮完成授权",
         tone: "emerald",
       };
+    case "authenticating":
+      return {
+        title: "手机已确认，正在建立连接",
+        desc: "正在完成微信认证并同步账号状态，请稍候...",
+        tone: "emerald",
+      };
     case "completed":
+    case "succeeded":
       return {
         title: "登录成功！",
-        desc: "微信账号已成功接入，正在同步联系人与会话列表",
+        desc: "微信账号已成功接入，联系人与会话列表已同步",
         tone: "emerald",
       };
     case "cancelled":
+    case "canceled":
       return {
         title: "已取消扫码",
         desc: "你可以随时点击下方按钮重新发起二维码登录",
         tone: "neutral",
+      };
+    case "expired":
+      return {
+        title: "二维码已过期",
+        desc: error || "二维码已超时失效，请点击刷新二维码重试",
+        tone: "rose",
       };
     case "failed":
       return {
@@ -115,6 +147,21 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
   const qrOpRef = useRef<QrLoginOperation | null>(null);
   qrOpRef.current = qrOp;
+  const handledSuccessOpRef = useRef<string | null>(null);
+
+  const handleQrSuccess = useCallback(
+    async (op: QrLoginOperation) => {
+      const opKey = op.operationId || `${op.accountId}:${op.state}`;
+      if (handledSuccessOpRef.current === opKey) return;
+      handledSuccessOpRef.current = opKey;
+      onNotify("success", "微信扫码登录成功！");
+      if (window.studio) {
+        await window.studio.selectAccount(op.accountId).catch(() => {});
+      }
+      await onAfterChange();
+    },
+    [onAfterChange, onNotify],
+  );
 
   // Sync local inputs when modal opens
   useEffect(() => {
@@ -128,6 +175,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       setExternalToken(hubConfig.externalToken || "");
     } else {
       setQrOp(null);
+      handledSuccessOpRef.current = null;
     }
   }, [open, hubConfig]);
 
@@ -147,24 +195,36 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       return;
     }
     let cancelled = false;
+    let inFlight = false;
     const accountId = qrOp.accountId;
     const operationId = qrOp.operationId;
 
     const timer = window.setInterval(async () => {
-      if (cancelled || !window.studio) return;
+      if (cancelled || inFlight || !window.studio) return;
+      inFlight = true;
       try {
         const next = await window.studio.pollQrLogin(accountId, operationId);
         if (cancelled) return;
+        if (TERMINAL_QR_STATES.has(next.state)) {
+          cancelled = true;
+          window.clearInterval(timer);
+        }
         setQrOp(next);
-        if (next.state === "completed") {
-          onNotify("success", "微信扫码登录成功！");
-          await window.studio.selectAccount(accountId).catch(() => {});
-          await onAfterChange();
-        } else if (next.state === "failed") {
-          onNotify("error", next.error || "微信扫码登录失败");
+        if (SUCCESS_QR_STATES.has(next.state)) {
+          await handleQrSuccess(next);
+        } else if (FAILED_QR_STATES.has(next.state)) {
+          onNotify(
+            "error",
+            next.error ||
+              (next.state === "expired"
+                ? "微信登录二维码已过期，请刷新重试"
+                : "微信扫码登录失败"),
+          );
         }
       } catch (err) {
         if (!cancelled) {
+          cancelled = true;
+          window.clearInterval(timer);
           setQrOp((prev) =>
             prev
               ? {
@@ -175,6 +235,8 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
               : null,
           );
         }
+      } finally {
+        inFlight = false;
       }
     }, 1500);
 
@@ -182,7 +244,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [open, qrOp?.operationId, qrOp?.accountId, qrOp?.state, onAfterChange, onNotify]);
+  }, [open, qrOp?.operationId, qrOp?.accountId, qrOp?.state, handleQrSuccess, onNotify]);
 
   const ensureEmbeddedHubReady = useCallback(async () => {
     if (!window.studio) throw new Error("未连接到 Electron 主进程");
@@ -246,9 +308,14 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       await ensureEmbeddedHubReady();
       const acc = await window.studio.createAccount(newAlias.trim() || undefined);
       setNewAlias("");
+      handledSuccessOpRef.current = null;
       const op = await window.studio.startQrLogin(acc.id, true);
       setQrOp(op);
-      await onAfterChange();
+      if (SUCCESS_QR_STATES.has(op.state)) {
+        await handleQrSuccess(op);
+      } else {
+        await onAfterChange();
+      }
     } catch (err) {
       onNotify("error", `发起扫码登录失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -270,8 +337,12 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       if (prev && !TERMINAL_QR_STATES.has(prev.state)) {
         await window.studio.cancelQrLogin(prev.accountId, prev.operationId).catch(() => {});
       }
+      handledSuccessOpRef.current = null;
       const op = await window.studio.startQrLogin(accountId, true);
       setQrOp(op);
+      if (SUCCESS_QR_STATES.has(op.state)) {
+        await handleQrSuccess(op);
+      }
     } catch (err) {
       onNotify("error", `请求二维码失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -542,26 +613,42 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                 <div className="p-5 rounded-2xl bg-surface-2/60 border border-hairline flex flex-col items-center text-center space-y-4">
                   {/* Crisp White QR Card */}
                   <div className="w-56 h-56 rounded-2xl bg-white p-3.5 shadow-md flex items-center justify-center relative overflow-hidden">
-                    {qrOp.qrDataUrl ? (
+                    {SUCCESS_QR_STATES.has(qrOp.state) ? (
+                      <div className="flex flex-col items-center gap-2.5 text-emerald-600">
+                        <CheckCircle2 className="w-14 h-14 text-emerald-500" />
+                        <span className="text-[13px] font-semibold">微信已登录</span>
+                      </div>
+                    ) : FAILED_QR_STATES.has(qrOp.state) ? (
+                      <div className="flex flex-col items-center gap-2.5 text-rose-500 px-3">
+                        <AlertCircle className="w-12 h-12 text-rose-500" />
+                        <span className="text-[12.5px] font-medium text-zinc-700">
+                          {qrOp.state === "expired" ? "二维码已过期" : "登录未完成"}
+                        </span>
+                      </div>
+                    ) : CANCELLED_QR_STATES.has(qrOp.state) ? (
+                      <div className="flex flex-col items-center gap-2 text-zinc-500">
+                        <X className="w-10 h-10 text-zinc-400" />
+                        <span className="text-[12.5px]">已取消扫码</span>
+                      </div>
+                    ) : POST_SCAN_QR_STATES.has(qrOp.state) ? (
+                      <div className="flex flex-col items-center gap-2.5 text-emerald-600 px-3">
+                        <Smartphone className="w-12 h-12 text-emerald-500" />
+                        <span className="text-[12.5px] font-medium text-zinc-700">
+                          {qrOp.state === "authenticating"
+                            ? "正在完成登录..."
+                            : "请在手机微信确认"}
+                        </span>
+                      </div>
+                    ) : qrOp.qrDataUrl ? (
                       <img
                         src={qrOp.qrDataUrl}
                         alt="微信扫码登录二维码"
-                        className={`w-full h-full object-contain transition-opacity ${
-                          qrOp.state === "completed" || qrOp.state === "failed"
-                            ? "opacity-30"
-                            : "opacity-100"
-                        }`}
+                        className="w-full h-full object-contain"
                       />
                     ) : (
                       <div className="flex flex-col items-center gap-2 text-zinc-500">
                         <Loader2 className="w-7 h-7 animate-spin text-indigo-500" />
                         <span className="text-[11.5px]">获取二维码中...</span>
-                      </div>
-                    )}
-
-                    {qrOp.state === "completed" && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-white/75">
-                        <CheckCircle2 className="w-14 h-14 text-emerald-500" />
                       </div>
                     )}
                   </div>
@@ -596,26 +683,48 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
                   {/* Actions */}
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleRescanAccount(qrOp.accountId)}
-                      disabled={busyAction !== null}
-                      className="studio-btn studio-btn-secondary px-3 py-1.5 text-[12px]"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${
-                          busyAction === `qr-${qrOp.accountId}` ? "animate-spin" : ""
-                        }`}
-                      />
-                      <span>刷新二维码</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCancelQr}
-                      className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
-                    >
-                      {TERMINAL_QR_STATES.has(qrOp.state) ? "收起" : "取消扫码"}
-                    </button>
+                    {SUCCESS_QR_STATES.has(qrOp.state) ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={onClose}
+                          className="studio-btn studio-btn-primary px-4 py-1.5 text-[12px]"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>完成并关闭</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQrOp(null)}
+                          className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
+                        >
+                          收起
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleRescanAccount(qrOp.accountId)}
+                          disabled={busyAction !== null}
+                          className="studio-btn studio-btn-secondary px-3 py-1.5 text-[12px]"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              busyAction === `qr-${qrOp.accountId}` ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>刷新二维码</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCancelQr}
+                          className="studio-btn studio-btn-ghost px-3 py-1.5 text-[12px]"
+                        >
+                          {TERMINAL_QR_STATES.has(qrOp.state) ? "收起" : "取消扫码"}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               ) : (

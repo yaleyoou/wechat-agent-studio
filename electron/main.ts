@@ -647,11 +647,29 @@ function registerIpcHandlers(): void {
     return updated;
   });
 
+  const reportedSucceededQrOps = new Set<string>();
+  const finalizeQrLoginSuccess = async (accountId: string, opId: string) => {
+    const key = opId || `${accountId}:succeeded`;
+    if (reportedSucceededQrOps.has(key)) return;
+    reportedSucceededQrOps.add(key);
+    if (reportedSucceededQrOps.size > 100) {
+      const oldest = reportedSucceededQrOps.values().next().value;
+      if (oldest) reportedSucceededQrOps.delete(oldest);
+    }
+    hubManager.setActiveAccountId(accountId);
+    await refreshAccountsInternal();
+    emitActivity("success", "hub", "微信扫码登录成功", accountId);
+  };
+
   ipcMain.handle("studio:startQrLogin", async (_e, accountId: string, forceQr?: boolean) => {
     const client = hubManager.getClient();
     if (!client) throw new Error("Hub 未运行，无法发起扫码登录。");
     emitActivity("info", "hub", "发起微信扫码登录", accountId);
-    return client.startLogin(accountId, forceQr);
+    const op = await client.startLogin(accountId, forceQr);
+    if (op.state === "completed" || op.state === "succeeded") {
+      await finalizeQrLoginSuccess(accountId, op.operationId);
+    }
+    return op;
   });
 
   ipcMain.handle("studio:pollQrLogin", async (_e, accountId: string, operationId: string) => {
@@ -659,9 +677,7 @@ function registerIpcHandlers(): void {
     if (!client) throw new Error("Hub 未运行");
     const op = await client.pollLogin(accountId, operationId);
     if (op.state === "completed" || op.state === "succeeded") {
-      hubManager.setActiveAccountId(accountId);
-      await refreshAccountsInternal();
-      emitActivity("success", "hub", "微信扫码登录成功", accountId);
+      await finalizeQrLoginSuccess(accountId, op.operationId || operationId);
     }
     return op;
   });

@@ -420,10 +420,13 @@ export class WeChatClient implements IWeChatClient {
       "succeeded",
       "completed",
       "failed",
+      "expired",
       "cancelled",
       "canceled",
       "awaiting_approval",
       "authenticating",
+      "scanned",
+      "confirming",
     ]);
 
     let qrDataUrl: string | null = null;
