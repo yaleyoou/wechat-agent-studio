@@ -243,13 +243,44 @@ function mapMoment(raw: Record<string, unknown>): WeChatMoment {
       })),
     comments: commentsRaw
       .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
-      .map((c) => ({
-        id: typeof c.id === "string" ? c.id : undefined,
-        author: typeof c.author === "string" ? c.author : typeof c.user === "string" ? c.user : undefined,
-        authorName:
-          typeof c.authorName === "string" ? c.authorName : typeof c.name === "string" ? c.name : undefined,
-        text: typeof c.text === "string" ? c.text : undefined,
-      })),
+      .map((c) => {
+        const rawReplyTo =
+          c.replyTo && typeof c.replyTo === "object"
+            ? (c.replyTo as Record<string, unknown>)
+            : null;
+        return {
+          id: typeof c.id === "string" || typeof c.id === "number" ? String(c.id) : undefined,
+          author:
+            typeof c.author === "string"
+              ? c.author
+              : typeof c.user === "string"
+                ? c.user
+                : undefined,
+          authorName:
+            typeof c.authorName === "string"
+              ? c.authorName
+              : typeof c.name === "string"
+                ? c.name
+                : undefined,
+          text: typeof c.text === "string" ? c.text : undefined,
+          at: typeof c.at === "number" ? c.at : typeof c.createdAt === "number" ? c.createdAt : null,
+          replyTo: rawReplyTo
+            ? {
+                id:
+                  typeof rawReplyTo.id === "string" || typeof rawReplyTo.id === "number"
+                    ? String(rawReplyTo.id)
+                    : undefined,
+                user:
+                  typeof rawReplyTo.user === "string"
+                    ? rawReplyTo.user
+                    : typeof rawReplyTo.author === "string"
+                      ? rawReplyTo.author
+                      : undefined,
+                name: typeof rawReplyTo.name === "string" ? rawReplyTo.name : undefined,
+              }
+            : null,
+        };
+      }),
     media: mediaRaw
       .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
       .map((m) => ({
@@ -1067,13 +1098,15 @@ export class WeChatClient implements IWeChatClient {
     accountId: string,
     postId: string,
     text: string,
-    idempotencyKey: string
+    idempotencyKey: string,
+    replyToCommentId?: string
   ): Promise<{ id?: string }> {
-    const res = await this.runWxJson(
-      accountId,
-      ["moments", "comment", postId, text, "--idempotency-key", idempotencyKey],
-      45_000
-    );
+    const args = ["moments", "comment", postId, text];
+    if (replyToCommentId && replyToCommentId.trim()) {
+      args.push("--reply-to", replyToCommentId.trim());
+    }
+    args.push("--idempotency-key", idempotencyKey);
+    const res = await this.runWxJson(accountId, args, 45_000);
     const result = res.result && typeof res.result === "object"
       ? (res.result as Record<string, unknown>)
       : null;

@@ -21,9 +21,13 @@ import {
 
 interface MomentsPersistedState {
   seenPostIds: string[];
+  seenReplyKeys: string[];
   dailyLikes: Record<string, number>;
   dailyComments: Record<string, number>;
 }
+
+const MOMENT_AI_LEAK_RE =
+  /(?:我是|我其实是|作为一个?)\s*(?:GPT|ChatGPT|Claude|Gemini|Codex|AI|人工智能|大模型|机器人)|(?:系统提示词|system\s*prompt)/i;
 
 export interface MomentsEngineOptions {
   storeDir: string;
@@ -66,6 +70,7 @@ export class MomentsEngine {
 
   private state: MomentsPersistedState;
   private seenSet: Set<string>;
+  private seenReplySet: Set<string>;
   private running = false;
 
   constructor(opts: MomentsEngineOptions) {
@@ -81,10 +86,12 @@ export class MomentsEngine {
     const loaded = loadJsonFile<Partial<MomentsPersistedState>>(this.stateFile, {});
     this.state = {
       seenPostIds: Array.isArray(loaded.seenPostIds) ? loaded.seenPostIds.filter(Boolean) : [],
+      seenReplyKeys: Array.isArray(loaded.seenReplyKeys) ? loaded.seenReplyKeys.filter(Boolean) : [],
       dailyLikes: loaded.dailyLikes && typeof loaded.dailyLikes === "object" ? loaded.dailyLikes : {},
       dailyComments: loaded.dailyComments && typeof loaded.dailyComments === "object" ? loaded.dailyComments : {},
     };
     this.seenSet = new Set(this.state.seenPostIds);
+    this.seenReplySet = new Set(this.state.seenReplyKeys);
   }
 
   private emitActivity(partial: Omit<ActivityEvent, "id" | "ts">): void {
@@ -96,6 +103,11 @@ export class MomentsEngine {
     while (this.state.seenPostIds.length > 500) {
       const oldest = this.state.seenPostIds.shift();
       if (oldest) this.seenSet.delete(oldest);
+    }
+    if (!Array.isArray(this.state.seenReplyKeys)) this.state.seenReplyKeys = [];
+    while (this.state.seenReplyKeys.length > 600) {
+      const oldest = this.state.seenReplyKeys.shift();
+      if (oldest) this.seenReplySet.delete(oldest);
     }
     try {
       await saveJsonAtomic(this.stateFile, this.state);
@@ -113,6 +125,13 @@ export class MomentsEngine {
     if (this.seenSet.has(postId)) return;
     this.seenSet.add(postId);
     this.state.seenPostIds.push(postId);
+    await this.persistState();
+  }
+
+  private async markReplySeen(replyKey: string): Promise<void> {
+    if (this.seenReplySet.has(replyKey)) return;
+    this.seenReplySet.add(replyKey);
+    this.state.seenReplyKeys.push(replyKey);
     await this.persistState();
   }
 
@@ -178,10 +197,10 @@ export class MomentsEngine {
       .join("\n");
 
     const prompt = [
-      "你就是全局记忆里的本人，正在刷微信朋友圈。请根据全局记忆中的人物设定和下面的好友动态（以及附带的配图，如有），决定是否点赞、是否留一句自然简短的朋友圈评论。",
+      "你就是全局记忆里的真人本人，正在刷微信朋友圈。请根据全局记忆中的人物设定和下面的好友动态（以及附带的配图，如有），决定是否点赞、是否留一句自然简短的朋友圈评论。",
       "要求：",
-      "1. 像真人刷朋友圈一样自然，不要客服腔、不说教、不强行押韵写诗、不泄露全局记忆里的私密资料（绝不原样复述对方偏好）。",
-      '2. 评论要非常简短口语（一般 5～25 字），觉得只点赞就够了就把 comment 留空字符串 ""。',
+      "1. 像真人刷朋友圈一样自然，不要客服腔、不说教、不强行押韵写诗、绝不自称 AI 或模型、不泄露全局记忆里的私密资料（绝不原样复述对方偏好）。",
+      '2. 评论要非常简短口语（一般 2～25 字），也可以顺手带上或只发一个微信原生表情（如 [旺柴]、[捂脸]、[破涕为笑]、[呲牙]、[让我看看]、[吃瓜]、[偷笑]）；觉得只点赞就够了就把 comment 留空字符串 ""。',
       '3. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"like": true, "comment": "..."}',
       "",
       memoryText ? `=== 全局记忆 ===\n${memoryText}\n=== 全局记忆结束 ===` : "",
@@ -214,10 +233,100 @@ export class MomentsEngine {
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return null;
     const parsed = JSON.parse(jsonMatch[0]) as { like?: unknown; comment?: unknown };
+    let comment = typeof parsed.comment === "string" ? parsed.comment.trim() : "";
+    if (comment && MOMENT_AI_LEAK_RE.test(comment)) {
+      comment = "";
+    }
     return {
       like: Boolean(parsed.like),
-      comment: typeof parsed.comment === "string" ? parsed.comment.trim() : "",
+      comment,
     };
+  }
+
+  private async decideCommentReply(
+    cfg: AgentConfig,
+    post: WeChatMoment,
+    targetComment: NonNullable<WeChatMoment["comments"]>[number],
+    myWxid: string
+  ): Promise<string> {
+    await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
+    const memoryText = this.memoryManager.readMemory().trim();
+
+    const nameMap = new Map<string, string>();
+    if (post.author) {
+      nameMap.set(
+        post.author,
+        post.author === myWxid
+          ? "我"
+          : cfg.threadAliases?.[post.author] || post.authorName || post.author
+      );
+    }
+    for (const c of post.comments || []) {
+      if (c.author) {
+        nameMap.set(
+          c.author,
+          c.author === myWxid ? "我" : cfg.threadAliases?.[c.author] || c.authorName || c.author
+        );
+      }
+    }
+
+    const threadLines = (post.comments || [])
+      .slice(-12)
+      .map((c) => {
+        const who = c.author ? nameMap.get(c.author) || c.authorName || c.author : c.authorName || "好友";
+        const replyTarget = c.replyTo?.user
+          ? ` 回复 ${nameMap.get(c.replyTo.user) || c.replyTo.name || c.replyTo.user}`
+          : "";
+        return `- ${who}${replyTarget}: ${c.text || ""}`;
+      })
+      .join("\n");
+
+    const replierLabel = targetComment.author
+      ? nameMap.get(targetComment.author) || targetComment.authorName || targetComment.author
+      : targetComment.authorName || "好友";
+    const postAuthorLabel =
+      post.author === myWxid
+        ? "我自己"
+        : cfg.threadAliases?.[post.author] || post.authorName || post.author;
+
+    const prompt = [
+      "你就是全局记忆里的真人本人，正在看微信朋友圈评论区。有好友在朋友圈回复了你的评论（或在你的动态下留言），请像真人一样酌情决定要不要再回复这一条。",
+      "要求：",
+      '1. **完全可以不回**：如果对方只是随口笑一声、收尾句或已经聊完，没必要硬接尬聊，直接返回 {"reply": ""} 自然结束。',
+      '2. **可以发个表情敷衍/接梗**：真人刷朋友圈常常用 1 个微信原生方括号表情敷衍或卖萌收尾，例如 "[旺柴]"、"[捂脸]"、"[破涕为笑]"、"[让我看看]"、"[吃瓜]"、"[呲牙]"、"[偷笑]"、"[抱拳]"、"[合十]"、"哈哈哈[捂脸]" 等（朋友圈会自动渲染成微信小表情）。',
+      "3. **也可以正常短句回复**：4～22 字以内，轻松口语、有活人感或俏皮反调戏；严禁客服腔、严禁自称 AI 或模型。",
+      '4. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"reply": "..."}（决定不回则输出 {"reply": ""}）',
+      "",
+      memoryText ? `=== 全局记忆 ===\n${memoryText}\n=== 全局记忆结束 ===` : "",
+      "",
+      `[当前时间: ${formatBeijingNow()}]`,
+      `[动态作者]: ${postAuthorLabel}`,
+      `[动态文案]: ${post.text || "（图片/分享动态）"}`,
+      threadLines ? `[完整评论区]:\n${threadLines}` : "",
+      `[待决定是否回复的这条评论]: ${replierLabel}: ${targetComment.text || ""}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const res = await this.providerManager.runWithHarness(cfg.activeHarness, cfg.activeProviderIds, {
+      workspaceDir: this.workspaceDir,
+      prompt,
+      imagePaths: [],
+      sandboxMode: "read-only",
+      networkAccess: false,
+      timeoutMs: Math.min(cfg.turnTimeoutMs || 90000, 75000),
+      ephemeral: true,
+      extraEnv: { ...ISOLATED_WX_ENV },
+    });
+
+    const raw = (res.reply || "").trim();
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return "";
+    const parsed = JSON.parse(jsonMatch[0]) as { reply?: unknown };
+    let reply = typeof parsed.reply === "string" ? parsed.reply.trim() : "";
+    if (!reply || reply.length > 80) return reply.slice(0, 80);
+    if (MOMENT_AI_LEAK_RE.test(reply)) return "[旺柴]";
+    return reply;
   }
 
   async checkAndInteract(opts: MomentsCheckOptions = {}): Promise<MomentsCheckResult> {
@@ -262,12 +371,26 @@ export class MomentsEngine {
     let commented = 0;
 
     try {
-      const posts = await client.listMoments(accountId, 15);
+      const [posts, accounts] = await Promise.all([
+        client.listMoments(accountId, 20),
+        client.listAccounts().catch(() => []),
+      ]);
+      const myWxid =
+        accounts.find((a) => a.id === accountId)?.ownUsername ||
+        accounts.find((a) => a.authenticated)?.ownUsername ||
+        "";
       const nowSec = Math.floor(Date.now() / 1000);
       const maxAgeSec = Math.max(1, Number(mCfg.maxPostAgeHours) || 24) * 3600;
+      const replyMaxAgeSec = Math.max(maxAgeSec, 48 * 3600);
       const todayKey = getBeijingParts().dateKey;
       const maxLikes = Math.max(0, Number(mCfg.maxLikesPerDay) || 10);
       const maxComments = Math.max(0, Number(mCfg.maxCommentsPerDay) || 5);
+      const allowReplyComments = mCfg.allowComment && mCfg.allowReplyComments !== false;
+      const maxRepliesPerPost = Math.max(1, Number(mCfg.maxRepliesPerPost ?? 2) || 2);
+      const allowedRepliers = new Set<string>([
+        ...allowAuthors,
+        ...(cfg.allowDirectThreads || []),
+      ]);
 
       const candidates = posts.filter((p) => {
         if (!p || !p.id || p.deleted) return false;
@@ -283,16 +406,69 @@ export class MomentsEngine {
         return true;
       });
 
-      if (!candidates.length) {
+      // Collect pending comment replies directed at us on recent posts
+      interface PendingCommentReply {
+        post: WeChatMoment;
+        comment: NonNullable<WeChatMoment["comments"]>[number];
+        replyKey: string;
+      }
+      const replyCandidates: PendingCommentReply[] = [];
+      if (allowReplyComments && myWxid) {
+        for (const p of posts) {
+          if (!p || !p.id || p.deleted || !Array.isArray(p.comments) || !p.comments.length) {
+            continue;
+          }
+          if (p.createdAt) {
+            const rawTs = Number(p.createdAt);
+            const createdSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : rawTs;
+            if (Number.isFinite(createdSec) && nowSec - createdSec > replyMaxAgeSec) {
+              continue;
+            }
+          }
+
+          for (const c of p.comments) {
+            if (!c.id || !c.author || c.author === myWxid) continue;
+            if (!allowedRepliers.has(c.author)) continue;
+            const isReplyToMe = c.replyTo?.user === myWxid;
+            const isDirectOnMyPost = p.author === myWxid && !c.replyTo?.user;
+            if (!isReplyToMe && !isDirectOnMyPost) continue;
+
+            const replyKey = `${p.id}:${c.id}`;
+            if (!(force && effectiveDryRun) && this.seenReplySet.has(replyKey)) continue;
+
+            // Already replied directly to this comment ID
+            const alreadyReplied = p.comments.some(
+              (other) => other.author === myWxid && other.replyTo?.id === c.id
+            );
+            if (alreadyReplied) {
+              if (!effectiveDryRun) await this.markReplySeen(replyKey);
+              continue;
+            }
+
+            // Anti-ping-pong cap per (post, person)
+            const myRepliesToPerson = p.comments.filter(
+              (other) => other.author === myWxid && other.replyTo?.user === c.author
+            ).length;
+            if (myRepliesToPerson >= maxRepliesPerPost) {
+              if (!effectiveDryRun) await this.markReplySeen(replyKey);
+              continue;
+            }
+
+            replyCandidates.push({ post: p, comment: c, replyKey });
+          }
+        }
+      }
+
+      if (!candidates.length && !replyCandidates.length) {
         if (force) {
           this.emitActivity({
             level: "info",
             category: "moments",
             title: "朋友圈巡检完成",
-            detail: "暂无白名单好友的近期新动态",
+            detail: "暂无白名单好友的新动态或待回复评论",
           });
         }
-        return { ok: true, summary: "暂无符合条件的近期白名单动态", evaluated: 0, liked: 0, commented: 0 };
+        return { ok: true, summary: "暂无符合条件的近期白名单动态或待回复评论", evaluated: 0, liked: 0, commented: 0 };
       }
 
       for (const post of candidates) {
@@ -429,7 +605,98 @@ export class MomentsEngine {
         await this.markSeen(post.id);
       }
 
-      const summary = `已评估 ${evaluated} 条动态${effectiveDryRun ? "（模拟）" : ""}：点赞 ${liked}，评论 ${commented}`;
+      // Step B: Discretionarily reply to others' comments / replies on Moments
+      let replied = 0;
+      for (const item of replyCandidates) {
+        if (opts.signal?.aborted) break;
+        let commentsToday = Number(this.state.dailyComments?.[todayKey] || 0);
+        if (commentsToday >= maxComments) break;
+
+        const replierLabel = item.comment.author
+          ? cfg.threadAliases?.[item.comment.author] || item.comment.authorName || item.comment.author
+          : item.comment.authorName || "好友";
+
+        let replyText = "";
+        try {
+          replyText = await this.decideCommentReply(cfg, item.post, item.comment, myWxid);
+          evaluated += 1;
+        } catch (err) {
+          this.emitActivity({
+            level: "error",
+            category: "moments",
+            title: `评估回复 ${replierLabel} 的朋友圈评论失败`,
+            detail: err instanceof Error ? err.message : String(err),
+            harness: cfg.activeHarness,
+            meta: { postId: item.post.id, commentId: item.comment.id },
+          });
+          continue;
+        }
+
+        this.emitActivity({
+          level: "info",
+          category: "moments",
+          title: `${effectiveDryRun ? "[模拟] " : ""}朋友圈回复决策：${replierLabel}`,
+          detail: replyText
+            ? `对方「${String(item.comment.text || "").slice(0, 30)}」→ 回复「${replyText}」`
+            : `对方「${String(item.comment.text || "").slice(0, 30)}」→ 自然略过不回`,
+          harness: cfg.activeHarness,
+          meta: { postId: item.post.id, commentId: item.comment.id, reply: replyText },
+        });
+
+        if (effectiveDryRun) {
+          if (replyText) {
+            commented += 1;
+            replied += 1;
+          }
+          continue;
+        }
+
+        if (replyText && item.comment.id) {
+          if (!force) {
+            const delaySec = randomInRange(mCfg.delaySeconds, 15, 60);
+            await sleep(delaySec * 1000, opts.signal);
+            if (opts.signal?.aborted) break;
+          }
+          try {
+            const res = await client.commentMoment(
+              accountId,
+              item.post.id,
+              replyText,
+              idempotencyKeyFor(item.replyKey, 0, "mom-reply"),
+              item.comment.id
+            );
+            commentsToday += 1;
+            commented += 1;
+            replied += 1;
+            this.state.dailyComments = { [todayKey]: commentsToday };
+            await this.persistState();
+            this.emitActivity({
+              level: "success",
+              category: "moments",
+              title: `已回复 ${replierLabel} 的朋友圈评论`,
+              detail: replyText,
+              meta: {
+                postId: item.post.id,
+                replyToCommentId: item.comment.id,
+                commentId: res?.id ?? null,
+              },
+            });
+          } catch (err) {
+            this.emitActivity({
+              level: "error",
+              category: "moments",
+              title: `回复 ${replierLabel} 的朋友圈评论失败`,
+              detail: err instanceof Error ? err.message : String(err),
+              meta: { postId: item.post.id, replyToCommentId: item.comment.id },
+            });
+            continue;
+          }
+        }
+
+        await this.markReplySeen(item.replyKey);
+      }
+
+      const summary = `已评估 ${evaluated} 条互动${effectiveDryRun ? "（模拟）" : ""}：点赞 ${liked}，评论/回复 ${commented}${replied > 0 ? `（含回复评论 ${replied}）` : ""}`;
       return { ok: true, summary, evaluated, liked, commented };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

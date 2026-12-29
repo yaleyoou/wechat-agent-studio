@@ -329,6 +329,9 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   const [loadingMoments, setLoadingMoments] = useState(false);
   const [likingPostId, setLikingPostId] = useState<string | null>(null);
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [commentReplyTargets, setCommentReplyTargets] = useState<
+    Record<string, { commentId: string; authorLabel: string } | null>
+  >({});
   const [commentingPostId, setCommentingPostId] = useState<string | null>(null);
   const [momentPhotos, setMomentPhotos] = useState<
     Record<string, { loading?: boolean; dataUrl?: string; error?: string }>
@@ -803,11 +806,17 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   const handleCommentMoment = async (postId: string) => {
     const text = (commentDrafts[postId] || "").trim();
     if (!text || !window.studio) return;
+    const replyTarget = commentReplyTargets[postId] || null;
     setCommentingPostId(postId);
     try {
-      const res = await window.studio.commentMoment(postId, text);
+      const res = await window.studio.commentMoment(
+        postId,
+        text,
+        replyTarget?.commentId,
+      );
       if (res.ok) {
         setCommentDrafts((prev) => ({ ...prev, [postId]: "" }));
+        setCommentReplyTargets((prev) => ({ ...prev, [postId]: null }));
         setMoments((prev) =>
           prev.map((m) =>
             m.id === postId
@@ -815,13 +824,25 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   ...m,
                   comments: [
                     ...(m.comments || []),
-                    { author: "me", authorName: "我", text },
+                    {
+                      author: "me",
+                      authorName: "我",
+                      text,
+                      ...(replyTarget
+                        ? {
+                            replyTo: {
+                              id: replyTarget.commentId,
+                              name: replyTarget.authorLabel,
+                            },
+                          }
+                        : {}),
+                    },
                   ],
                 }
               : m,
           ),
         );
-        onNotify("success", "评论发送成功");
+        onNotify("success", replyTarget ? `已回复 ${replyTarget.authorLabel}` : "评论发送成功");
       }
     } catch (err) {
       onNotify("error", `评论失败：${err instanceof Error ? err.message : String(err)}`);
@@ -2013,6 +2034,17 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   setDraft({ ...draft, moments: { ...draft.moments, allowComment: v } })
                 }
               />
+              <SwitchRow
+                title="酌情回复他人评论（支持表情敷衍）"
+                desc="有人回复你的评论或在你的动态下留言时，像真人一样酌情二次回复、发 [旺柴]/[捂脸] 表情敷衍或自然略过（同动态同人最多回 2 次防死循环）"
+                checked={draft.moments.allowReplyComments !== false}
+                onChange={(v) =>
+                  setDraft({
+                    ...draft,
+                    moments: { ...draft.moments, allowReplyComments: v },
+                  })
+                }
+              />
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -2319,17 +2351,93 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
                         {post.comments && post.comments.length > 0 && (
                           <div className="p-2 rounded-lg bg-surface/70 border border-hairline space-y-1 text-[11.5px]">
-                            {post.comments.slice(0, 5).map((c, idx) => (
-                              <div key={c.id || idx} className="text-secondary">
-                                <span className="font-medium text-primary mr-1">
-                                  {c.author
-                                    ? resolveChatLabel(c.author, c.authorName)
-                                    : c.authorName || "好友"}
-                                  :
-                                </span>
-                                <span>{c.text}</span>
-                              </div>
-                            ))}
+                            {post.comments.slice(-8).map((c, idx) => {
+                              const commenterLabel = c.author
+                                ? resolveChatLabel(c.author, c.authorName)
+                                : c.authorName || "好友";
+                              const replyToLabel = c.replyTo?.user
+                                ? resolveChatLabel(c.replyTo.user, c.replyTo.name)
+                                : c.replyTo?.name || null;
+                              return (
+                                <div
+                                  key={c.id || idx}
+                                  className="group/c flex items-start justify-between gap-2 text-secondary"
+                                >
+                                  <div className="min-w-0 break-words">
+                                    <span className="font-medium text-primary">
+                                      {commenterLabel}
+                                    </span>
+                                    {replyToLabel && (
+                                      <>
+                                        <span className="text-faint mx-1">回复</span>
+                                        <span className="font-medium text-primary">
+                                          {replyToLabel}
+                                        </span>
+                                      </>
+                                    )}
+                                    <span className="mr-1">:</span>
+                                    <span>{c.text}</span>
+                                  </div>
+                                  {c.id && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCommentReplyTargets((prev) => ({
+                                          ...prev,
+                                          [post.id]: {
+                                            commentId: c.id!,
+                                            authorLabel: commenterLabel,
+                                          },
+                                        }))
+                                      }
+                                      className="opacity-0 group-hover/c:opacity-100 shrink-0 text-[10.5px] text-indigo-400 hover:underline transition-opacity"
+                                    >
+                                      回复
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Active Reply Target Banner + Quick WeChat Emoji Chips */}
+                        {commentReplyTargets[post.id] && (
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-indigo-500/10 border border-indigo-500/25 text-[11px] text-indigo-400">
+                            <span className="truncate">
+                              正在回复「{commentReplyTargets[post.id]?.authorLabel}」的评论
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {["[旺柴]", "[捂脸]", "[破涕为笑]", "[吃瓜]"].map((em) => (
+                                <button
+                                  key={em}
+                                  type="button"
+                                  onClick={() =>
+                                    setCommentDrafts((prev) => ({
+                                      ...prev,
+                                      [post.id]: (prev[post.id] || "") + em,
+                                    }))
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-surface hover:bg-surface-2 border border-hairline text-[10.5px] text-secondary"
+                                  title={`插入微信表情 ${em}`}
+                                >
+                                  {em}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCommentReplyTargets((prev) => ({
+                                    ...prev,
+                                    [post.id]: null,
+                                  }))
+                                }
+                                className="p-0.5 hover:text-primary"
+                                title="取消回复"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
                           </div>
                         )}
 
@@ -2373,7 +2481,11 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                                     handleCommentMoment(post.id);
                                   }
                                 }}
-                                placeholder="手动写一条评论..."
+                                placeholder={
+                                  commentReplyTargets[post.id]
+                                    ? `回复 ${commentReplyTargets[post.id]?.authorLabel}（支持 [旺柴] [捂脸] 等微信表情）...`
+                                    : "手动写一条评论..."
+                                }
                                 className="studio-input w-full pl-8 pr-2.5 py-1 text-[12px]"
                               />
                             </div>

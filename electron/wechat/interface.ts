@@ -82,7 +82,13 @@ export interface IWeChatClient {
   listMoments(accountId: string, limit?: number, author?: string): Promise<WeChatMoment[]>;
   downloadMomentMedia(accountId: string, postId: string, index: number, outputPath: string, thumb?: boolean): Promise<string | null>;
   likeMoment(accountId: string, postId: string): Promise<void>;
-  commentMoment(accountId: string, postId: string, text: string, idempotencyKey: string): Promise<{ id?: string }>;
+  commentMoment(
+    accountId: string,
+    postId: string,
+    text: string,
+    idempotencyKey: string,
+    replyToCommentId?: string
+  ): Promise<{ id?: string }>;
   listSavedStickers(accountId: string): Promise<SavedStickerItem[]>;
   addStickerFromMessage(accountId: string, messageId: string, assetId: string, idempotencyKey: string): Promise<string | null>;
   addStickerFromFile(accountId: string, filePath: string, idempotencyKey: string): Promise<string | null>;

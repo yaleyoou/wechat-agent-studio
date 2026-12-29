@@ -287,6 +287,8 @@ export function createDefaultAgentConfig(): AgentConfig {
     allowAuthors: [],
     allowLike: true,
     allowComment: true,
+    allowReplyComments: true,
+    maxRepliesPerPost: 2,
     activeHoursBeijing: [10, 23.5],
     maxPostAgeHours: 24,
     maxLikesPerDay: 10,
@@ -627,6 +629,15 @@ export class AppStore {
         allowLike: typeof patch.moments?.allowLike === "boolean" ? patch.moments.allowLike : base.moments.allowLike,
         allowComment:
           typeof patch.moments?.allowComment === "boolean" ? patch.moments.allowComment : base.moments.allowComment,
+        allowReplyComments:
+          typeof patch.moments?.allowReplyComments === "boolean"
+            ? patch.moments.allowReplyComments
+            : (base.moments.allowReplyComments ?? true),
+        maxRepliesPerPost:
+          typeof patch.moments?.maxRepliesPerPost === "number" &&
+          Number.isFinite(patch.moments.maxRepliesPerPost)
+            ? Math.max(1, Math.min(10, Math.floor(patch.moments.maxRepliesPerPost)))
+            : (base.moments.maxRepliesPerPost ?? 2),
         activeHoursBeijing:
           patch.moments?.activeHoursBeijing !== undefined
             ? normalizeTuple(patch.moments.activeHoursBeijing, base.moments.activeHoursBeijing)

@@ -98,6 +98,8 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       allowAuthors: [],
       allowLike: true,
       allowComment: true,
+      allowReplyComments: true,
+      maxRepliesPerPost: 2,
       activeHoursBeijing: [9, 23.5],
       maxPostAgeHours: 12,
       maxLikesPerDay: 15,

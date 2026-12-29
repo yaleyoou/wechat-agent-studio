@@ -114,7 +114,8 @@ const api: StudioApi = {
   getMomentMediaPreview: (postId: string, index: number) =>
     ipcRenderer.invoke("studio:getMomentMediaPreview", postId, index),
   likeMoment: (postId: string) => ipcRenderer.invoke("studio:likeMoment", postId),
-  commentMoment: (postId: string, text: string) => ipcRenderer.invoke("studio:commentMoment", postId, text),
+  commentMoment: (postId: string, text: string, replyToCommentId?: string) =>
+    ipcRenderer.invoke("studio:commentMoment", postId, text, replyToCommentId),
   syncStickers: () => ipcRenderer.invoke("studio:syncStickers"),
   updateStickerMeta: (stickerId: string, patch: { meaning?: string; tags?: string[] }) =>
     ipcRenderer.invoke("studio:updateStickerMeta", stickerId, patch),

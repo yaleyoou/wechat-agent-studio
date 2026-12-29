@@ -123,7 +123,14 @@ export interface WeChatMoment {
   createdAt?: number | null;
   likedByMe?: boolean;
   likes?: Array<{ author?: string; authorName?: string }>;
-  comments?: Array<{ id?: string; author?: string; authorName?: string; text?: string }>;
+  comments?: Array<{
+    id?: string;
+    author?: string;
+    authorName?: string;
+    text?: string;
+    at?: number | null;
+    replyTo?: { id?: string; user?: string; name?: string } | null;
+  }>;
   media?: Array<{ kind?: string; type?: string }>;
   location?: unknown;
   share?: { title?: string | null; url?: string | null } | null;
@@ -209,6 +216,8 @@ export interface MomentsConfig {
   allowAuthors: string[];
   allowLike: boolean;
   allowComment: boolean;
+  allowReplyComments?: boolean;
+  maxRepliesPerPost?: number;
   activeHoursBeijing: [number, number];
   maxPostAgeHours: number;
   maxLikesPerDay: number;
@@ -421,7 +430,11 @@ export interface StudioApi {
     index: number
   ) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   likeMoment: (postId: string) => Promise<{ ok: boolean }>;
-  commentMoment: (postId: string, text: string) => Promise<{ ok: boolean }>;
+  commentMoment: (
+    postId: string,
+    text: string,
+    replyToCommentId?: string
+  ) => Promise<{ ok: boolean }>;
   syncStickers: () => Promise<StickerEntry[]>;
   updateStickerMeta: (
     stickerId: string,

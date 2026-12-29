@@ -1211,12 +1211,26 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
-  ipcMain.handle("studio:commentMoment", async (_e, postId: string, text: string) => {
-    const { client, accountId } = requireClientAndAccount();
-    await client.commentMoment(accountId, postId, text, `studio-mom-${randomUUID()}`);
-    emitActivity("success", "moments", "已评论朋友圈", text);
-    return { ok: true };
-  });
+  ipcMain.handle(
+    "studio:commentMoment",
+    async (_e, postId: string, text: string, replyToCommentId?: string) => {
+      const { client, accountId } = requireClientAndAccount();
+      await client.commentMoment(
+        accountId,
+        postId,
+        text,
+        `studio-mom-${randomUUID()}`,
+        replyToCommentId
+      );
+      emitActivity(
+        "success",
+        "moments",
+        replyToCommentId ? "已回复朋友圈评论" : "已评论朋友圈",
+        text
+      );
+      return { ok: true };
+    }
+  );
 
   ipcMain.handle("studio:syncStickers", async () => {
     const stickers = await agentEngine.syncStickers();
