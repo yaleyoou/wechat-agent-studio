@@ -10,6 +10,7 @@ import type {
   AppSnapshot,
   HarnessId,
   ProviderProfile,
+  SendQuoteTarget,
   StickerEntry,
   ThreadRole,
   WeChatMessage,
@@ -58,12 +59,24 @@ export interface AgentEngineOptions {
 interface DebounceItem {
   seq: number;
   messageId: string;
+  serverId?: string | null;
   isActionable: boolean;
   isSelfTrigger: boolean;
   content: string;
   imagePaths: string[];
   senderName: string | null;
   quoteText: string | null;
+}
+
+interface StoredMsgRef {
+  ref: string;
+  messageId: string;
+  serverId?: string;
+}
+
+interface ThreadMsgRefBucket {
+  nextSeq: number;
+  items: StoredMsgRef[];
 }
 
 interface ThreadIsolationContext {
@@ -163,7 +176,10 @@ const TRIVIAL_ACK_REGEX =
 
 function isSubstantiveForSlowAck(combinedText: string, imagePaths: string[]): boolean {
   if (imagePaths.length > 0) return true;
-  const text = combinedText.replace(/^\[系统提示：[\s\S]*?\]\s*/i, "").trim();
+  const text = combinedText
+    .replace(/^\[系统提示：[\s\S]*?\]\s*/i, "")
+    .replace(/^\[m\d+\]\s*/gim, "")
+    .trim();
   if (!text) return false;
   if (TRIVIAL_ACK_REGEX.test(text)) return false;
   if (text.length <= 4 && !/[?？帮画查写做改看Pp图]/.test(text)) return false;
@@ -208,6 +224,8 @@ export class AgentEngine {
   private readonly outboxDir: string;
   private readonly cursorFile: string;
   private readonly processedFile: string;
+  private readonly msgRefsFile: string;
+  private readonly msgRefStore: Record<string, ThreadMsgRefBucket>;
   private readonly getConfig: () => AgentConfig;
   private readonly onActivity?: (event: ActivityEvent) => void;
   private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
@@ -256,6 +274,10 @@ export class AgentEngine {
     this.outboxDir = path.join(opts.workspaceDir, "outbox");
     this.cursorFile = path.join(this.stateDir, "cursor.txt");
     this.processedFile = path.join(this.stateDir, "processed.json");
+    this.msgRefsFile = path.join(this.stateDir, "msg-refs.json");
+    const loadedRefs = loadJsonFile<Record<string, ThreadMsgRefBucket>>(this.msgRefsFile, {});
+    this.msgRefStore =
+      loadedRefs && typeof loadedRefs === "object" && !Array.isArray(loadedRefs) ? loadedRefs : {};
     this.getConfig = opts.getConfig;
     this.onActivity = opts.onActivity;
     this.onStateChanged = opts.onStateChanged;
@@ -1033,6 +1055,88 @@ export class AgentEngine {
     };
   }
 
+  private registerMessageRef(
+    threadId: string,
+    messageId?: string | null,
+    serverId?: string | null
+  ): string | null {
+    const cleanMsgId = typeof messageId === "string" ? messageId.trim() : "";
+    const cleanSrvId = typeof serverId === "string" ? serverId.trim() : "";
+    if (!threadId || (!cleanMsgId && !cleanSrvId)) return null;
+
+    let bucket = this.msgRefStore[threadId];
+    if (!bucket || typeof bucket !== "object" || !Array.isArray(bucket.items)) {
+      bucket = { nextSeq: 1, items: [] };
+      this.msgRefStore[threadId] = bucket;
+    }
+
+    const existing = bucket.items.find(
+      (it) =>
+        (cleanMsgId && it.messageId === cleanMsgId) ||
+        (cleanSrvId && it.serverId === cleanSrvId)
+    );
+    if (existing) {
+      if (cleanSrvId && !existing.serverId) {
+        existing.serverId = cleanSrvId;
+        void saveJsonAtomic(this.msgRefsFile, this.msgRefStore).catch(() => {});
+      }
+      return existing.ref;
+    }
+
+    const seqNum = Math.max(1, Number(bucket.nextSeq) || bucket.items.length + 1);
+    const ref = `m${seqNum}`;
+    bucket.nextSeq = seqNum + 1;
+    bucket.items.push({
+      ref,
+      messageId: cleanMsgId,
+      ...(cleanSrvId ? { serverId: cleanSrvId } : {}),
+    });
+    if (bucket.items.length > 120) {
+      bucket.items.splice(0, bucket.items.length - 120);
+    }
+    void saveJsonAtomic(this.msgRefsFile, this.msgRefStore).catch(() => {});
+    return ref;
+  }
+
+  private resolveQuoteDirective(
+    threadId: string | undefined,
+    rawVal: string
+  ): SendQuoteTarget | undefined {
+    const cleaned = (rawVal || "").trim();
+    if (!cleaned || !threadId) return undefined;
+
+    const pipeIdx = cleaned.indexOf("|");
+    const rawRef = (pipeIdx >= 0 ? cleaned.slice(0, pipeIdx) : cleaned).trim();
+    const quoteText = pipeIdx >= 0 ? cleaned.slice(pipeIdx + 1).trim() : "";
+    if (!rawRef) return undefined;
+
+    const bucket = this.msgRefStore[threadId];
+    const normalizedShort = rawRef.replace(/^#/, "m").toLowerCase();
+    if (bucket?.items?.length) {
+      const hit = bucket.items.find(
+        (it) =>
+          it.ref.toLowerCase() === normalizedShort ||
+          it.messageId === rawRef ||
+          (it.serverId && it.serverId === rawRef)
+      );
+      if (hit && (hit.messageId || hit.serverId)) {
+        return {
+          ...(hit.messageId ? { messageId: hit.messageId } : {}),
+          ...(hit.serverId ? { serverId: hit.serverId } : {}),
+          ...(quoteText ? { quoteText } : {}),
+        };
+      }
+    }
+
+    if (rawRef.startsWith("msg_") && rawRef.length > 12) {
+      return {
+        messageId: rawRef,
+        ...(quoteText ? { quoteText } : {}),
+      };
+    }
+    return undefined;
+  }
+
   private buildRoleNotice(
     role: ThreadRole,
     ctx: ThreadIsolationContext,
@@ -1041,6 +1145,11 @@ export class AgentEngine {
     const cfg = this.getConfig();
     const isSubagent = Boolean(opts.isSubagent);
     const allowDelegate = Boolean(opts.allowDelegate) && !isSubagent;
+    const quoteReplyLines = [
+      "- **原生微信引用回复（多条消息或回溯前文时自然使用）**：",
+      "  - 每条收到的消息前都带有简短编号（如 `[m12]`）。当对方一次连发多条不同话题的消息，或你需要精准回溯/回复前面某一条具体消息时，可在该气泡开头写 `[[QUOTE:m12]]回复内容`（也可只引用其中某句话：`[[QUOTE:m12|原句片段]]回复内容`），配合 `|||` 分气泡逐条回应会非常自然清晰。",
+      "  - 注意：自然克制使用，普通单条顺着聊不要每句都引用，只在多条并列或回溯旧消息时使用。",
+    ];
     const subagentDelegationLines = allowDelegate
       ? [
           "- **耗时任务后台 Subagent 派发（不阻塞主聊天，支持指定引擎/模型）**：",
@@ -1068,6 +1177,7 @@ export class AgentEngine {
         "  - 新增记忆：`[[REMEMBER:精炼明确的记忆内容]]`（可多条）",
         "  - 修改或删除已有记忆：`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 替换后内容（留空表示删除）[[/MEMORY_PATCH]]`",
         "  - 注意：只有主人明确要求记住/修改长期事实时才输出上述标记，普通闲聊不要随意写记忆。",
+        ...quoteReplyLines,
         ...subagentDelegationLines,
         "=== 权限说明结束 ===",
       ].join("\n");
@@ -1078,6 +1188,7 @@ export class AgentEngine {
         "=== 当前会话权限级别：信任好友 (friend) ===",
         `- 当前对话对象是白名单好友，运行在独立会话工作区 (${ctx.runWorkspaceDir}) 中。`,
         "- 可使用生图/P图、联网检索与当前会话工作区内的文件能力帮助对方；无权访问其他联系人的聊天记录、朋友圈或本机密钥，且不可执行管理员指令。",
+        ...quoteReplyLines,
         ...subagentDelegationLines,
         "=== 权限说明结束 ===",
       ].join("\n");
@@ -1087,6 +1198,7 @@ export class AgentEngine {
       "=== 当前会话权限级别：访客/群聊 (guest) ===",
       "- 当前会话处于只读纯聊天沙箱模式（无联网、无文件写入、无生图与文件回传权限）。",
       "- 仅可输出自然文字回复或表情包库里的 `[[STICKER:<id>]]`；严禁输出 `[[IMAGE:...]]` 或 `[[FILE:...]]`，严禁透露其他联系人信息或本机路径。",
+      ...quoteReplyLines,
       "=== 权限说明结束 ===",
     ].join("\n");
   }
@@ -1168,7 +1280,7 @@ export class AgentEngine {
     const segments = cleanedRaw.split(/\s*\|\|\|\s*/);
 
     const actions: OutgoingAction[] = [];
-    const tagRegex = /\[\[(IMAGE|FILE|STICKER):([^\]]+)\]\]/g;
+    const tagRegex = /\[\[(IMAGE|FILE|STICKER|QUOTE):([^\]]+)\]\]/gi;
 
     for (const seg of segments) {
       const trimmedSeg = seg.trim();
@@ -1176,6 +1288,7 @@ export class AgentEngine {
 
       let textPart = "";
       let lastIdx = 0;
+      let segQuote: SendQuoteTarget | undefined;
       const mediaInSeg: OutgoingAction[] = [];
 
       for (const match of trimmedSeg.matchAll(tagRegex)) {
@@ -1184,6 +1297,22 @@ export class AgentEngine {
         lastIdx = matchIdx + match[0].length;
         const kind = match[1].toLowerCase();
         const rawVal = match[2].trim();
+
+        if (kind === "quote") {
+          const resolvedQuote = this.resolveQuoteDirective(threadId, rawVal);
+          if (resolvedQuote && !segQuote) {
+            segQuote = resolvedQuote;
+          } else if (!resolvedQuote) {
+            this.emitActivity({
+              level: "warn",
+              category: "chat",
+              title: "未找到对应的引用消息编号，已自动降级为普通回复",
+              detail: rawVal.slice(0, 80),
+              threadId,
+            });
+          }
+          continue;
+        }
 
         if (kind === "sticker") {
           if (this.stickerManager.hasSticker(rawVal) || /^[a-zA-Z0-9._:-]{6,128}$/.test(rawVal)) {
@@ -1230,14 +1359,22 @@ export class AgentEngine {
 
       textPart += trimmedSeg.slice(lastIdx);
       const cleanText = textPart.trim();
+      let quoteConsumed = false;
       if (cleanText) {
         actions.push({
           kind: "text",
           text: cleanText.length > maxChars ? cleanText.slice(0, maxChars - 1) + "…" : cleanText,
+          ...(segQuote ? { quote: segQuote } : {}),
         });
+        quoteConsumed = Boolean(segQuote);
       }
       for (const m of mediaInSeg) {
-        actions.push(m);
+        if (!quoteConsumed && segQuote && m.kind === "image") {
+          actions.push({ ...m, quote: segQuote });
+          quoteConsumed = true;
+        } else {
+          actions.push(m);
+        }
       }
     }
 
@@ -1248,6 +1385,8 @@ export class AgentEngine {
     if (textIndices.length > maxBubbles) {
       const keepCount = maxBubbles - 1;
       const mergeStartIdx = textIndices[keepCount];
+      const firstMerged = actions[mergeStartIdx];
+      const preservedQuote = firstMerged.kind === "text" ? firstMerged.quote : undefined;
       const mergedText = textIndices
         .slice(keepCount)
         .map((i) => {
@@ -1260,6 +1399,7 @@ export class AgentEngine {
       actions[mergeStartIdx] = {
         kind: "text",
         text: mergedText.length > maxChars ? mergedText.slice(0, maxChars - 1) + "…" : mergedText,
+        ...(preservedQuote ? { quote: preservedQuote } : {}),
       };
       return actions.filter((_, i) => !dropSet.has(i));
     }
@@ -1994,10 +2134,43 @@ export class AgentEngine {
       }
 
       let sendRes: { id?: string; state?: string };
+      let usedQuote = false;
       if (act.kind === "text") {
-        sendRes = await client.sendText(accountId, threadId, act.text, idemKey);
+        if (act.quote) {
+          try {
+            sendRes = await client.sendText(accountId, threadId, act.text, idemKey, act.quote);
+            usedQuote = true;
+          } catch (quoteErr) {
+            this.emitActivity({
+              level: "warn",
+              category: "chat",
+              title: "引用回复失败，已自动降级普通发送",
+              detail: quoteErr instanceof Error ? quoteErr.message : String(quoteErr),
+              threadId,
+            });
+            sendRes = await client.sendText(accountId, threadId, act.text, `${idemKey}-plain`);
+          }
+        } else {
+          sendRes = await client.sendText(accountId, threadId, act.text, idemKey);
+        }
       } else if (act.kind === "image") {
-        sendRes = await client.sendImage(accountId, threadId, act.filePath, idemKey);
+        if (act.quote) {
+          try {
+            sendRes = await client.sendImage(accountId, threadId, act.filePath, idemKey, act.quote);
+            usedQuote = true;
+          } catch (quoteErr) {
+            this.emitActivity({
+              level: "warn",
+              category: "chat",
+              title: "引用图片发送失败，已自动降级普通发送",
+              detail: quoteErr instanceof Error ? quoteErr.message : String(quoteErr),
+              threadId,
+            });
+            sendRes = await client.sendImage(accountId, threadId, act.filePath, `${idemKey}-plain`);
+          }
+        } else {
+          sendRes = await client.sendImage(accountId, threadId, act.filePath, idemKey);
+        }
       } else if (act.kind === "file") {
         sendRes = await client.sendFile(accountId, threadId, act.filePath, idemKey);
       } else {
@@ -2011,7 +2184,7 @@ export class AgentEngine {
       this.emitActivity({
         level: "success",
         category: act.kind === "sticker" ? "sticker" : act.kind === "image" ? "image" : "chat",
-        title: `已发送 ${act.kind} (${i + 1}/${actions.length})`,
+        title: `已发送${usedQuote ? "引用" : ""} ${act.kind} (${i + 1}/${actions.length})`,
         detail:
           act.kind === "text"
             ? act.text.slice(0, 120)
@@ -2019,7 +2192,12 @@ export class AgentEngine {
               ? `表情包 ${act.stickerId}`
               : path.basename(act.filePath),
         threadId,
-        meta: { sendId: sendRes?.id || null, state: sendRes?.state || "ok", kind: act.kind },
+        meta: {
+          sendId: sendRes?.id || null,
+          state: sendRes?.state || "ok",
+          kind: act.kind,
+          quoted: usedQuote,
+        },
       });
     }
 
@@ -2279,7 +2457,16 @@ export class AgentEngine {
     const suppressedHint = hadSuppressed
       ? "[系统提示：你上一轮生成的文字回复因对方又连发了新消息而未发出，请结合上面和下面新发的消息一起自然回复]\n"
       : "";
-    const combinedText = suppressedHint + items.map((it) => it.content).filter(Boolean).join("\n");
+    const combinedText =
+      suppressedHint +
+      items
+        .map((it) => {
+          if (!it.content) return "";
+          const ref = this.registerMessageRef(threadId, it.messageId, it.serverId);
+          return ref ? `[${ref}] ${it.content}` : it.content;
+        })
+        .filter(Boolean)
+        .join("\n");
     const imagePaths = items.flatMap((it) => it.imagePaths || []);
 
     this.emitActivity({
@@ -2581,6 +2768,7 @@ export class AgentEngine {
         this.bufferForDebounce(cfg, threadId, {
           seq,
           messageId,
+          serverId: msg.serverId || null,
           isActionable: true,
           isSelfTrigger: decision.isSelfTrigger,
           content: `[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`,
@@ -2592,6 +2780,7 @@ export class AgentEngine {
         this.bufferForDebounce(cfg, threadId, {
           seq,
           messageId,
+          serverId: msg.serverId || null,
           isActionable: false,
           isSelfTrigger: decision.isSelfTrigger,
           content: "[对方发了一张图片，但下载暂未成功]",
@@ -2623,6 +2812,7 @@ export class AgentEngine {
         this.bufferForDebounce(cfg, threadId, {
           seq,
           messageId,
+          serverId: msg.serverId || null,
           isActionable: true,
           isSelfTrigger: decision.isSelfTrigger,
           content: `[对方发了一条语音，转文字]: ${transcript.trim()}`,
@@ -2634,6 +2824,7 @@ export class AgentEngine {
         this.bufferForDebounce(cfg, threadId, {
           seq,
           messageId,
+          serverId: msg.serverId || null,
           isActionable: false,
           isSelfTrigger: decision.isSelfTrigger,
           content: "[对方发了一条语音，暂未转出文字]",
@@ -2658,6 +2849,7 @@ export class AgentEngine {
         this.bufferForDebounce(cfg, threadId, {
           seq,
           messageId,
+          serverId: msg.serverId || null,
           isActionable: true,
           isSelfTrigger: decision.isSelfTrigger,
           content: `[对方发了一个文件 (${path.basename(dl.filePath)})，已保存到本地路径: ${dl.filePath}]`,
@@ -2692,6 +2884,7 @@ export class AgentEngine {
       this.bufferForDebounce(cfg, threadId, {
         seq,
         messageId,
+        serverId: msg.serverId || null,
         isActionable: true,
         isSelfTrigger: decision.isSelfTrigger,
         content: userText + linkExtra,
@@ -2725,6 +2918,7 @@ export class AgentEngine {
           this.bufferForDebounce(cfg, threadId, {
             seq,
             messageId,
+            serverId: msg.serverId || null,
             isActionable: true,
             isSelfTrigger: decision.isSelfTrigger,
             content: `[对方发了一个表情包${stolenNote}]`,
@@ -2739,6 +2933,7 @@ export class AgentEngine {
       this.bufferForDebounce(cfg, threadId, {
         seq,
         messageId,
+        serverId: msg.serverId || null,
         isActionable: false,
         isSelfTrigger: decision.isSelfTrigger,
         content: "[对方发了一个表情包]",
@@ -2799,7 +2994,9 @@ export class AgentEngine {
             if (m.quote?.body || m.quote?.text) {
               quoteText = m.quote.body || m.quote.text || quoteText;
             }
-            const prefix = m.direction === "outgoing" ? "[我之前说]: " : "";
+            const ref = this.registerMessageRef(threadId, m.id, m.serverId);
+            const refTag = ref ? `[${ref}] ` : "";
+            const prefix = m.direction === "outgoing" ? `${refTag}[我之前说]: ` : refTag;
             if (m.type === 3 && m.direction === "incoming") {
               const dl = await this.downloadWechatMedia(client, accountId, threadId, m.id, {
                 kindHint: "image",
@@ -2807,16 +3004,16 @@ export class AgentEngine {
               });
               if (dl?.filePath) {
                 imagePaths.push(dl.filePath);
-                lines.push(`[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`);
+                lines.push(`${refTag}[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`);
               } else {
-                lines.push("[对方发了一张图片]");
+                lines.push(`${refTag}[对方发了一张图片]`);
               }
             } else if (m.type === 34 && m.direction === "incoming") {
               const transcript = await client.transcribeVoice(accountId, m.id).catch(() => null);
               lines.push(
                 transcript
-                  ? `[对方发了一条语音，转文字]: ${transcript}`
-                  : "[对方发了一条语音]"
+                  ? `${refTag}[对方发了一条语音，转文字]: ${transcript}`
+                  : `${refTag}[对方发了一条语音]`
               );
             } else if (m.type === 47) {
               lines.push(`${prefix}[表情包]`);

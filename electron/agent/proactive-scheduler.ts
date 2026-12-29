@@ -1,5 +1,10 @@
 import path from "node:path";
-import type { ActivityEvent, AgentConfig, ProactiveConfig } from "../../shared/types.js";
+import type {
+  ActivityEvent,
+  AgentConfig,
+  ProactiveConfig,
+  SendQuoteTarget,
+} from "../../shared/types.js";
 import type { IHubManager } from "../wechat/interface.js";
 import {
   createActivityEvent,
@@ -11,8 +16,8 @@ import {
 } from "./memory-manager.js";
 
 export type OutgoingAction =
-  | { kind: "text"; text: string }
-  | { kind: "image"; filePath: string }
+  | { kind: "text"; text: string; quote?: SendQuoteTarget }
+  | { kind: "image"; filePath: string; quote?: SendQuoteTarget }
   | { kind: "file"; filePath: string }
   | { kind: "sticker"; stickerId: string };
 
@@ -61,8 +66,9 @@ export interface ProactiveSchedulerOptions {
 export function formatActionsPreview(actions: OutgoingAction[], maxLen = 160): string {
   const joined = actions
     .map((a) => {
-      if (a.kind === "text") return a.text;
+      if (a.kind === "text") return a.quote ? `[引用] ${a.text}` : a.text;
       if (a.kind === "sticker") return `[sticker:${a.stickerId}]`;
+      if (a.kind === "image" && a.quote) return `[引用][image:${path.basename(a.filePath)}]`;
       return `[${a.kind}:${path.basename(a.filePath)}]`;
     })
     .join(" ||| ");

@@ -75,6 +75,12 @@ export interface WeChatContact {
   alias?: string | null;
 }
 
+export interface SendQuoteTarget {
+  messageId?: string;
+  serverId?: string;
+  quoteText?: string;
+}
+
 export interface WeChatMessage {
   id: string;
   threadId: string;
@@ -363,10 +369,15 @@ export interface StudioApi {
   transcribeMessageVoice: (
     messageId: string
   ) => Promise<{ ok: boolean; text?: string; error?: string }>;
-  sendText: (threadId: string, text: string) => Promise<{ ok: boolean; id?: string }>;
+  sendText: (
+    threadId: string,
+    text: string,
+    quote?: SendQuoteTarget
+  ) => Promise<{ ok: boolean; id?: string }>;
   sendImageFile: (
     threadId: string,
-    filePath?: string
+    filePath?: string,
+    quote?: SendQuoteTarget
   ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
   sendAttachmentFile: (
     threadId: string,
@@ -375,7 +386,8 @@ export interface StudioApi {
   sendClipboardImage: (
     threadId: string,
     dataUrl: string,
-    filename?: string
+    filename?: string,
+    quote?: SendQuoteTarget
   ) => Promise<{ ok: boolean; error?: string }>;
   sendSticker: (threadId: string, stickerId: string) => Promise<{ ok: boolean; id?: string }>;
   generateReplyOnce: (threadId: string, promptOverride?: string) => Promise<{ ok: boolean; reply?: string; error?: string }>;

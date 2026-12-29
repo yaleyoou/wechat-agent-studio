@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type {
   QrLoginOperation,
+  SendQuoteTarget,
   WeChatAccount,
   WeChatChat,
   WeChatContact,
@@ -822,8 +823,25 @@ export class WeChatClient implements IWeChatClient {
     accountId: string,
     threadId: string,
     text: string,
-    idempotencyKey: string
+    idempotencyKey: string,
+    quote?: SendQuoteTarget
   ): Promise<{ id?: string; state?: string }> {
+    const quoteMsgId = quote?.messageId?.trim();
+    const quoteSrvId = quote?.serverId?.trim();
+    const quoteSubstr = quote?.quoteText?.trim();
+    if (quoteMsgId || quoteSrvId) {
+      const args = ["messages", "send", threadId, "--text", text];
+      if (quoteMsgId) args.push("--quote-message-id", quoteMsgId);
+      if (quoteSrvId) args.push("--quote-server-id", quoteSrvId);
+      if (quoteSubstr) args.push("--quote-text", quoteSubstr);
+      args.push("--wait", "30", "--idempotency-key", idempotencyKey);
+      const res = await this.runWxJson(accountId, args, 45_000);
+      return {
+        ...(typeof res.id === "string" ? { id: res.id } : {}),
+        ...(typeof res.state === "string" ? { state: res.state } : {}),
+      };
+    }
+
     const res = await this.requestJson<Record<string, unknown>>(
       "POST",
       `/v1/accounts/${enc(accountId)}/sends`,
@@ -842,13 +860,18 @@ export class WeChatClient implements IWeChatClient {
     accountId: string,
     threadId: string,
     filePath: string,
-    idempotencyKey: string
+    idempotencyKey: string,
+    quote?: SendQuoteTarget
   ): Promise<{ id?: string; state?: string }> {
-    const res = await this.runWxJson(
-      accountId,
-      ["messages", "send", threadId, "--image", filePath, "--wait", "120", "--idempotency-key", idempotencyKey],
-      130_000
-    );
+    const args = ["messages", "send", threadId, "--image", filePath];
+    const quoteMsgId = quote?.messageId?.trim();
+    const quoteSrvId = quote?.serverId?.trim();
+    const quoteSubstr = quote?.quoteText?.trim();
+    if (quoteMsgId) args.push("--quote-message-id", quoteMsgId);
+    if (quoteSrvId) args.push("--quote-server-id", quoteSrvId);
+    if (quoteSubstr) args.push("--quote-text", quoteSubstr);
+    args.push("--wait", "120", "--idempotency-key", idempotencyKey);
+    const res = await this.runWxJson(accountId, args, 130_000);
     return {
       ...(typeof res.id === "string" ? { id: res.id } : {}),
       ...(typeof res.state === "string" ? { state: res.state } : {}),

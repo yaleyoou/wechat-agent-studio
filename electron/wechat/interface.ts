@@ -2,6 +2,7 @@ import type {
   HubConfig,
   HubStatus,
   QrLoginOperation,
+  SendQuoteTarget,
   WeChatAccount,
   WeChatChat,
   WeChatContact,
@@ -52,8 +53,20 @@ export interface IWeChatClient {
     opts?: { limit?: number; cursor?: string | null; search?: string }
   ): Promise<{ items: WeChatMessage[]; nextCursor: string | null }>;
   getMessage(accountId: string, messageId: string): Promise<WeChatMessage>;
-  sendText(accountId: string, threadId: string, text: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
-  sendImage(accountId: string, threadId: string, filePath: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
+  sendText(
+    accountId: string,
+    threadId: string,
+    text: string,
+    idempotencyKey: string,
+    quote?: SendQuoteTarget
+  ): Promise<{ id?: string; state?: string }>;
+  sendImage(
+    accountId: string,
+    threadId: string,
+    filePath: string,
+    idempotencyKey: string,
+    quote?: SendQuoteTarget
+  ): Promise<{ id?: string; state?: string }>;
   sendFile(accountId: string, threadId: string, filePath: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
   markChatRead(accountId: string, threadId: string): Promise<void>;
   downloadMessageMedia(

@@ -846,39 +846,79 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle("studio:sendText", async (_e, threadId: string, text: string) => {
-    const { client, accountId } = requireClientAndAccount();
-    const res = await client.sendText(accountId, threadId, text, `studio-manual-${randomUUID()}`);
-    void client.markChatRead(accountId, threadId).catch(() => {});
-    applyManualSendAutoPause(threadId);
-    emitActivity("success", "chat", "手动发送消息", text.slice(0, 60), { threadId });
-    return { ok: true, id: res.id };
-  });
-
-  ipcMain.handle("studio:sendImageFile", async (_e, threadId: string, filePath?: string) => {
-    try {
+  ipcMain.handle(
+    "studio:sendText",
+    async (
+      _e,
+      threadId: string,
+      text: string,
+      quote?: { messageId?: string; serverId?: string; quoteText?: string }
+    ) => {
       const { client, accountId } = requireClientAndAccount();
-      let targetPath = (filePath || "").trim();
-      if (!targetPath) {
-        const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
-          title: "选择要发送的图片",
-          properties: ["openFile"],
-          filters: [{ name: "图片文件", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }],
-        });
-        if (picked.canceled || !picked.filePaths[0]) {
-          return { ok: false, canceled: true };
-        }
-        targetPath = picked.filePaths[0];
-      }
-      await client.sendImage(accountId, threadId, targetPath, `studio-img-${randomUUID()}`);
+      const res = await client.sendText(
+        accountId,
+        threadId,
+        text,
+        `studio-manual-${randomUUID()}`,
+        quote
+      );
       void client.markChatRead(accountId, threadId).catch(() => {});
       applyManualSendAutoPause(threadId);
-      emitActivity("success", "chat", "手动发送图片", path.basename(targetPath), { threadId });
-      return { ok: true, filePath: targetPath };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      emitActivity(
+        "success",
+        "chat",
+        quote?.messageId || quote?.serverId ? "手动引用回复消息" : "手动发送消息",
+        text.slice(0, 60),
+        { threadId }
+      );
+      return { ok: true, id: res.id };
     }
-  });
+  );
+
+  ipcMain.handle(
+    "studio:sendImageFile",
+    async (
+      _e,
+      threadId: string,
+      filePath?: string,
+      quote?: { messageId?: string; serverId?: string; quoteText?: string }
+    ) => {
+      try {
+        const { client, accountId } = requireClientAndAccount();
+        let targetPath = (filePath || "").trim();
+        if (!targetPath) {
+          const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+            title: "选择要发送的图片",
+            properties: ["openFile"],
+            filters: [{ name: "图片文件", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }],
+          });
+          if (picked.canceled || !picked.filePaths[0]) {
+            return { ok: false, canceled: true };
+          }
+          targetPath = picked.filePaths[0];
+        }
+        await client.sendImage(
+          accountId,
+          threadId,
+          targetPath,
+          `studio-img-${randomUUID()}`,
+          quote
+        );
+        void client.markChatRead(accountId, threadId).catch(() => {});
+        applyManualSendAutoPause(threadId);
+        emitActivity(
+          "success",
+          "chat",
+          quote?.messageId || quote?.serverId ? "手动引用发送图片" : "手动发送图片",
+          path.basename(targetPath),
+          { threadId }
+        );
+        return { ok: true, filePath: targetPath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
 
   ipcMain.handle("studio:sendAttachmentFile", async (_e, threadId: string, filePath?: string) => {
     try {
@@ -906,7 +946,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     "studio:sendClipboardImage",
-    async (_e, threadId: string, dataUrl: string, filename?: string) => {
+    async (
+      _e,
+      threadId: string,
+      dataUrl: string,
+      filename?: string,
+      quote?: { messageId?: string; serverId?: string; quoteText?: string }
+    ) => {
       try {
         const { client, accountId } = requireClientAndAccount();
         const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl || "");
@@ -924,7 +970,13 @@ function registerIpcHandlers(): void {
         const base = (filename || `paste-${Date.now()}`).replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.[^.]+$/, "");
         const outPath = path.join(dir, `${base}-${Date.now()}${ext}`);
         fs.writeFileSync(outPath, buf, { mode: 0o600 });
-        await client.sendImage(accountId, threadId, outPath, `studio-paste-${randomUUID()}`);
+        await client.sendImage(
+          accountId,
+          threadId,
+          outPath,
+          `studio-paste-${randomUUID()}`,
+          quote
+        );
         void client.markChatRead(accountId, threadId).catch(() => {});
         applyManualSendAutoPause(threadId);
         emitActivity("success", "chat", "发送剪贴板截图", path.basename(outPath), { threadId });

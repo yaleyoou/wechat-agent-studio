@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  CornerUpLeft,
   Cpu,
   Crown,
   FileText,
@@ -452,6 +453,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [threadSearchFilterOnly, setThreadSearchFilterOnly] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  // Manual quote reply target in composer
+  const [replyQuote, setReplyQuote] = useState<{
+    messageId: string;
+    serverId?: string | null;
+    senderName: string;
+    preview: string;
+  } | null>(null);
 
   // Rename Chat Modal state
   const [renameTarget, setRenameTarget] = useState<{
@@ -1078,6 +1087,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setPauseMenu(null);
     setOverrideMenu(null);
     setPendingPasteImage(null);
+    setReplyQuote(null);
     setThreadSearchOpen(false);
     setThreadSearchQuery("");
     setThreadSearchFilterOnly(false);
@@ -1308,9 +1318,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
     setSending(true);
     try {
-      const res = await window.studio.sendText(selectedChat.id, text);
+      const quotePayload = replyQuote
+        ? {
+            messageId: replyQuote.messageId,
+            ...(replyQuote.serverId ? { serverId: replyQuote.serverId } : {}),
+          }
+        : undefined;
+      const res = await window.studio.sendText(selectedChat.id, text, quotePayload);
       if (res.ok) {
         if (overrideText === undefined) setComposerText("");
+        setReplyQuote(null);
         setAiPreview(null);
         await loadMessages(selectedChat.id, true);
       } else {
@@ -1331,9 +1348,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
     setSendingMedia(true);
     try {
-      const res = await window.studio.sendImageFile(selectedChat.id);
+      const quotePayload = replyQuote
+        ? {
+            messageId: replyQuote.messageId,
+            ...(replyQuote.serverId ? { serverId: replyQuote.serverId } : {}),
+          }
+        : undefined;
+      const res = await window.studio.sendImageFile(selectedChat.id, undefined, quotePayload);
       if (res.canceled) return;
       if (res.ok) {
+        setReplyQuote(null);
         onNotify("success", "图片已发送");
         await loadMessages(selectedChat.id, true);
         void onRefreshChats();
@@ -1428,13 +1452,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
     setSendingPasteImage(true);
     try {
+      const quotePayload = replyQuote
+        ? {
+            messageId: replyQuote.messageId,
+            ...(replyQuote.serverId ? { serverId: replyQuote.serverId } : {}),
+          }
+        : undefined;
       const res = await window.studio.sendClipboardImage(
         selectedChat.id,
         pendingPasteImage.dataUrl,
         pendingPasteImage.filename,
+        quotePayload,
       );
       if (res.ok) {
         setPendingPasteImage(null);
+        setReplyQuote(null);
         onNotify("success", "截图已发送");
         await loadMessages(selectedChat.id, true);
         void onRefreshChats();
@@ -2390,32 +2422,58 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   });
                   const quoteText = msg.quote?.body || msg.quote?.text;
 
+                  const senderLabel = outgoing
+                    ? activeAccount?.alias || "YxY"
+                    : selectedChat.kind === "group"
+                      ? msg.senderName || msg.senderId || "群成员"
+                      : getDisplayName(selectedChat.id, msg.senderName || selectedChat.displayName);
+                  const quotePreviewText =
+                    msg.body?.trim() ||
+                    (previewKind === "sticker"
+                      ? "[表情包]"
+                      : previewKind === "image"
+                        ? "[图片]"
+                        : voiceMsg
+                          ? voiceState?.text || "[语音]"
+                          : msg.link?.title || "[消息]");
+
                   return (
                     <div
                       key={msg.id}
                       ref={(el) => {
                         messageRefs.current[msg.id] = el;
                       }}
-                      className={`flex flex-col animate-fade-up ${
+                      className={`group/msg flex flex-col animate-fade-up ${
                         outgoing ? "items-end" : "items-start"
                       }`}
                     >
-                      {/* Sender Name & Timestamp */}
+                      {/* Sender Name, Timestamp & Hover Quote Action */}
                       <div
                         className={`flex items-center gap-2 mb-1 px-1 text-[11px] text-faint ${
                           outgoing ? "flex-row-reverse" : "flex-row"
                         }`}
                       >
-                        <span className="font-medium text-muted">
-                          {outgoing
-                            ? activeAccount?.alias || "YxY"
-                            : selectedChat.kind === "group"
-                              ? msg.senderName || msg.senderId || "群成员"
-                              : getDisplayName(selectedChat.id, msg.senderName || selectedChat.displayName)}
-                        </span>
+                        <span className="font-medium text-muted">{senderLabel}</span>
                         <span className="font-mono text-[10.5px]">
                           {formatShortTime(msg.createdAt)}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyQuote({
+                              messageId: msg.id,
+                              serverId: msg.serverId || null,
+                              senderName: senderLabel,
+                              preview: quotePreviewText.slice(0, 120),
+                            });
+                            composerRef.current?.focus();
+                          }}
+                          className="opacity-0 group-hover/msg:opacity-100 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-2 hover:bg-surface-3 border border-hairline text-[10.5px] text-muted hover:text-primary transition-opacity"
+                          title="引用这条消息回复"
+                        >
+                          <CornerUpLeft className="w-2.5 h-2.5" />
+                          <span>引用</span>
+                        </button>
                       </div>
 
                       {/* Chat Bubble */}
@@ -2715,6 +2773,28 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
               {/* Rounded Composer Card */}
               <div className="rounded-2xl bg-surface border border-strong focus-within:border-indigo-500/60 focus-within:ring-2 focus-within:ring-indigo-500/15 transition-all shadow-sm overflow-hidden">
+                {/* Active Quote Reply Preview Bar */}
+                {replyQuote && (
+                  <div className="px-3.5 py-2 border-b border-hairline bg-indigo-500/[0.06] flex items-center justify-between gap-2 animate-fade-up">
+                    <div className="flex items-center gap-2 min-w-0 text-[12px]">
+                      <CornerUpLeft className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span className="text-muted shrink-0">引用</span>
+                      <span className="font-medium text-secondary shrink-0">
+                        {replyQuote.senderName}:
+                      </span>
+                      <span className="text-primary truncate">{replyQuote.preview}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReplyQuote(null)}
+                      className="text-faint hover:text-primary p-0.5 rounded shrink-0"
+                      title="取消引用 (Esc)"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {/* Pending Clipboard Screenshot Preview Bar */}
                 {pendingPasteImage && (
                   <div className="px-3.5 py-2.5 border-b border-hairline bg-surface-2/60 flex items-center justify-between gap-3 animate-fade-up">
@@ -2767,6 +2847,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   onChange={(e) => setComposerText(e.target.value)}
                   onPaste={handleComposerPaste}
                   onKeyDown={(e) => {
+                    if (e.key === "Escape" && replyQuote) {
+                      e.preventDefault();
+                      setReplyQuote(null);
+                      return;
+                    }
                     if (
                       e.key === "Enter" &&
                       !e.shiftKey &&

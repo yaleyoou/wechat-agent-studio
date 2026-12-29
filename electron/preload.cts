@@ -58,13 +58,24 @@ const api: StudioApi = {
   ) => ipcRenderer.invoke("studio:getMessageMediaPreview", threadId, messageId, kindHint),
   transcribeMessageVoice: (messageId: string) =>
     ipcRenderer.invoke("studio:transcribeMessageVoice", messageId),
-  sendText: (threadId: string, text: string) => ipcRenderer.invoke("studio:sendText", threadId, text),
-  sendImageFile: (threadId: string, filePath?: string) =>
-    ipcRenderer.invoke("studio:sendImageFile", threadId, filePath),
+  sendText: (
+    threadId: string,
+    text: string,
+    quote?: { messageId?: string; serverId?: string; quoteText?: string }
+  ) => ipcRenderer.invoke("studio:sendText", threadId, text, quote),
+  sendImageFile: (
+    threadId: string,
+    filePath?: string,
+    quote?: { messageId?: string; serverId?: string; quoteText?: string }
+  ) => ipcRenderer.invoke("studio:sendImageFile", threadId, filePath, quote),
   sendAttachmentFile: (threadId: string, filePath?: string) =>
     ipcRenderer.invoke("studio:sendAttachmentFile", threadId, filePath),
-  sendClipboardImage: (threadId: string, dataUrl: string, filename?: string) =>
-    ipcRenderer.invoke("studio:sendClipboardImage", threadId, dataUrl, filename),
+  sendClipboardImage: (
+    threadId: string,
+    dataUrl: string,
+    filename?: string,
+    quote?: { messageId?: string; serverId?: string; quoteText?: string }
+  ) => ipcRenderer.invoke("studio:sendClipboardImage", threadId, dataUrl, filename, quote),
   sendSticker: (threadId: string, stickerId: string) =>
     ipcRenderer.invoke("studio:sendSticker", threadId, stickerId),
   generateReplyOnce: (threadId: string, promptOverride?: string) =>
