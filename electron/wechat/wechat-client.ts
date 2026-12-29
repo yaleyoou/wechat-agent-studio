@@ -827,6 +827,85 @@ export class WeChatClient implements IWeChatClient {
     return out;
   }
 
+  async downloadContactAvatar(
+    accountId: string,
+    contactId: string,
+    outputPath: string,
+    refresh = false
+  ): Promise<{ ok: boolean; filePath?: string; errorReason?: string }> {
+    const cleanId = contactId.trim();
+    if (!cleanId) {
+      return { ok: false, errorReason: "empty_contact_id" };
+    }
+    const resolvedOut = path.resolve(outputPath);
+    fs.mkdirSync(path.dirname(resolvedOut), { recursive: true, mode: 0o700 });
+    const tmpPath = `${resolvedOut}.${process.pid}.${Date.now()}.tmp`;
+
+    const cleanupTmp = () => {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    };
+
+    const readCachedFromHub = async (): Promise<{ ok: boolean; notCached?: boolean; error?: string }> => {
+      cleanupTmp();
+      try {
+        await this.runWxJson(accountId, ["contacts", "avatar", cleanId, "--output", tmpPath], 15_000);
+        if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
+          fs.renameSync(tmpPath, resolvedOut);
+          return { ok: true };
+        }
+        cleanupTmp();
+        return { ok: false, error: "empty_avatar_file" };
+      } catch (err) {
+        cleanupTmp();
+        const msg = err instanceof Error ? err.message : String(err);
+        const notCached =
+          msg.includes("media_not_cached") ||
+          msg.includes("404") ||
+          msg.toLowerCase().includes("not found");
+        return { ok: false, notCached, error: msg };
+      }
+    };
+
+    if (!refresh) {
+      const fast = await readCachedFromHub();
+      if (fast.ok) {
+        return { ok: true, filePath: resolvedOut };
+      }
+      if (!fast.notCached) {
+        return { ok: false, errorReason: fast.error || "avatar_read_failed" };
+      }
+    }
+
+    try {
+      const refreshRes = await this.runWxJson(
+        accountId,
+        ["contacts", "avatar", cleanId, "--refresh", "--wait", "20"],
+        26_000
+      );
+      if (refreshRes && typeof refreshRes === "object") {
+        const state = String((refreshRes as Record<string, unknown>).state ?? "");
+        if (state === "failed" || state === "cancelled" || state === "canceled") {
+          return { ok: false, errorReason: `avatar_refresh_${state}` };
+        }
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        errorReason: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const afterRefresh = await readCachedFromHub();
+    if (afterRefresh.ok) {
+      return { ok: true, filePath: resolvedOut };
+    }
+    return { ok: false, errorReason: afterRefresh.error || "avatar_unavailable" };
+  }
+
   async setWeChatRemark(accountId: string, threadId: string, remark: string): Promise<void> {
     const id = threadId.trim();
     const clean = remark.trim();

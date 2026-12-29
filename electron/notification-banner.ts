@@ -86,6 +86,17 @@ const BANNER_HTML = `<!doctype html>
     flex-shrink: 0;
     box-shadow: 0 4px 12px rgba(16, 185, 129, 0.32);
   }
+  .avatar.has-photo {
+    background: rgba(128, 128, 140, 0.16);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+  }
+  .avatar-img {
+    display: none;
+    width: 100%;
+    height: 100%;
+    border-radius: 12px;
+    object-fit: cover;
+  }
   .dot {
     position: absolute;
     right: -2px;
@@ -186,7 +197,8 @@ const BANNER_HTML = `<!doctype html>
 <body class="dark">
   <div class="wrap">
     <div id="card" class="card" role="button" tabindex="0">
-      <div class="avatar">
+      <div id="avatarBox" class="avatar">
+        <img id="avatarImg" class="avatar-img" alt="" />
         <span id="initial">微</span>
         <span class="dot"></span>
       </div>
@@ -212,6 +224,8 @@ const BANNER_HTML = `<!doctype html>
     const tagEl = document.getElementById("tag");
     const previewEl = document.getElementById("preview");
     const initialEl = document.getElementById("initial");
+    const avatarBox = document.getElementById("avatarBox");
+    const avatarImg = document.getElementById("avatarImg");
 
     card.addEventListener("click", () => {
       window.location.href = "https://studio-banner.local/open";
@@ -231,6 +245,17 @@ const BANNER_HTML = `<!doctype html>
       tagEl.textContent = data.tag || "微信";
       previewEl.textContent = data.preview || "[新消息]";
       initialEl.textContent = data.initial || "微";
+      if (data.avatarDataUrl) {
+        avatarImg.src = data.avatarDataUrl;
+        avatarImg.style.display = "block";
+        initialEl.style.display = "none";
+        avatarBox.classList.add("has-photo");
+      } else {
+        avatarImg.removeAttribute("src");
+        avatarImg.style.display = "none";
+        initialEl.style.display = "";
+        avatarBox.classList.remove("has-photo");
+      }
       card.classList.remove("hiding", "visible");
       void card.offsetWidth;
       card.classList.add("visible");
@@ -373,6 +398,7 @@ export class NotificationBanner {
         peerLabel: payload.peerLabel || "微信新消息",
         preview: (payload.preview || "[新消息]").slice(0, 140),
         initial: pickInitial(payload.peerLabel),
+        avatarDataUrl: payload.avatarDataUrl || null,
         tag: payload.isGroup ? "群聊" : "微信",
       };
 

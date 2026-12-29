@@ -24,6 +24,7 @@ import type {
   ThreadRole,
   WeChatChat,
 } from "@shared/types";
+import { ContactAvatar } from "./ContactAvatar";
 
 interface MemoryPersonaPanelProps {
   memoryText: string;
@@ -85,13 +86,6 @@ const PERSON_NOTE_TEMPLATE = [
   "- 饮食或话题雷区：",
   "- 性格特点与相处方式：",
 ].join("\n");
-
-function getInitial(name: string): string {
-  const clean = (name || "?").trim();
-  if (!clean) return "?";
-  const chars = Array.from(clean);
-  return (chars[0] || "?").toUpperCase();
-}
 
 function renderSimpleMarkdown(md: string): React.ReactNode {
   const lines = md.split("\n");
@@ -895,12 +889,20 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                           : "hover:bg-[var(--bg-hover)] text-secondary"
                       }`}
                     >
-                      <div className="relative w-8 h-8 rounded-full bg-surface-2 flex items-center justify-center text-[13px] font-semibold text-secondary shrink-0">
-                        <span>{getInitial(p.label)}</span>
-                        {p.hasContent && (
-                          <span className="absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-sidebar)]" />
-                        )}
-                      </div>
+                      <ContactAvatar
+                        contactId={p.id}
+                        name={p.label}
+                        kind={p.id.endsWith("@chatroom") ? "group" : "direct"}
+                        sizeClass="w-8 h-8"
+                        roundedClass="rounded-full"
+                        singleChar
+                        fallbackClassName="bg-surface-2 text-[13px] font-semibold text-secondary"
+                        badge={
+                          p.hasContent ? (
+                            <span className="absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-sidebar)]" />
+                          ) : undefined
+                        }
+                      />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-1.5">
                           <span className="text-[13px] font-medium text-primary truncate">
@@ -943,18 +945,30 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
               <div className="max-w-[780px] mx-auto px-7 py-6 space-y-5">
                 {/* Identity + Isolation + Session Turn Meter */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <h3 className="text-[16px] font-semibold text-primary truncate">
-                        {selectedPerson.label}
-                      </h3>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--emerald-soft)] text-emerald-tone text-[12px] font-medium">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>仅此会话可见</span>
-                      </span>
-                    </div>
-                    <div className="text-[12px] font-mono text-faint mt-1 truncate">
-                      {selectedPerson.id}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ContactAvatar
+                      contactId={selectedPerson.id}
+                      name={selectedPerson.label}
+                      kind={selectedPerson.id.endsWith("@chatroom") ? "group" : "direct"}
+                      sizeClass="w-11 h-11"
+                      roundedClass="rounded-2xl"
+                      singleChar
+                      eager
+                      fallbackClassName="bg-surface-2 text-[15px] font-semibold text-secondary border border-hairline"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <h3 className="text-[16px] font-semibold text-primary truncate">
+                          {selectedPerson.label}
+                        </h3>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--emerald-soft)] text-emerald-tone text-[12px] font-medium">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>仅此会话可见</span>
+                        </span>
+                      </div>
+                      <div className="text-[12px] font-mono text-faint mt-1 truncate">
+                        {selectedPerson.id}
+                      </div>
                     </div>
                   </div>
 

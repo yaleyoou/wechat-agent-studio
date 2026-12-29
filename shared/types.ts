@@ -396,6 +396,7 @@ export interface IncomingNotificationPayload {
   preview: string;
   isGroup?: boolean;
   whitelisted?: boolean;
+  avatarDataUrl?: string | null;
   ts?: number;
 }
 
@@ -440,6 +441,10 @@ export interface StudioApi {
   // Chats & Messages
   listChats: (limit?: number) => Promise<WeChatChat[]>;
   listContacts: (search?: string) => Promise<WeChatContact[]>;
+  getContactAvatar: (
+    contactId: string,
+    opts?: { refresh?: boolean }
+  ) => Promise<{ ok: boolean; dataUrl?: string; cached?: boolean; error?: string }>;
   renameChat: (
     threadId: string,
     name: string,

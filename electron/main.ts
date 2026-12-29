@@ -372,6 +372,7 @@ function maybeNotifyIncoming(
 
   const payload: IncomingNotificationPayload = {
     ...info,
+    avatarDataUrl: info.avatarDataUrl ?? readCachedContactAvatarDataUrl(info.threadId),
     ts: info.ts || Date.now(),
   };
 
@@ -463,6 +464,57 @@ function mimeFromFilePath(filePath: string): string {
     ".bmp": "image/bmp",
   };
   return map[ext] || "image/png";
+}
+
+const AVATAR_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const AVATAR_FAIL_COOLDOWN_MS = 30 * 60 * 1000; // 30 min cooldown for unavailable avatars
+const AVATAR_SKIP_IDS = new Set([
+  "filehelper",
+  "weixin",
+  "fmessage",
+  "medianote",
+  "newsapp",
+  "mphelper",
+  "qmessage",
+  "tmessage",
+  "floatbottle",
+  "shakeapp",
+  "lbsapp",
+  "weibo",
+  "qqmail",
+  "qqsync",
+  "tucao",
+  "voiceinputapp",
+  "voicevoipapp",
+]);
+
+function isAvatarEligibleContactId(contactId: string): boolean {
+  const id = (contactId || "").trim();
+  if (!id) return false;
+  if (id.endsWith("@chatroom")) return false;
+  if (AVATAR_SKIP_IDS.has(id.toLowerCase())) return false;
+  return true;
+}
+
+function getAvatarCachePath(accountId: string, contactId: string): string {
+  const dir = path.join(store.workspaceDir, "ui-cache", "avatars");
+  const key = createHash("sha256").update(`${accountId}:${contactId}`).digest("hex").slice(0, 24);
+  return path.join(dir, `${key}.jpg`);
+}
+
+function readCachedContactAvatarDataUrl(contactId: string): string | null {
+  try {
+    if (!store || !hubManager || !isAvatarEligibleContactId(contactId)) return null;
+    const accountId = hubManager.getActiveAccountId();
+    if (!accountId) return null;
+    const filePath = getAvatarCachePath(accountId, contactId.trim());
+    if (!fs.existsSync(filePath)) return null;
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size === 0) return null;
+    return readImageDataUrl(filePath);
+  } catch {
+    return null;
+  }
 }
 
 function readImageDataUrl(filePath: string): string | null {
@@ -831,6 +883,113 @@ function registerIpcHandlers(): void {
     if (!client || !accountId) return [];
     return client.listContacts(accountId, search);
   });
+
+  type AvatarResult = { ok: boolean; dataUrl?: string; cached?: boolean; error?: string };
+  const avatarInFlight = new Map<string, Promise<AvatarResult>>();
+  const avatarFailUntil = new Map<string, number>();
+  const avatarQueue: Array<() => void> = [];
+  let avatarActiveJobs = 0;
+  const AVATAR_MAX_CONCURRENCY = 2;
+
+  const scheduleAvatarJob = <T>(fn: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const run = () => {
+        avatarActiveJobs++;
+        fn()
+          .then(resolve, reject)
+          .finally(() => {
+            setTimeout(() => {
+              avatarActiveJobs = Math.max(0, avatarActiveJobs - 1);
+              const next = avatarQueue.shift();
+              if (next) next();
+            }, 220);
+          });
+      };
+      if (avatarActiveJobs < AVATAR_MAX_CONCURRENCY) {
+        run();
+      } else {
+        avatarQueue.push(run);
+      }
+    });
+
+  ipcMain.handle(
+    "studio:getContactAvatar",
+    async (_e, contactId: string, opts?: { refresh?: boolean }): Promise<AvatarResult> => {
+      const cleanId = String(contactId || "").trim();
+      const forceRefresh = Boolean(opts?.refresh);
+      if (!isAvatarEligibleContactId(cleanId)) {
+        return { ok: false, error: "not_applicable" };
+      }
+
+      const client = hubManager.getClient();
+      const accountId = hubManager.getActiveAccountId();
+      if (!client || !accountId) {
+        return { ok: false, error: "hub_unavailable" };
+      }
+
+      const cacheKey = `${accountId}:${cleanId}`;
+      const cachePath = getAvatarCachePath(accountId, cleanId);
+
+      // Instant local disk cache hit (< 7 days old)
+      if (!forceRefresh && fs.existsSync(cachePath)) {
+        try {
+          const st = fs.statSync(cachePath);
+          if (st.isFile() && st.size > 0 && Date.now() - st.mtimeMs < AVATAR_CACHE_TTL_MS) {
+            const dataUrl = readImageDataUrl(cachePath);
+            if (dataUrl) {
+              return { ok: true, dataUrl, cached: true };
+            }
+          }
+        } catch {
+          // Proceed to fetch
+        }
+      }
+
+      // Skip repeatedly hammering unavailable avatars unless user explicitly requested refresh
+      if (!forceRefresh) {
+        const cooldownUntil = avatarFailUntil.get(cacheKey) || 0;
+        if (cooldownUntil > Date.now()) {
+          return { ok: false, error: "cooldown" };
+        }
+      } else {
+        avatarFailUntil.delete(cacheKey);
+      }
+
+      const flightKey = forceRefresh ? `${cacheKey}:refresh` : cacheKey;
+      const existing = avatarInFlight.get(flightKey);
+      if (existing) return existing;
+
+      const task = scheduleAvatarJob(async (): Promise<AvatarResult> => {
+        try {
+          const res = await client.downloadContactAvatar(accountId, cleanId, cachePath, forceRefresh);
+          if (res.ok && res.filePath) {
+            const dataUrl = readImageDataUrl(res.filePath);
+            if (dataUrl) {
+              avatarFailUntil.delete(cacheKey);
+              return { ok: true, dataUrl, cached: false };
+            }
+          }
+          // Fall back to stale cached avatar if refresh failed
+          if (forceRefresh && fs.existsSync(cachePath)) {
+            const stale = readImageDataUrl(cachePath);
+            if (stale) {
+              return { ok: true, dataUrl: stale, cached: true };
+            }
+          }
+          avatarFailUntil.set(cacheKey, Date.now() + AVATAR_FAIL_COOLDOWN_MS);
+          return { ok: false, error: res.errorReason || "unavailable" };
+        } catch (err) {
+          avatarFailUntil.set(cacheKey, Date.now() + AVATAR_FAIL_COOLDOWN_MS);
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          avatarInFlight.delete(flightKey);
+        }
+      });
+
+      avatarInFlight.set(flightKey, task);
+      return task;
+    }
+  );
 
   ipcMain.handle("studio:renameChat", async (_e, threadId: string, name: string, syncToWeChat = false) => {
     const cleanId = String(threadId || "").trim();

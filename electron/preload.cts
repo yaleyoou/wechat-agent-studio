@@ -45,6 +45,8 @@ const api: StudioApi = {
   // Chats & Messages
   listChats: (limit?: number) => ipcRenderer.invoke("studio:listChats", limit),
   listContacts: (search?: string) => ipcRenderer.invoke("studio:listContacts", search),
+  getContactAvatar: (contactId: string, opts?: { refresh?: boolean }) =>
+    ipcRenderer.invoke("studio:getContactAvatar", contactId, opts),
   renameChat: (threadId: string, name: string, syncToWeChat?: boolean) =>
     ipcRenderer.invoke("studio:renameChat", threadId, name, syncToWeChat),
   markChatRead: (threadId: string) => ipcRenderer.invoke("studio:markChatRead", threadId),

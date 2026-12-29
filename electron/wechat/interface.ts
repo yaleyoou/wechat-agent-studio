@@ -56,6 +56,12 @@ export interface IWeChatClient {
   logoutLocal(accountId: string): Promise<void>;
   listChats(accountId: string, limit?: number): Promise<WeChatChat[]>;
   listContacts(accountId: string, search?: string): Promise<WeChatContact[]>;
+  downloadContactAvatar(
+    accountId: string,
+    contactId: string,
+    outputPath: string,
+    refresh?: boolean
+  ): Promise<{ ok: boolean; filePath?: string; errorReason?: string }>;
   setWeChatRemark(accountId: string, threadId: string, remark: string): Promise<void>;
   getChat(accountId: string, threadId: string): Promise<WeChatChat>;
   listMessages(accountId: string, threadId: string, limit?: number): Promise<WeChatMessage[]>;

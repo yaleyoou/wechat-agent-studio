@@ -15,6 +15,7 @@ import { MemoryPersonaPanel } from "./components/MemoryPersonaPanel";
 import { AutomationPanel } from "./components/AutomationPanel";
 import { StickerGallery } from "./components/StickerGallery";
 import { ActivityConsole } from "./components/ActivityConsole";
+import { ContactAvatar } from "./components/ContactAvatar";
 
 type ToastLevel = "info" | "success" | "warn" | "error";
 
@@ -842,7 +843,6 @@ export default function App() {
       {incomingPopups.length > 0 && (
         <div className="fixed top-3.5 right-4 z-[65] flex flex-col gap-2 w-[340px] max-w-[calc(100vw-2rem)] pointer-events-none">
           {incomingPopups.map((item) => {
-            const initial = Array.from((item.peerLabel || "微").trim())[0]?.toUpperCase() || "微";
             return (
               <div
                 key={item.id}
@@ -857,10 +857,20 @@ export default function App() {
                 }}
                 className="pointer-events-auto group flex items-center gap-3 px-3.5 py-3 rounded-2xl bg-surface/95 backdrop-blur-xl border border-strong hover:border-emerald-500/50 shadow-xl cursor-pointer transition-all animate-fade-up"
               >
-                <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-emerald-600 text-white text-[14px] font-semibold flex items-center justify-center shrink-0 shadow-sm">
-                  <span>{initial}</span>
-                  <span className="absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[var(--bg-surface)]" />
-                </div>
+                <ContactAvatar
+                  contactId={item.threadId}
+                  name={item.peerLabel || "微"}
+                  kind={item.isGroup ? "group" : "direct"}
+                  sizeClass="w-9 h-9"
+                  roundedClass="rounded-xl"
+                  singleChar
+                  eager
+                  overrideDataUrl={item.avatarDataUrl}
+                  fallbackClassName="bg-gradient-to-br from-emerald-500 to-emerald-600 text-white text-[14px] font-semibold shadow-sm"
+                  badge={
+                    <span className="absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[var(--bg-surface)]" />
+                  }
+                />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">

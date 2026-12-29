@@ -63,6 +63,7 @@ import type {
 } from "@shared/types";
 import { HARNESS_LABELS } from "./Sidebar";
 import { ModelCombobox } from "./ModelCombobox";
+import { ContactAvatar, isAvatarEligible, refreshContactAvatar } from "./ContactAvatar";
 
 export type RbacRoleState = "ignore" | ThreadRole;
 
@@ -242,16 +243,6 @@ function formatLastMessagePreview(last?: WeChatChat["lastMessage"]): string {
     default:
       return "[消息]";
   }
-}
-
-function getInitials(name: string): string {
-  const clean = (name || "?").trim();
-  if (!clean) return "?";
-  const chars = Array.from(clean);
-  if (/[\u4e00-\u9fa5]/.test(chars[0])) {
-    return chars.slice(0, 1).join("");
-  }
-  return chars.slice(0, 2).join("").toUpperCase();
 }
 
 function getPreviewableMediaKind(msg: WeChatMessage): "image" | "sticker" | null {
@@ -2355,22 +2346,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       : "hover:bg-[var(--bg-hover)]"
                   }`}
                 >
-                  {/* Clean Avatar (no duplicate corner badge) */}
-                  <div
-                    className={`w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-[13px] font-semibold ${
+                  {/* Clean Avatar (real WeChat avatar with smooth fallback to initials) */}
+                  <ContactAvatar
+                    contactId={chat.id}
+                    name={shownName}
+                    kind={chat.kind}
+                    sizeClass="w-10 h-10"
+                    roundedClass="rounded-xl"
+                    fallbackClassName={`text-[13px] font-semibold ${
                       chat.kind === "group"
                         ? "bg-[var(--accent-soft)] text-accent"
                         : selected
                           ? "bg-surface text-primary"
                           : "bg-surface-2 text-secondary"
                     }`}
-                  >
-                    {chat.kind === "group" ? (
-                      <Users className="w-4 h-4" />
-                    ) : (
-                      getInitials(shownName)
-                    )}
-                  </div>
+                  />
 
                   {/* Content */}
                   <div className="flex-1 min-w-0">
@@ -2492,6 +2482,20 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             {/* Single-Row 52px Thread Header (4 crisp right controls, never wraps) */}
             <header className="page-header px-5 border-b border-hairline flex items-center justify-between gap-3 titlebar-drag bg-canvas">
               <div className="flex items-center gap-2.5 min-w-0 no-drag">
+                <ContactAvatar
+                  contactId={selectedChat.id}
+                  name={getDisplayName(selectedChat.id, selectedChat.displayName)}
+                  kind={selectedChat.kind}
+                  sizeClass="w-7 h-7"
+                  roundedClass="rounded-lg"
+                  iconClassName="w-3.5 h-3.5"
+                  eager
+                  fallbackClassName={`text-[11.5px] font-semibold ${
+                    selectedChat.kind === "group"
+                      ? "bg-[var(--accent-soft)] text-accent"
+                      : "bg-surface-2 text-secondary"
+                  }`}
+                />
                 <h2
                   className="text-[15.5px] font-semibold tracking-[-0.015em] text-primary truncate cursor-pointer hover:text-accent transition-colors"
                   onDoubleClick={(e) =>
@@ -3771,6 +3775,26 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 <span>重命名 / 改备注</span>
               </button>
 
+              {isAvatarEligible(ctxChat.id, ctxChat.kind) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatContextMenu(null);
+                    void refreshContactAvatar(ctxChat.id).then((ok) => {
+                      if (ok) {
+                        onNotify("success", `已刷新「${ctxName}」的微信头像`);
+                      } else {
+                        onNotify("warn", `暂未获取到「${ctxName}」的头像`);
+                      }
+                    });
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>刷新微信头像</span>
+                </button>
+              )}
+
               {/* Inline quick RBAC switcher */}
               <div className="px-2 py-1.5 space-y-1.5">
                 <div className="text-[12px] text-faint px-0.5">白名单权限角色</div>
@@ -4366,13 +4390,18 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                             className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3"
                           >
                             <div className="min-w-0 flex items-center gap-2.5">
-                              <div className="w-8 h-8 rounded-lg bg-surface border border-hairline flex items-center justify-center text-[12px] font-semibold text-secondary shrink-0">
-                                {c.kind === "group" ? (
-                                  <Users className="w-4 h-4 text-accent" />
-                                ) : (
-                                  getInitials(shown)
-                                )}
-                              </div>
+                              <ContactAvatar
+                                contactId={c.id}
+                                name={shown}
+                                kind={c.kind}
+                                sizeClass="w-8 h-8"
+                                roundedClass="rounded-lg"
+                                fallbackClassName={`border border-hairline text-[12px] font-semibold ${
+                                  c.kind === "group"
+                                    ? "bg-surface text-accent"
+                                    : "bg-surface text-secondary"
+                                }`}
+                              />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-[13.5px] font-medium text-primary truncate">
@@ -4455,19 +4484,32 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           key={item.id}
                           className="p-3 rounded-xl bg-surface-2/50 border border-hairline flex items-center justify-between gap-3"
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[13px] font-medium text-primary truncate">
-                                {item.displayName}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openRenameModal({
-                                    id: item.id,
-                                    originalName: item.originalName,
-                                    kind: item.kind,
-                                  })
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <ContactAvatar
+                              contactId={item.id}
+                              name={item.displayName}
+                              kind={item.kind}
+                              sizeClass="w-8 h-8"
+                              roundedClass="rounded-lg"
+                              fallbackClassName={`border border-hairline text-[12px] font-semibold ${
+                                item.kind === "group"
+                                  ? "bg-surface text-accent"
+                                  : "bg-surface text-secondary"
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[13px] font-medium text-primary truncate">
+                                  {item.displayName}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openRenameModal({
+                                      id: item.id,
+                                      originalName: item.originalName,
+                                      kind: item.kind,
+                                    })
                                 }
                                 className="text-faint hover:text-primary p-0.5"
                                 title="重命名备注"
@@ -4478,8 +4520,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                 {item.kind === "group" ? "群聊" : "私聊"}
                               </span>
                             </div>
-                            <div className="text-[12px] font-mono text-muted truncate">
-                              {item.id}
+                              <div className="text-[12px] font-mono text-muted truncate">
+                                {item.id}
+                              </div>
                             </div>
                           </div>
 
