@@ -29,6 +29,8 @@ const api: StudioApi = {
   stopHub: () => ipcRenderer.invoke("studio:stopHub"),
   refreshAccounts: () => ipcRenderer.invoke("studio:refreshAccounts"),
   createAccount: (alias?: string) => ipcRenderer.invoke("studio:createAccount", alias),
+  renameAccount: (accountId: string, alias: string) =>
+    ipcRenderer.invoke("studio:renameAccount", accountId, alias),
   selectAccount: (accountId: string) => ipcRenderer.invoke("studio:selectAccount", accountId),
   startQrLogin: (accountId: string, forceQr?: boolean) =>
     ipcRenderer.invoke("studio:startQrLogin", accountId, forceQr),

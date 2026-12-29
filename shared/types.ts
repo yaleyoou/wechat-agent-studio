@@ -237,6 +237,7 @@ export interface AgentConfig {
   allowGroupThreads: string[];
   threadRoles: Record<string, ThreadRole>;
   threadAliases: Record<string, string>;
+  accountAliases?: Record<string, string>;
   groupRequireMention: boolean;
   directTriggerPrefix: string;
   selfTriggerThreads: string[];
@@ -307,6 +308,7 @@ export interface StudioApi {
   stopHub: () => Promise<HubStatus>;
   refreshAccounts: () => Promise<WeChatAccount[]>;
   createAccount: (alias?: string) => Promise<WeChatAccount>;
+  renameAccount: (accountId: string, alias: string) => Promise<WeChatAccount[]>;
   selectAccount: (accountId: string) => Promise<HubStatus>;
   startQrLogin: (accountId: string, forceQr?: boolean) => Promise<QrLoginOperation>;
   pollQrLogin: (accountId: string, operationId: string) => Promise<QrLoginOperation>;

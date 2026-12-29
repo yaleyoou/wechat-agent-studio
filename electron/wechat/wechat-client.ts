@@ -553,6 +553,12 @@ export class WeChatClient implements IWeChatClient {
     return mapAccount(raw);
   }
 
+  async renameAccount(accountId: string, alias: string): Promise<void> {
+    const clean = alias.trim();
+    if (!clean) return;
+    await this.runWxJson(accountId, ["accounts", "alias", accountId, clean], 15_000);
+  }
+
   async connectAccount(accountId: string, waitSeconds = 15): Promise<boolean> {
     try {
       const res = await this.runWxJson(

@@ -94,7 +94,12 @@ async function refreshAccountsInternal(): Promise<WeChatAccount[]> {
     return [];
   }
   try {
-    const accounts = await client.listAccounts();
+    const rawAccounts = await client.listAccounts();
+    const customAliases = store.getAgentConfig().accountAliases || {};
+    const accounts = rawAccounts.map((acc) => {
+      const custom = customAliases[acc.id]?.trim();
+      return custom ? { ...acc, alias: custom } : acc;
+    });
     cachedAccounts = accounts;
     const current = hubManager.getActiveAccountId();
     if (!current || !accounts.some((a) => a.id === current)) {
@@ -255,6 +260,40 @@ function registerIpcHandlers(): void {
     const status = hubManager.getStatus();
     emitState({ hubStatus: status, agentState: agentEngine.getRuntimeState() });
     return status;
+  });
+
+  ipcMain.handle("studio:renameAccount", async (_e, accountId: string, alias: string) => {
+    const cleanId = String(accountId || "").trim();
+    const cleanAlias = String(alias || "").trim();
+    if (!cleanId) throw new Error("账号 ID 不能为空");
+
+    const cur = store.getAgentConfig();
+    const nextAliases: Record<string, string> = { ...(cur.accountAliases || {}) };
+    if (cleanAlias) {
+      nextAliases[cleanId] = cleanAlias;
+    } else {
+      delete nextAliases[cleanId];
+    }
+    const nextCfg = store.updateAgentConfig({ accountAliases: nextAliases });
+    emitState({ agentConfig: nextCfg });
+
+    const client = hubManager.getClient();
+    if (client && cleanAlias) {
+      try {
+        await client.renameAccount(cleanId, cleanAlias);
+      } catch {
+        // Hub alias may restrict charset (e.g. ASCII slug); local accountAliases still applies cleanly.
+      }
+    }
+
+    const updated = await refreshAccountsInternal();
+    emitActivity(
+      "success",
+      "hub",
+      cleanAlias ? `已重命名登录账号：${cleanAlias}` : "已恢复账号默认名称",
+      cleanId
+    );
+    return updated;
   });
 
   ipcMain.handle("studio:startQrLogin", async (_e, accountId: string, forceQr?: boolean) => {

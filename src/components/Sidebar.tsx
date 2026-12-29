@@ -1,16 +1,19 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   BookOpenText,
+  Check,
   ChevronRight,
   Cpu,
   Loader2,
   MessageSquare,
   Moon,
+  Pencil,
   QrCode,
   Smile,
   Sparkles,
   Sun,
   Terminal,
+  X,
 } from "lucide-react";
 import type {
   AgentConfig,
@@ -54,6 +57,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onToggleAgentRunning: (next: boolean) => void;
   onOpenAuthModal: () => void;
+  onRenameAccount: (accountId: string, alias: string) => Promise<void>;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -74,7 +78,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onToggleAgentRunning,
   onOpenAuthModal,
+  onRenameAccount,
 }) => {
+  const [editingAccount, setEditingAccount] = useState(false);
+  const [accountNameDraft, setAccountNameDraft] = useState("");
+  const [savingAccountName, setSavingAccountName] = useState(false);
   const activeAccount =
     accounts.find((a) => a.id === hubStatus.activeAccountId) ||
     accounts.find((a) => a.authenticated) ||
@@ -268,11 +276,83 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           <div className="px-0.5 min-w-0">
-            <div className="text-[12.5px] font-medium text-primary truncate">
-              {activeAccount
-                ? activeAccount.alias || activeAccount.ownUsername || activeAccount.id
-                : "未登录微信账号"}
-            </div>
+            {editingAccount && activeAccount ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (savingAccountName) return;
+                  setSavingAccountName(true);
+                  try {
+                    await onRenameAccount(activeAccount.id, accountNameDraft);
+                    setEditingAccount(false);
+                  } finally {
+                    setSavingAccountName(false);
+                  }
+                }}
+                className="flex items-center gap-1 no-drag"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={accountNameDraft}
+                  onChange={(e) => setAccountNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setEditingAccount(false);
+                  }}
+                  placeholder="输入账号显示名"
+                  className="studio-input flex-1 min-w-0 px-2 py-0.5 text-[12px]"
+                />
+                <button
+                  type="submit"
+                  disabled={savingAccountName}
+                  className="studio-btn studio-btn-primary w-6 h-6 p-0 shrink-0"
+                  title="保存"
+                >
+                  {savingAccountName ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Check className="w-3 h-3" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingAccount(false)}
+                  className="studio-btn studio-btn-ghost w-6 h-6 p-0 shrink-0"
+                  title="取消"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </form>
+            ) : (
+              <div className="flex items-center justify-between gap-1 group">
+                <div
+                  className="text-[12.5px] font-medium text-primary truncate cursor-pointer"
+                  title={activeAccount ? "双击修改账号名称" : undefined}
+                  onDoubleClick={() => {
+                    if (!activeAccount) return;
+                    setAccountNameDraft(activeAccount.alias || activeAccount.ownUsername || "");
+                    setEditingAccount(true);
+                  }}
+                >
+                  {activeAccount
+                    ? activeAccount.alias || activeAccount.ownUsername || activeAccount.id
+                    : "未登录微信账号"}
+                </div>
+                {activeAccount && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountNameDraft(activeAccount.alias || activeAccount.ownUsername || "");
+                      setEditingAccount(true);
+                    }}
+                    className="no-drag text-faint hover:text-primary p-0.5 rounded shrink-0 opacity-70 hover:opacity-100"
+                    title="修改登录账号显示名"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
             <div className="text-[11px] font-mono text-faint truncate">
               {activeAccount?.ownUsername
                 ? activeAccount.ownUsername

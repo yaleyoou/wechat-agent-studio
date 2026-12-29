@@ -438,6 +438,23 @@ export default function App() {
     }
   }, []);
 
+  const handleRenameAccount = useCallback(
+    async (accountId: string, alias: string) => {
+      if (!window.studio) {
+        notify("warn", "浏览器预览模式无法重命名账号");
+        return;
+      }
+      try {
+        const accounts = await window.studio.renameAccount(accountId, alias);
+        setSnapshot((prev) => ({ ...prev, accounts }));
+        notify("success", alias.trim() ? `已将账号改名为「${alias.trim()}」` : "已恢复默认账号名");
+      } catch (err) {
+        notify("error", `账号改名失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [notify],
+  );
+
   const unreadTotal = useMemo(
     () => chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
     [chats],
@@ -480,6 +497,7 @@ export default function App() {
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           onToggleAgentRunning={handleToggleAgentRunning}
           onOpenAuthModal={() => setAuthModalOpen(true)}
+          onRenameAccount={handleRenameAccount}
         />
 
         <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">

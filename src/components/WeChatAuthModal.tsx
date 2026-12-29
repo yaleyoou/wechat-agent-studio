@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
   LogOut,
+  Pencil,
   Play,
   Plus,
   QrCode,
@@ -107,6 +109,8 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
   const [newAlias, setNewAlias] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const [editingAlias, setEditingAlias] = useState("");
   const [qrOp, setQrOp] = useState<QrLoginOperation | null>(null);
 
   const qrOpRef = useRef<QrLoginOperation | null>(null);
@@ -349,6 +353,24 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       }
     } catch (err) {
       onNotify("error", `连接失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveAccountAlias = async (accountId: string) => {
+    if (!window.studio) {
+      onNotify("warn", "浏览器预览模式无法重命名账号");
+      return;
+    }
+    setBusyAction(`rename-${accountId}`);
+    try {
+      await window.studio.renameAccount(accountId, editingAlias.trim());
+      await onAfterChange();
+      setEditingAccountId(null);
+      onNotify("success", editingAlias.trim() ? `已将账号改名为「${editingAlias.trim()}」` : "已恢复默认账号名");
+    } catch (err) {
+      onNotify("error", `改名失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusyAction(null);
     }
@@ -749,26 +771,78 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                           : "bg-surface-2/40 border-hairline"
                       }`}
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[13px] font-medium text-primary truncate">
-                            {acc.alias || acc.ownUsername || acc.id}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
-                              acc.authenticated
-                                ? "bg-emerald-500/15 text-emerald-500"
-                                : "bg-amber-500/15 text-amber-400"
-                            }`}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        {editingAccountId === acc.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleSaveAccountAlias(acc.id);
+                            }}
+                            className="flex items-center gap-1.5"
                           >
-                            {acc.authenticated ? "已登录" : "待扫码"}
-                          </span>
-                          {isActive && (
-                            <span className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-indigo-500/15 text-indigo-400">
-                              当前使用
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingAlias}
+                              onChange={(e) => setEditingAlias(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") setEditingAccountId(null);
+                              }}
+                              placeholder="输入新的账号显示名"
+                              className="studio-input flex-1 max-w-[220px] px-2.5 py-1 text-[12px]"
+                            />
+                            <button
+                              type="submit"
+                              disabled={busyAction !== null}
+                              className="studio-btn studio-btn-primary px-2 py-1 text-[11.5px]"
+                            >
+                              {busyAction === `rename-${acc.id}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Check className="w-3 h-3" />
+                              )}
+                              <span>保存</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingAccountId(null)}
+                              className="studio-btn studio-btn-ghost px-1.5 py-1 text-[11.5px]"
+                            >
+                              取消
+                            </button>
+                          </form>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <span className="text-[13px] font-medium text-primary truncate">
+                              {acc.alias || acc.ownUsername || acc.id}
                             </span>
-                          )}
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAccountId(acc.id);
+                                setEditingAlias(acc.alias || acc.ownUsername || "");
+                              }}
+                              className="text-faint hover:text-primary p-0.5 rounded shrink-0"
+                              title="修改账号名称"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
+                                acc.authenticated
+                                  ? "bg-emerald-500/15 text-emerald-500"
+                                  : "bg-amber-500/15 text-amber-400"
+                              }`}
+                            >
+                              {acc.authenticated ? "已登录" : "待扫码"}
+                            </span>
+                            {isActive && (
+                              <span className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-indigo-500/15 text-indigo-400">
+                                当前使用
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <div className="text-[11px] font-mono text-faint truncate">
                           {acc.ownUsername ? `${acc.ownUsername} · ` : ""}
                           id={acc.id} · {acc.connection || "idle"}

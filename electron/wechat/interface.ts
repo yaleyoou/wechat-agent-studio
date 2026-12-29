@@ -35,6 +35,7 @@ export interface IWeChatClient {
   getStatus(): Promise<{ version?: string; pid?: number; state?: string }>;
   listAccounts(): Promise<WeChatAccount[]>;
   createAccount(alias?: string): Promise<WeChatAccount>;
+  renameAccount(accountId: string, alias: string): Promise<void>;
   connectAccount(accountId: string, waitSeconds?: number): Promise<boolean>;
   startLogin(accountId: string, forceQr?: boolean): Promise<QrLoginOperation>;
   pollLogin(accountId: string, operationId: string): Promise<QrLoginOperation>;

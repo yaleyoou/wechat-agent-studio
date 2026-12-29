@@ -256,6 +256,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     allowGroupThreads: [],
     threadRoles: {},
     threadAliases: {},
+    accountAliases: {},
     groupRequireMention: true,
     directTriggerPrefix: "",
     selfTriggerThreads: ["filehelper"],
@@ -420,6 +421,10 @@ export class AppStore {
         patch.threadAliases !== undefined
           ? normalizeThreadAliases(patch.threadAliases, {})
           : { ...base.threadAliases },
+      accountAliases:
+        patch.accountAliases !== undefined
+          ? normalizeThreadAliases(patch.accountAliases, {})
+          : { ...(base.accountAliases || {}) },
       groupRequireMention:
         typeof patch.groupRequireMention === "boolean" ? patch.groupRequireMention : base.groupRequireMention,
       directTriggerPrefix:
