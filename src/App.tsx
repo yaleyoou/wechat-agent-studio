@@ -169,6 +169,31 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
 };
 
 const MAX_LOGS = 500;
+const ERROR_SEEN_KEY = "was-error-logs-seen-at";
+const LOGS_CLEARED_KEY = "was-logs-cleared-at";
+
+function readStoredTs(key: string): number {
+  try {
+    const n = Number(localStorage.getItem(key) || "0");
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeStoredTs(key: string, ts: number): void {
+  try {
+    localStorage.setItem(key, String(ts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function parseEventTs(ts?: string): number {
+  if (!ts) return 0;
+  const n = Date.parse(ts);
+  return Number.isFinite(n) ? n : 0;
+}
 
 export default function App() {
   const hasStudioApi = typeof window !== "undefined" && Boolean(window.studio);
@@ -203,6 +228,14 @@ export default function App() {
   const [togglingAgent, setTogglingAgent] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [incomingPopups, setIncomingPopups] = useState<IncomingBannerItem[]>([]);
+  const [errorLogsSeenAt, setErrorLogsSeenAt] = useState<number>(() =>
+    readStoredTs(ERROR_SEEN_KEY),
+  );
+  const [logsClearedAt, setLogsClearedAt] = useState<number>(() =>
+    readStoredTs(LOGS_CLEARED_KEY),
+  );
+  const logsClearedAtRef = useRef(logsClearedAt);
+  logsClearedAtRef.current = logsClearedAt;
 
   const committedSeqRef = useRef(0);
   const navigateSeqRef = useRef(0);
@@ -229,7 +262,15 @@ export default function App() {
     if (!window.studio) return;
     try {
       const next = await window.studio.getSnapshot();
-      setSnapshot(next);
+      const clearedAt = logsClearedAtRef.current;
+      setSnapshot(
+        clearedAt > 0
+          ? {
+              ...next,
+              recentLogs: next.recentLogs.filter((l) => parseEventTs(l.ts) > clearedAt),
+            }
+          : next,
+      );
     } catch (err) {
       notify(
         "error",
@@ -269,7 +310,15 @@ export default function App() {
       try {
         const snap = await window.studio.getSnapshot();
         if (!alive) return;
-        setSnapshot(snap);
+        const clearedAt = logsClearedAtRef.current;
+        setSnapshot(
+          clearedAt > 0
+            ? {
+                ...snap,
+                recentLogs: snap.recentLogs.filter((l) => parseEventTs(l.ts) > clearedAt),
+              }
+            : snap,
+        );
         const authed = snap.accounts.some((a) => a.authenticated);
         if (snap.hubStatus.healthy && authed) {
           const list = await window.studio.listChats(80).catch(() => []);
@@ -302,9 +351,17 @@ export default function App() {
     });
 
     const offState = window.studio.onStateChanged((patch: Partial<AppSnapshot>) => {
+      const clearedAt = logsClearedAtRef.current;
+      const sanitizedPatch =
+        patch.recentLogs && clearedAt > 0
+          ? {
+              ...patch,
+              recentLogs: patch.recentLogs.filter((l) => parseEventTs(l.ts) > clearedAt),
+            }
+          : patch;
       setSnapshot((prev) => ({
         ...prev,
-        ...patch,
+        ...sanitizedPatch,
       }));
     });
 
@@ -577,10 +634,48 @@ export default function App() {
     }
   }, []);
 
-  const errorLogCount = useMemo(
-    () => snapshot.recentLogs.filter((l) => l.level === "error").length,
-    [snapshot.recentLogs],
-  );
+  const errorLogsSeenAtRef = useRef(errorLogsSeenAt);
+  errorLogsSeenAtRef.current = errorLogsSeenAt;
+
+  // Mark error logs as read automatically when viewing the 运行日志 tab
+  useEffect(() => {
+    if (activeTab !== "logs") return;
+    let latestErrTs = 0;
+    for (const l of snapshot.recentLogs) {
+      if (l.level === "error") {
+        const ts = parseEventTs(l.ts);
+        if (ts > latestErrTs) latestErrTs = ts;
+      }
+    }
+    if (latestErrTs > errorLogsSeenAtRef.current || errorLogsSeenAtRef.current === 0) {
+      const nextSeen = Math.max(Date.now(), latestErrTs);
+      errorLogsSeenAtRef.current = nextSeen;
+      setErrorLogsSeenAt(nextSeen);
+      writeStoredTs(ERROR_SEEN_KEY, nextSeen);
+    }
+  }, [activeTab, snapshot.recentLogs]);
+
+  const errorLogCount = useMemo(() => {
+    if (activeTab === "logs") return 0;
+    return snapshot.recentLogs.filter(
+      (l) => l.level === "error" && parseEventTs(l.ts) > errorLogsSeenAt,
+    ).length;
+  }, [activeTab, snapshot.recentLogs, errorLogsSeenAt]);
+
+  const handleClearLogView = useCallback(() => {
+    let maxTs = Date.now();
+    for (const l of snapshot.recentLogs) {
+      const ts = parseEventTs(l.ts);
+      if (ts > maxTs) maxTs = ts;
+    }
+    setLogsClearedAt(maxTs);
+    logsClearedAtRef.current = maxTs;
+    writeStoredTs(LOGS_CLEARED_KEY, maxTs);
+    setErrorLogsSeenAt(maxTs);
+    writeStoredTs(ERROR_SEEN_KEY, maxTs);
+    setSnapshot((prev) => ({ ...prev, recentLogs: [] }));
+    void window.studio?.clearRecentLogs?.().catch(() => {});
+  }, [snapshot.recentLogs]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-canvas text-primary">
@@ -696,9 +791,7 @@ export default function App() {
                   logs={snapshot.recentLogs}
                   agentConfig={snapshot.agentConfig}
                   onNotify={notify}
-                  onClearView={() =>
-                    setSnapshot((prev) => ({ ...prev, recentLogs: [] }))
-                  }
+                  onClearView={handleClearLogView}
                 />
               )}
             </>

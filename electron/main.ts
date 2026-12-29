@@ -1456,6 +1456,11 @@ function registerIpcHandlers(): void {
     return { ok: true, path: dir };
   });
 
+  ipcMain.handle("studio:clearRecentLogs", async () => {
+    recentLogs.splice(0, recentLogs.length);
+    return { ok: true };
+  });
+
   ipcMain.handle("studio:exportDiagnostics", async () => {
     try {
       const picked = await dialog.showSaveDialog(mainWindow ?? undefined!, {

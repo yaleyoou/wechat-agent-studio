@@ -128,6 +128,7 @@ const api: StudioApi = {
     ipcRenderer.send("studio:reportActiveView", state),
   setDockBadge: (count: number) => ipcRenderer.send("studio:setDockBadge", count),
   openLogsDir: () => ipcRenderer.invoke("studio:openLogsDir"),
+  clearRecentLogs: () => ipcRenderer.invoke("studio:clearRecentLogs"),
   exportDiagnostics: () => ipcRenderer.invoke("studio:exportDiagnostics"),
 
   // Push subscriptions

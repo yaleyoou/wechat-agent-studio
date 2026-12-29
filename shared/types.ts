@@ -464,6 +464,7 @@ export interface StudioApi {
   reportActiveView: (state: { tab: string; threadId: string | null }) => void;
   setDockBadge: (count: number) => void;
   openLogsDir: () => Promise<{ ok: boolean; path: string }>;
+  clearRecentLogs: () => Promise<{ ok: boolean }>;
   exportDiagnostics: () => Promise<{
     ok: boolean;
     filePath?: string;

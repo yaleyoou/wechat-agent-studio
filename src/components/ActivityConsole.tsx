@@ -210,6 +210,10 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
   };
 
   const isFiltered = category !== "all" || level !== "all" || Boolean(query.trim());
+  const errorCount = useMemo(
+    () => logs.filter((ev) => ev.level === "error").length,
+    [logs],
+  );
 
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full bg-canvas">
@@ -220,6 +224,20 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
           <span className="text-[13px] font-mono tabular-nums text-muted">
             {isFiltered ? `${filteredLogs.length} / ${logs.length}` : logs.length}
           </span>
+          {errorCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setLevel((cur) => (cur === "error" ? "all" : "error"))}
+              className={`px-2 py-0.5 rounded-full text-[12px] font-medium tabular-nums transition-colors ${
+                level === "error"
+                  ? "bg-rose-500 text-white"
+                  : "bg-[var(--rose-soft)] text-rose-tone hover:opacity-85"
+              }`}
+              title={level === "error" ? "点击恢复显示全部级别" : "点击仅查看错误日志"}
+            >
+              {errorCount} 条错误
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0 no-drag">
