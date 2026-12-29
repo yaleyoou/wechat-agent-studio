@@ -23,11 +23,13 @@ import type {
   HarnessDetection,
   HarnessId,
   HubConfig,
+  IncomingNotificationPayload,
   ProviderProfile,
   WeChatAccount,
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
 import { ImageGenService, ProviderManager } from "./harness/index.js";
+import { NotificationBanner } from "./notification-banner.js";
 import { AppStore } from "./store/app-store.js";
 import { HubManager } from "./wechat/index.js";
 
@@ -42,7 +44,10 @@ const PAUSE_FOREVER_TS = 4_102_444_800_000; // 2100-01-01
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let notificationBanner: NotificationBanner | null = null;
 let isQuitting = false;
+let activeViewState: { tab: string; threadId: string | null } = { tab: "chat", threadId: null };
+let lastSoundAt = 0;
 let store: AppStore;
 let hubManager: HubManager;
 let providerManager: ProviderManager;
@@ -230,10 +235,19 @@ function updateTrayMenu(): void {
       },
     },
     {
-      label: cfg?.desktopNotifications !== false ? "✓ 新消息桌面通知" : "○ 新消息桌面通知",
+      label: cfg?.desktopNotifications !== false ? "✓ 新消息桌面弹窗" : "○ 新消息桌面弹窗",
       click: () => {
         const nextVal = !(store.getAgentConfig().desktopNotifications !== false);
         const nextCfg = store.updateAgentConfig({ desktopNotifications: nextVal });
+        emitState({ agentConfig: nextCfg });
+        updateTrayMenu();
+      },
+    },
+    {
+      label: cfg?.notificationSound !== false ? "✓ 新消息提示音" : "○ 新消息提示音",
+      click: () => {
+        const nextVal = !(store.getAgentConfig().notificationSound !== false);
+        const nextCfg = store.updateAgentConfig({ notificationSound: nextVal });
         emitState({ agentConfig: nextCfg });
         updateTrayMenu();
       },
@@ -288,25 +302,118 @@ function setupTray(): void {
   updateTrayMenu();
 }
 
-function maybeNotifyIncoming(info: { threadId: string; peerLabel: string; preview: string }): void {
-  if (!store || store.getAgentConfig().desktopNotifications === false) return;
-  if (!Notification.isSupported()) return;
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
-    return;
+function playNotificationSound(opts?: { force?: boolean }): void {
+  const now = Date.now();
+  if (!opts?.force && now - lastSoundAt < 1500) return;
+  lastSoundAt = now;
+
+  if (process.platform === "darwin") {
+    const candidates = [
+      "/System/Library/Sounds/Glass.aiff",
+      "/System/Library/Sounds/Pop.aiff",
+      "/System/Library/Sounds/Ping.aiff",
+    ];
+    const soundFile = candidates.find((p) => {
+      try {
+        return fs.existsSync(p);
+      } catch {
+        return false;
+      }
+    });
+    if (soundFile) {
+      execFile("/usr/bin/afplay", ["-v", "0.75", soundFile], (err) => {
+        if (err) shell.beep();
+      });
+      return;
+    }
   }
-  try {
-    const n = new Notification({
-      title: `微信新消息 · ${info.peerLabel}`,
-      body: info.preview.slice(0, 120),
-      silent: false,
+  shell.beep();
+}
+
+function getNotificationBanner(): NotificationBanner {
+  if (!notificationBanner) {
+    notificationBanner = new NotificationBanner({
+      onOpen: (payload) => {
+        showAndFocusWindow();
+        if (payload.threadId) {
+          pushToRenderer("studio:navigateToThread", payload.threadId);
+        }
+      },
     });
-    n.on("click", () => {
-      showAndFocusWindow();
-      pushToRenderer("studio:navigateToThread", info.threadId);
-    });
-    n.show();
-  } catch {
-    // Non-fatal notification failure
+  }
+  return notificationBanner;
+}
+
+function maybeNotifyIncoming(
+  info: IncomingNotificationPayload,
+  opts?: { force?: boolean }
+): void {
+  if (!store) return;
+  const cfg = store.getAgentConfig();
+  const force = Boolean(opts?.force);
+  const soundEnabled = force || cfg.notificationSound !== false;
+  const popupEnabled = force || cfg.desktopNotifications !== false;
+  if (!soundEnabled && !popupEnabled) return;
+
+  const isWindowFocused = Boolean(
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
+  );
+  const viewingSameThread =
+    !force &&
+    isWindowFocused &&
+    activeViewState.tab === "chat" &&
+    Boolean(info.threadId) &&
+    activeViewState.threadId === info.threadId;
+
+  if (viewingSameThread) return;
+
+  const payload: IncomingNotificationPayload = {
+    ...info,
+    ts: info.ts || Date.now(),
+  };
+
+  if (soundEnabled) {
+    playNotificationSound({ force });
+  }
+
+  if (!popupEnabled) return;
+
+  if (!isWindowFocused || force) {
+    if (process.platform === "darwin") {
+      try {
+        app.dock?.bounce("informational");
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    void getNotificationBanner()
+      .show(payload)
+      .then((shown) => {
+        if (shown) return;
+        // Fallback to native Notification only if floating banner failed to render
+        if (Notification.isSupported()) {
+          try {
+            const n = new Notification({
+              title: `微信新消息 · ${payload.peerLabel}`,
+              body: payload.preview.slice(0, 120),
+              silent: true,
+            });
+            n.on("click", () => {
+              showAndFocusWindow();
+              if (payload.threadId) {
+                pushToRenderer("studio:navigateToThread", payload.threadId);
+              }
+            });
+            n.show();
+          } catch {
+            // Non-fatal notification failure
+          }
+        }
+      });
+  } else {
+    // Window is frontmost, but user is on another tab or another chat — show sleek clickable in-app banner
+    pushToRenderer("studio:incomingNotification", payload);
   }
 }
 
@@ -509,6 +616,17 @@ function createWindow(): BrowserWindow {
     if (process.platform === "darwin" && !isQuitting && tray) {
       event.preventDefault();
       win.hide();
+    }
+  });
+
+  win.on("focus", () => {
+    const bannerThread = notificationBanner?.getCurrentThreadId();
+    if (
+      bannerThread &&
+      activeViewState.tab === "chat" &&
+      activeViewState.threadId === bannerThread
+    ) {
+      notificationBanner?.hideGraceful();
     }
   });
 
@@ -1285,6 +1403,53 @@ function registerIpcHandlers(): void {
     return { ok: true, openAtLogin: flag };
   });
 
+  ipcMain.handle("studio:testNotification", async () => {
+    maybeNotifyIncoming(
+      {
+        threadId: activeViewState.threadId || "",
+        peerLabel: "WeChat Agent Studio",
+        preview: "声音与桌面弹窗已正常工作，后台收到新消息会在这里弹出，点击即可直达会话。",
+        isGroup: false,
+        whitelisted: true,
+        ts: Date.now(),
+      },
+      { force: true }
+    );
+    return { ok: true };
+  });
+
+  ipcMain.on(
+    "studio:reportActiveView",
+    (_e, state: { tab?: string; threadId?: string | null }) => {
+      activeViewState = {
+        tab: typeof state?.tab === "string" && state.tab ? state.tab : "chat",
+        threadId: typeof state?.threadId === "string" && state.threadId ? state.threadId : null,
+      };
+      const bannerThread = notificationBanner?.getCurrentThreadId();
+      if (
+        bannerThread &&
+        activeViewState.tab === "chat" &&
+        activeViewState.threadId === bannerThread &&
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.isFocused()
+      ) {
+        notificationBanner?.hideGraceful();
+      }
+    }
+  );
+
+  ipcMain.on("studio:setDockBadge", (_e, count: number) => {
+    if (process.platform !== "darwin") return;
+    try {
+      const n = Number(count);
+      const label = Number.isFinite(n) && n > 0 ? (n > 99 ? "99+" : String(Math.floor(n))) : "";
+      app.dock?.setBadge(label);
+    } catch {
+      // Non-fatal
+    }
+  });
+
   ipcMain.handle("studio:openLogsDir", async () => {
     const dir = getLogsDir();
     await shell.openPath(dir);
@@ -1451,6 +1616,12 @@ app.on("before-quit", (event) => {
   if (shuttingDown) return;
   shuttingDown = true;
   event.preventDefault();
+  try {
+    notificationBanner?.destroy();
+    notificationBanner = null;
+  } catch {
+    // ignore
+  }
   try {
     tray?.destroy();
     tray = null;

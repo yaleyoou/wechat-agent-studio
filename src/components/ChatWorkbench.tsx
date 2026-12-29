@@ -142,6 +142,7 @@ interface ChatWorkbenchProps {
   stickers?: StickerEntry[];
   providers?: ProviderProfile[];
   externalSelect?: { threadId: string; seq: number } | null;
+  onActiveThreadChange?: (threadId: string | null) => void;
   onRefreshChats: () => Promise<void>;
   onMarkChatRead: (threadId: string) => Promise<void>;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
@@ -386,6 +387,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   stickers = [],
   providers = [],
   externalSelect = null,
+  onActiveThreadChange,
   onRefreshChats,
   onMarkChatRead,
   onUpdateAgentConfig,
@@ -505,6 +507,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const hasLoadedOlderRef = useRef(false);
   const selectedThreadIdRef = useRef<string | null>(null);
   selectedThreadIdRef.current = selectedThreadId;
+
+  useEffect(() => {
+    onActiveThreadChange?.(selectedThreadId);
+  }, [selectedThreadId, onActiveThreadChange]);
+
+  useEffect(() => {
+    return () => {
+      onActiveThreadChange?.(null);
+    };
+  }, [onActiveThreadChange]);
   const lastExternalSeqRef = useRef<number>(0);
   const mediaRequestedRef = useRef<Set<string>>(new Set());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);

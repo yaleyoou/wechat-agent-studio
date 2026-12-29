@@ -9,6 +9,7 @@ import type {
   AgentRuntimeState,
   AppSnapshot,
   HarnessId,
+  IncomingNotificationPayload,
   ProviderProfile,
   SendQuoteTarget,
   StickerEntry,
@@ -60,7 +61,7 @@ export interface AgentEngineOptions {
   onActivity?: (event: ActivityEvent) => void;
   onStateChanged?: (patch: Partial<AppSnapshot>) => void;
   onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
-  onIncomingWhitelisted?: (info: { threadId: string; peerLabel: string; preview: string }) => void;
+  onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
 }
 
 interface DebounceItem {
@@ -239,11 +240,7 @@ export class AgentEngine {
   private readonly onActivity?: (event: ActivityEvent) => void;
   private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
   private readonly onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
-  private readonly onIncomingWhitelisted?: (info: {
-    threadId: string;
-    peerLabel: string;
-    preview: string;
-  }) => void;
+  private readonly onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
 
   public readonly memoryManager: MemoryManager;
   public readonly stickerManager: StickerManager;
@@ -264,6 +261,7 @@ export class AgentEngine {
   private readonly chatMetaCache = new Map<string, string>();
   private readonly agentSentMessageIds = new Set<string>();
   private readonly inMemorySeenIds = new Set<string>();
+  private readonly notifiedMessageIds = new Set<string>();
   private catchUpRunning = false;
 
   private arrivalSeq = 0;
@@ -3205,6 +3203,84 @@ export class AgentEngine {
     }
   }
 
+  private markNotifiedMessage(messageId: string): void {
+    this.notifiedMessageIds.add(messageId);
+    if (this.notifiedMessageIds.size > 500) {
+      const oldest = this.notifiedMessageIds.values().next().value;
+      if (oldest) this.notifiedMessageIds.delete(oldest);
+    }
+  }
+
+  private async maybeEmitIncomingNotification(
+    cfg: AgentConfig,
+    client: IWeChatClient,
+    accountId: string,
+    msg: WeChatMessage
+  ): Promise<void> {
+    if (!this.onIncomingWhitelisted) return;
+    const messageId = msg.id;
+    const threadId = msg.threadId;
+    if (!messageId || !threadId) return;
+    if (msg.direction !== "incoming") return;
+    if (this.notifiedMessageIds.has(messageId) || this.agentSentMessageIds.has(messageId)) return;
+    this.markNotifiedMessage(messageId);
+
+    // Ignore system notices / recall tips
+    if (msg.type === 10000 || msg.type === 10002) return;
+
+    // Ignore stale historical messages replayed on reconnect
+    if (msg.createdAt) {
+      const ts = Date.parse(msg.createdAt);
+      if (Number.isFinite(ts) && (Date.now() - ts) / 1000 > 300) return;
+    }
+
+    const chatInfo = await client.getChat(accountId, threadId).catch(() => null);
+    if (chatInfo?.displayName) {
+      this.chatMetaCache.set(threadId, chatInfo.displayName);
+    }
+    if (chatInfo?.muted) return;
+
+    const isGroup = chatInfo?.kind === "group" || threadId.endsWith("@chatroom");
+    const whitelisted = isGroup
+      ? (cfg.allowGroupThreads || []).includes(threadId)
+      : Boolean(cfg.allowAllDirect) || (cfg.allowDirectThreads || []).includes(threadId);
+
+    const peerLabel =
+      cfg.threadAliases?.[threadId]?.trim() ||
+      chatInfo?.displayName?.trim() ||
+      (await this.getChatLabel(threadId));
+
+    const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
+    let preview =
+      rawBody ||
+      (msg.type === 3
+        ? "[图片]"
+        : msg.type === 34
+          ? "[语音]"
+          : msg.type === 43 || msg.type === 62
+            ? "[视频]"
+            : msg.type === 47
+              ? "[表情包]"
+              : msg.type === 49
+                ? msg.link?.title
+                  ? `[链接] ${msg.link.title}`
+                  : "[文件 / 卡片]"
+                : "[新消息]");
+
+    if (isGroup && msg.senderName && msg.senderName.trim() && msg.senderName.trim() !== peerLabel) {
+      preview = `${msg.senderName.trim()}: ${preview}`;
+    }
+
+    this.onIncomingWhitelisted({
+      threadId,
+      peerLabel,
+      preview,
+      isGroup,
+      whitelisted,
+      ts: Date.now(),
+    });
+  }
+
   private async handleCommittedMessage(
     evtData: Record<string, unknown>,
     seq: number
@@ -3224,6 +3300,26 @@ export class AgentEngine {
       }
     }
 
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    let fetchedMsg: WeChatMessage | null = null;
+
+    // Notify for ALL live incoming non-muted messages (even non-whitelisted chats or when auto-reply is off)
+    if (
+      direction === "incoming" &&
+      (!origin || origin === "live") &&
+      client &&
+      accountId &&
+      !this.notifiedMessageIds.has(messageId)
+    ) {
+      try {
+        fetchedMsg = await client.getMessage(accountId, messageId);
+        await this.maybeEmitIncomingNotification(cfg, client, accountId, fetchedMsg);
+      } catch {
+        // Ignore notification fetch errors; auto-reply below will handle/report if needed
+      }
+    }
+
     if (!cfg.autoReplyEnabled) return;
     if (this.processedSet.has(messageId) || this.inMemorySeenIds.has(messageId)) return;
 
@@ -3231,23 +3327,25 @@ export class AgentEngine {
     if (origin && origin !== "live") return;
     if (direction === "outgoing" && !selfThreads.has(threadId)) return;
 
-    const client = this.hubManager.getClient();
-    const accountId = this.hubManager.getActiveAccountId();
     if (!client || !accountId) return;
 
     let msg: WeChatMessage;
-    try {
-      msg = await client.getMessage(accountId, messageId);
-    } catch (err) {
-      this.emitActivity({
-        level: "error",
-        category: "chat",
-        title: "拉取消息详情失败",
-        detail: err instanceof Error ? err.message : String(err),
-        threadId,
-        meta: { messageId },
-      });
-      return;
+    if (fetchedMsg) {
+      msg = fetchedMsg;
+    } else {
+      try {
+        msg = await client.getMessage(accountId, messageId);
+      } catch (err) {
+        this.emitActivity({
+          level: "error",
+          category: "chat",
+          title: "拉取消息详情失败",
+          detail: err instanceof Error ? err.message : String(err),
+          threadId,
+          meta: { messageId },
+        });
+        return;
+      }
     }
 
     const decision = this.shouldRespond(cfg, evtData, msg);
@@ -3273,21 +3371,6 @@ export class AgentEngine {
     if (this.processedSet.has(messageId) || this.inMemorySeenIds.has(messageId)) return;
 
     const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
-
-    // Notify host for optional desktop notification on live incoming whitelisted messages
-    if (!opts.isSelfTrigger && !opts.isCatchUp && msg.direction === "incoming") {
-      const peerLabel = await this.getChatLabel(threadId);
-      const preview =
-        rawBody ||
-        (msg.type === 3
-          ? "[图片]"
-          : msg.type === 34
-            ? "[语音]"
-            : msg.type === 47
-              ? "[表情包]"
-              : "[新消息]");
-      this.onIncomingWhitelisted?.({ threadId, peerLabel, preview });
-    }
 
     // Respect per-thread temporary/manual pause (do not consume user manual conversation)
     if (this.isThreadPaused(cfg, threadId)) {

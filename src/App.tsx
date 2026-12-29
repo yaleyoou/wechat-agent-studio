@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, Loader2, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Info, Loader2, MessageSquare, X } from "lucide-react";
 import type {
   ActivityEvent,
   AgentConfig,
   AppSnapshot,
+  IncomingNotificationPayload,
   WeChatChat,
 } from "@shared/types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
@@ -21,6 +22,10 @@ interface ToastItem {
   id: string;
   level: ToastLevel;
   text: string;
+}
+
+interface IncomingBannerItem extends IncomingNotificationPayload {
+  id: string;
 }
 
 const DEFAULT_SNAPSHOT: AppSnapshot = {
@@ -62,6 +67,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     manualSendPauseMinutes: 10,
     threadOverrides: {},
     desktopNotifications: true,
+    notificationSound: true,
     openAtLogin: false,
     subagentEnabled: true,
     subagentDefaults: {},
@@ -176,6 +182,7 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>("chat");
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<AppSnapshot>(DEFAULT_SNAPSHOT);
   const [booting, setBooting] = useState(hasStudioApi);
@@ -195,6 +202,7 @@ export default function App() {
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [togglingAgent, setTogglingAgent] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [incomingPopups, setIncomingPopups] = useState<IncomingBannerItem[]>([]);
 
   const committedSeqRef = useRef(0);
   const navigateSeqRef = useRef(0);
@@ -329,12 +337,26 @@ export default function App() {
         })
       : () => {};
 
+    const offIncomingNotice = window.studio.onIncomingNotification
+      ? window.studio.onIncomingNotification((payload: IncomingNotificationPayload) => {
+          const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          setIncomingPopups((prev) => [
+            ...prev.filter((p) => p.threadId !== payload.threadId).slice(-1),
+            { ...payload, id },
+          ]);
+          window.setTimeout(() => {
+            setIncomingPopups((prev) => prev.filter((p) => p.id !== id));
+          }, 5500);
+        })
+      : () => {};
+
     return () => {
       alive = false;
       offActivity();
       offState();
       offMsg();
       offNavigate();
+      offIncomingNotice();
     };
   }, [notify]);
 
@@ -527,6 +549,34 @@ export default function App() {
     }, 0);
   }, [chats, snapshot.agentConfig.hiddenThreads]);
 
+  // Keep macOS Dock unread badge synced
+  useEffect(() => {
+    window.studio?.setDockBadge?.(unreadTotal);
+  }, [unreadTotal]);
+
+  // Report active tab & thread so main process avoids redundant alerts for the chat already in view
+  useEffect(() => {
+    window.studio?.reportActiveView?.({
+      tab: activeTab,
+      threadId: activeTab === "chat" ? activeThreadId : null,
+    });
+    if (activeTab === "chat" && activeThreadId) {
+      setIncomingPopups((prev) => prev.filter((p) => p.threadId !== activeThreadId));
+    }
+  }, [activeTab, activeThreadId]);
+
+  const handleOpenIncomingPopup = useCallback((item: IncomingBannerItem) => {
+    setIncomingPopups((prev) => prev.filter((p) => p.id !== item.id));
+    if (item.threadId) {
+      navigateSeqRef.current += 1;
+      setActiveTab("chat");
+      setExternalSelect({
+        threadId: item.threadId,
+        seq: navigateSeqRef.current,
+      });
+    }
+  }, []);
+
   const errorLogCount = useMemo(
     () => snapshot.recentLogs.filter((l) => l.level === "error").length,
     [snapshot.recentLogs],
@@ -590,6 +640,7 @@ export default function App() {
                   stickers={snapshot.stickers}
                   providers={snapshot.providers}
                   externalSelect={externalSelect}
+                  onActiveThreadChange={setActiveThreadId}
                   onRefreshChats={refreshChats}
                   onMarkChatRead={handleMarkChatRead}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
@@ -665,6 +716,62 @@ export default function App() {
         onAfterChange={handleAfterAuthChange}
         onNotify={notify}
       />
+
+      {/* In-App Clickable Incoming Message Banner (when viewing another tab/chat) */}
+      {incomingPopups.length > 0 && (
+        <div className="fixed top-3.5 right-4 z-[65] flex flex-col gap-2 w-[340px] max-w-[calc(100vw-2rem)] pointer-events-none">
+          {incomingPopups.map((item) => {
+            const initial = Array.from((item.peerLabel || "微").trim())[0]?.toUpperCase() || "微";
+            return (
+              <div
+                key={item.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => handleOpenIncomingPopup(item)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleOpenIncomingPopup(item);
+                  }
+                }}
+                className="pointer-events-auto group flex items-center gap-3 px-3.5 py-3 rounded-2xl bg-surface/95 backdrop-blur-xl border border-strong hover:border-emerald-500/50 shadow-xl cursor-pointer transition-all animate-fade-up"
+              >
+                <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-emerald-600 text-white text-[14px] font-semibold flex items-center justify-center shrink-0 shadow-sm">
+                  <span>{initial}</span>
+                  <span className="absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[var(--bg-surface)]" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[13px] font-semibold text-primary truncate">
+                        {item.peerLabel}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--emerald-soft)] text-emerald-tone text-[11px] font-medium shrink-0">
+                        {item.isGroup ? "群聊" : "新消息"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIncomingPopups((prev) => prev.filter((p) => p.id !== item.id));
+                      }}
+                      className="text-faint hover:text-primary p-0.5 rounded shrink-0"
+                      aria-label="关闭消息提醒"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="mt-0.5 text-[12.5px] text-secondary line-clamp-2 leading-snug break-words">
+                    {item.preview}
+                  </div>
+                </div>
+                <MessageSquare className="w-3.5 h-3.5 text-emerald-tone opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Crisp macOS Toast Stack */}
       {toasts.length > 0 && (

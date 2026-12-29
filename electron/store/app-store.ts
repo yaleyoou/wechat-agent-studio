@@ -351,6 +351,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     manualSendPauseMinutes: 10,
     threadOverrides: {},
     desktopNotifications: true,
+    notificationSound: true,
     openAtLogin: false,
     groupRequireMention: true,
     directTriggerPrefix: "",
@@ -543,6 +544,10 @@ export class AppStore {
         typeof patch.desktopNotifications === "boolean"
           ? patch.desktopNotifications
           : (base.desktopNotifications ?? true),
+      notificationSound:
+        typeof patch.notificationSound === "boolean"
+          ? patch.notificationSound
+          : (base.notificationSound ?? true),
       openAtLogin:
         typeof patch.openAtLogin === "boolean" ? patch.openAtLogin : (base.openAtLogin ?? false),
       subagentEnabled:

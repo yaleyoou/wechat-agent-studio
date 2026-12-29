@@ -267,6 +267,7 @@ export interface AgentConfig {
   manualSendPauseMinutes?: number;
   threadOverrides?: Record<string, ThreadModelOverride>;
   desktopNotifications?: boolean;
+  notificationSound?: boolean;
   openAtLogin?: boolean;
   subagentEnabled?: boolean;
   subagentDefaults?: ThreadModelOverride;
@@ -339,6 +340,15 @@ export interface AppSnapshot {
   memoryText: string;
   stickers: StickerEntry[];
   recentLogs: ActivityEvent[];
+}
+
+export interface IncomingNotificationPayload {
+  threadId: string;
+  peerLabel: string;
+  preview: string;
+  isGroup?: boolean;
+  whitelisted?: boolean;
+  ts?: number;
 }
 
 export interface StudioApi {
@@ -450,6 +460,9 @@ export interface StudioApi {
   }>;
   removeSticker: (stickerId: string) => Promise<StickerEntry[]>;
   setOpenAtLogin: (enabled: boolean) => Promise<{ ok: boolean; openAtLogin: boolean }>;
+  testNotification: () => Promise<{ ok: boolean }>;
+  reportActiveView: (state: { tab: string; threadId: string | null }) => void;
+  setDockBadge: (count: number) => void;
   openLogsDir: () => Promise<{ ok: boolean; path: string }>;
   exportDiagnostics: () => Promise<{
     ok: boolean;
@@ -463,6 +476,7 @@ export interface StudioApi {
   onStateChanged: (cb: (patch: Partial<AppSnapshot>) => void) => () => void;
   onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) => () => void;
   onNavigateToThread: (cb: (threadId: string) => void) => () => void;
+  onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) => () => void;
 }
 
 declare global {

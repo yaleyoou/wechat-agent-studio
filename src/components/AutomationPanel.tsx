@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -18,6 +19,7 @@ import {
   Save,
   Send,
   Sparkles,
+  Volume2,
   X,
 } from "lucide-react";
 import type {
@@ -385,14 +387,53 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     const prevCfg = prevAgentConfigRef.current;
     prevAgentConfigRef.current = agentConfig;
     if (prevCfg === agentConfig) return;
-    const prevRest = { ...prevCfg, openAtLogin: undefined };
-    const nextRest = { ...agentConfig, openAtLogin: undefined };
+    const prevRest = {
+      ...prevCfg,
+      openAtLogin: undefined,
+      desktopNotifications: undefined,
+      notificationSound: undefined,
+    };
+    const nextRest = {
+      ...agentConfig,
+      openAtLogin: undefined,
+      desktopNotifications: undefined,
+      notificationSound: undefined,
+    };
     if (JSON.stringify(prevRest) === JSON.stringify(nextRest)) {
-      setDraft((cur) => ({ ...cur, openAtLogin: agentConfig.openAtLogin }));
+      setDraft((cur) => ({
+        ...cur,
+        openAtLogin: agentConfig.openAtLogin,
+        desktopNotifications: agentConfig.desktopNotifications,
+        notificationSound: agentConfig.notificationSound,
+      }));
       return;
     }
     setDraft(agentConfig);
   }, [agentConfig]);
+
+  const handleToggleDesktopSwitch = async (
+    field: "desktopNotifications" | "notificationSound",
+    next: boolean,
+  ) => {
+    setDraft((prev) => ({ ...prev, [field]: next }));
+    await onUpdateAgentConfig({ [field]: next });
+  };
+
+  const handleTestNotification = async () => {
+    if (!window.studio?.testNotification) {
+      onNotify("info", "预览模式：将在桌面右上角弹出提示卡片并播放提示音");
+      return;
+    }
+    try {
+      await window.studio.testNotification();
+      onNotify("success", "已发送测试通知，请留意屏幕右上角弹窗与提示音");
+    } catch (err) {
+      onNotify(
+        "error",
+        `测试通知失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
 
   const handleToggleOpenAtLogin = async (next: boolean) => {
     if (togglingOpenAtLogin) return;
@@ -2174,13 +2215,42 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                 </div>
 
                 <SwitchRow
-                  title="macOS 桌面通知"
-                  desc="白名单收到新消息且窗口不在前台时推送系统通知"
+                  title="新消息桌面弹窗"
+                  desc="收到微信新消息时，后台弹出右上角悬浮提醒并跳动 Dock 图标，点击直达会话（即时生效）"
                   checked={draft.desktopNotifications ?? true}
                   onChange={(v) =>
-                    setDraft({ ...draft, desktopNotifications: v })
+                    void handleToggleDesktopSwitch("desktopNotifications", v)
                   }
                 />
+
+                <SwitchRow
+                  title="新消息提示音"
+                  desc="收到新消息时播放 macOS 提示音，当前正在查看该会话时自动静音（即时生效）"
+                  checked={draft.notificationSound ?? true}
+                  onChange={(v) =>
+                    void handleToggleDesktopSwitch("notificationSound", v)
+                  }
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-primary flex items-center gap-1.5">
+                      <Bell className="w-3.5 h-3.5 text-accent" />
+                      <span>立即试听与预览弹窗</span>
+                    </div>
+                    <div className="text-[12.5px] text-muted mt-0.5">
+                      触发一次真实提示音与右上角悬浮通知卡片，确认音量与弹出效果
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleTestNotification()}
+                    className="studio-btn studio-btn-secondary h-9 px-3.5 text-[12.5px] shrink-0"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>测试提示音与弹窗</span>
+                  </button>
+                </div>
 
                 <SwitchRow
                   title="登录 macOS 时自动启动"

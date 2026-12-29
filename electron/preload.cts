@@ -6,6 +6,7 @@ import type {
   FetchModelsRequest,
   HarnessId,
   HubConfig,
+  IncomingNotificationPayload,
   ProviderProfile,
   StudioApi,
 } from "../shared/types.js";
@@ -122,6 +123,10 @@ const api: StudioApi = {
   importLocalSticker: () => ipcRenderer.invoke("studio:importLocalSticker"),
   removeSticker: (stickerId: string) => ipcRenderer.invoke("studio:removeSticker", stickerId),
   setOpenAtLogin: (enabled: boolean) => ipcRenderer.invoke("studio:setOpenAtLogin", enabled),
+  testNotification: () => ipcRenderer.invoke("studio:testNotification"),
+  reportActiveView: (state: { tab: string; threadId: string | null }) =>
+    ipcRenderer.send("studio:reportActiveView", state),
+  setDockBadge: (count: number) => ipcRenderer.send("studio:setDockBadge", count),
   openLogsDir: () => ipcRenderer.invoke("studio:openLogsDir"),
   exportDiagnostics: () => ipcRenderer.invoke("studio:exportDiagnostics"),
 
@@ -133,6 +138,8 @@ const api: StudioApi = {
     subscribe<{ threadId: string; messageId: string }>("studio:messageCommitted", cb),
   onNavigateToThread: (cb: (threadId: string) => void) =>
     subscribe<string>("studio:navigateToThread", cb),
+  onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) =>
+    subscribe<IncomingNotificationPayload>("studio:incomingNotification", cb),
 };
 
 contextBridge.exposeInMainWorld("studio", api);
