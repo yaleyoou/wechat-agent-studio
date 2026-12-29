@@ -1,18 +1,24 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Check,
   CheckCircle2,
   Cpu,
+  Crown,
   Download,
   Eye,
   EyeOff,
   Info,
   Loader2,
+  MessageCircle,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Save,
   Shield,
+  ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -24,15 +30,52 @@ import type {
   HarnessId,
   ProviderProfile,
   ProviderTestResult,
+  ThreadModelOverride,
+  ThreadRole,
 } from "@shared/types";
+import { ModelCombobox } from "./ModelCombobox";
 
 interface HarnessPanelProps {
   agentConfig: AgentConfig;
   providers: ProviderProfile[];
   harnesses: HarnessDetection[];
   onAfterChange: () => Promise<void>;
+  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
+
+const ROLE_OVERRIDE_ITEMS: Array<{
+  key: string;
+  role: ThreadRole;
+  title: string;
+  desc: string;
+  badgeClass: string;
+}> = [
+  {
+    key: "role:owner",
+    role: "owner",
+    title: "主人 Owner",
+    desc: "全工作区与跨会话工具调度，适合分配主力旗舰模型",
+    badgeClass:
+      "bg-amber-500/15 border-amber-500/35 text-amber-600 dark:text-amber-400",
+  },
+  {
+    key: "role:friend",
+    role: "friend",
+    title: "信任好友 Friend",
+    desc: "日常高频聊天、生图与查资料，可按需指定均衡或拟人模型",
+    badgeClass:
+      "bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400",
+  },
+  {
+    key: "role:guest",
+    role: "guest",
+    title: "纯聊天 Guest",
+    desc: "群聊与只读闲聊，可切至更快更省的轻量引擎或模型",
+    badgeClass:
+      "bg-slate-500/15 border-slate-500/30 text-slate-600 dark:text-slate-300",
+  },
+];
 
 const HARNESS_META: Record<
   HarnessId,
@@ -108,6 +151,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   providers,
   harnesses,
   onAfterChange,
+  onUpdateAgentConfig,
   onNotify,
 }) => {
   const [selectedHarness, setSelectedHarness] = useState<HarnessId>(
@@ -118,6 +162,144 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   const [importNotes, setImportNotes] = useState<string[] | null>(null);
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
+
+  // Role & Background Subagent routing draft state
+  const [roleOverridesDraft, setRoleOverridesDraft] = useState<
+    Record<string, ThreadModelOverride>
+  >(agentConfig.threadOverrides || {});
+  const [subagentDraft, setSubagentDraft] = useState<ThreadModelOverride>(
+    agentConfig.subagentDefaults || {},
+  );
+  const [savingRouting, setSavingRouting] = useState(false);
+
+  useEffect(() => {
+    setRoleOverridesDraft(agentConfig.threadOverrides || {});
+  }, [agentConfig.threadOverrides]);
+
+  useEffect(() => {
+    setSubagentDraft(agentConfig.subagentDefaults || {});
+  }, [agentConfig.subagentDefaults]);
+
+  const routingDirty = useMemo(
+    () =>
+      JSON.stringify(roleOverridesDraft) !==
+        JSON.stringify(agentConfig.threadOverrides || {}) ||
+      JSON.stringify(subagentDraft) !==
+        JSON.stringify(agentConfig.subagentDefaults || {}),
+    [
+      roleOverridesDraft,
+      subagentDraft,
+      agentConfig.threadOverrides,
+      agentConfig.subagentDefaults,
+    ],
+  );
+
+  const updateRoleOverride = useCallback(
+    (roleKey: string, patch: Partial<ThreadModelOverride>) => {
+      setRoleOverridesDraft((prev) => {
+        const nextMap: Record<string, ThreadModelOverride> = { ...prev };
+        const merged: ThreadModelOverride = {
+          ...(nextMap[roleKey] || {}),
+          ...patch,
+        };
+        if (!merged.harness) delete merged.harness;
+        if (!merged.providerId) delete merged.providerId;
+        if (!merged.model) delete merged.model;
+        if (!merged.reasoningEffort) delete merged.reasoningEffort;
+
+        if (
+          !merged.harness &&
+          !merged.providerId &&
+          !merged.model &&
+          !merged.reasoningEffort
+        ) {
+          delete nextMap[roleKey];
+        } else {
+          nextMap[roleKey] = merged;
+        }
+        return nextMap;
+      });
+    },
+    [],
+  );
+
+  const clearRoleOverride = useCallback((roleKey: string) => {
+    setRoleOverridesDraft((prev) => {
+      const nextMap: Record<string, ThreadModelOverride> = { ...prev };
+      delete nextMap[roleKey];
+      return nextMap;
+    });
+  }, []);
+
+  const updateSubagentDefaults = useCallback(
+    (patch: Partial<ThreadModelOverride>) => {
+      setSubagentDraft((prev) => {
+        const merged: ThreadModelOverride = { ...prev, ...patch };
+        if (!merged.harness) delete merged.harness;
+        if (!merged.providerId) delete merged.providerId;
+        if (!merged.model) delete merged.model;
+        if (!merged.reasoningEffort) delete merged.reasoningEffort;
+        return merged;
+      });
+    },
+    [],
+  );
+
+  const clearSubagentDefaults = useCallback(() => {
+    setSubagentDraft({});
+  }, []);
+
+  const handleSaveRouting = useCallback(async () => {
+    if (savingRouting || !routingDirty) return;
+    setSavingRouting(true);
+    try {
+      const cleanSub: ThreadModelOverride = {};
+      if (subagentDraft.harness) cleanSub.harness = subagentDraft.harness;
+      if (subagentDraft.providerId) cleanSub.providerId = subagentDraft.providerId;
+      if (subagentDraft.model?.trim()) cleanSub.model = subagentDraft.model.trim();
+      if (subagentDraft.reasoningEffort) {
+        cleanSub.reasoningEffort = subagentDraft.reasoningEffort;
+      }
+
+      const cleanOverrides: Record<string, ThreadModelOverride> = Object.fromEntries(
+        Object.entries(roleOverridesDraft)
+          .map(([k, ov]) => {
+            if (!ov) return null;
+            const clean: ThreadModelOverride = {};
+            if (ov.harness) clean.harness = ov.harness;
+            if (ov.providerId) clean.providerId = ov.providerId;
+            const trimmedModel = ov.model?.trim();
+            if (trimmedModel) clean.model = trimmedModel;
+            if (ov.reasoningEffort) clean.reasoningEffort = ov.reasoningEffort;
+            return clean.harness ||
+              clean.providerId ||
+              clean.model ||
+              clean.reasoningEffort
+              ? ([k, clean] as const)
+              : null;
+          })
+          .filter(
+            (entry): entry is readonly [string, ThreadModelOverride] =>
+              entry !== null,
+          ),
+      );
+
+      await onUpdateAgentConfig({
+        threadOverrides: cleanOverrides,
+        subagentDefaults: cleanSub,
+      });
+      onNotify("success", "分角色与后台 Subagent 模型分流配置已保存");
+    } finally {
+      setSavingRouting(false);
+    }
+  }, [
+    onNotify,
+    onUpdateAgentConfig,
+    roleOverridesDraft,
+    routingDirty,
+    savingRouting,
+    subagentDraft,
+  ]);
   const [fetchingCardIds, setFetchingCardIds] = useState<Record<string, boolean>>({});
   const [savingCardModelId, setSavingCardModelId] = useState<string | null>(null);
   const [activatingId, setActivatingId] = useState<string | null>(null);
@@ -1082,6 +1264,476 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
               })}
             </div>
           )}
+        </section>
+
+        {/* Per-Role & Background Subagent Model Routing */}
+        <section className="studio-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-hairline">
+            <div className="flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-indigo-400" />
+              <h3 className="text-[13.5px] font-semibold text-primary">
+                按角色分流与后台 Subagent 模型配置
+              </h3>
+              <span className="px-2 py-0.5 rounded bg-surface-2 border border-hairline text-[11px] font-mono text-muted">
+                全局默认：{HARNESS_META[agentConfig.activeHarness]?.name || agentConfig.activeHarness}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {routingDirty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoleOverridesDraft(agentConfig.threadOverrides || {});
+                    setSubagentDraft(agentConfig.subagentDefaults || {});
+                  }}
+                  className="studio-btn studio-btn-ghost px-2.5 py-1 text-[11.5px]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>还原</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveRouting}
+                disabled={savingRouting || !routingDirty}
+                className="studio-btn studio-btn-primary px-3 py-1.5 text-[12px]"
+              >
+                {savingRouting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>{routingDirty ? "保存分流配置" : "已保存"}</span>
+              </button>
+            </div>
+          </div>
+
+          <p className="text-[11.5px] text-muted leading-relaxed">
+            优先级：<span className="font-mono text-secondary">单会话覆盖 &gt; 角色分流覆盖 &gt; 全局引擎</span>。留空字段自动继承上级默认配置。
+          </p>
+
+          <div className="space-y-3">
+            {ROLE_OVERRIDE_ITEMS.map((item) => {
+              const ov = roleOverridesDraft[item.key];
+              const hasOverride = Boolean(
+                ov &&
+                  (ov.harness ||
+                    ov.providerId ||
+                    ov.model?.trim() ||
+                    ov.reasoningEffort),
+              );
+              const effectiveHarness: HarnessId =
+                ov?.harness || agentConfig.activeHarness;
+              const roleHarnessProviders = providers.filter(
+                (p) => p.harness === effectiveHarness,
+              );
+              const activeHarnessProviderId =
+                agentConfig.activeProviderIds?.[effectiveHarness];
+              const selectedProvider =
+                roleHarnessProviders.find((p) => p.id === ov?.providerId) ||
+                roleHarnessProviders.find(
+                  (p) => p.id === activeHarnessProviderId,
+                ) ||
+                roleHarnessProviders[0] ||
+                null;
+
+              const candidateModels = Array.from(
+                new Set(
+                  [
+                    ...(selectedProvider?.availableModels || []),
+                    selectedProvider?.model || "",
+                    selectedProvider?.extraModels?.sonnet || "",
+                    selectedProvider?.extraModels?.opus || "",
+                    selectedProvider?.extraModels?.haiku || "",
+                  ]
+                    .map((m) => m.trim())
+                    .filter(Boolean),
+                ),
+              );
+              const missingSelectedProvider = Boolean(
+                ov?.providerId &&
+                  !roleHarnessProviders.some((p) => p.id === ov.providerId),
+              );
+
+              return (
+                <div
+                  key={item.key}
+                  className="p-3.5 rounded-xl bg-surface-2/45 border border-hairline space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-medium shrink-0 ${item.badgeClass}`}
+                      >
+                        {item.role === "owner" && <Crown className="w-3 h-3" />}
+                        {item.role === "friend" && (
+                          <ShieldCheck className="w-3 h-3" />
+                        )}
+                        {item.role === "guest" && (
+                          <MessageCircle className="w-3 h-3" />
+                        )}
+                        <span>{item.title}</span>
+                      </span>
+                      <span className="text-[11.5px] text-muted">
+                        {item.desc}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-mono border ${
+                          hasOverride
+                            ? "bg-indigo-500/12 border-indigo-500/30 text-indigo-400"
+                            : "bg-surface border-hairline text-faint"
+                        }`}
+                      >
+                        {hasOverride ? "已分流覆盖" : "继承全局"}
+                      </span>
+                      {hasOverride && (
+                        <button
+                          type="button"
+                          onClick={() => clearRoleOverride(item.key)}
+                          className="studio-btn studio-btn-ghost px-2 py-1 text-[11px]"
+                          title="清除该角色的引擎/Provider/模型覆盖，恢复继承全局设置"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>恢复继承</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        引擎 Harness
+                      </label>
+                      <select
+                        value={ov?.harness || ""}
+                        onChange={(e) => {
+                          const val = e.target.value as HarnessId | "";
+                          const nextHarness = val || agentConfig.activeHarness;
+                          const keepProvider =
+                            ov?.providerId &&
+                            providers.some(
+                              (p) =>
+                                p.id === ov.providerId &&
+                                p.harness === nextHarness,
+                            );
+                          updateRoleOverride(item.key, {
+                            harness: val || undefined,
+                            providerId: keepProvider ? ov?.providerId : undefined,
+                          });
+                        }}
+                        className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                      >
+                        <option value="">
+                          继承全局引擎 ({agentConfig.activeHarness})
+                        </option>
+                        <option value="codex">Codex (codex)</option>
+                        <option value="claude">Claude Code (claude)</option>
+                        <option value="agy">Antigravity (agy)</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        Provider（可选）
+                      </label>
+                      <select
+                        value={ov?.providerId || ""}
+                        onChange={(e) =>
+                          updateRoleOverride(item.key, {
+                            providerId: e.target.value || undefined,
+                          })
+                        }
+                        className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                      >
+                        <option value="">
+                          继承默认 Provider
+                          {selectedProvider && !ov?.providerId
+                            ? ` (${selectedProvider.name})`
+                            : ""}
+                        </option>
+                        {missingSelectedProvider && ov?.providerId && (
+                          <option value={ov.providerId}>
+                            {ov.providerId} (未在列表中)
+                          </option>
+                        )}
+                        {roleHarnessProviders.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {p.model ? ` · ${p.model}` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        Model 覆盖（可选）
+                      </label>
+                      <ModelCombobox
+                        value={ov?.model || ""}
+                        onChange={(nextModel) =>
+                          updateRoleOverride(item.key, {
+                            model: nextModel,
+                          })
+                        }
+                        options={candidateModels}
+                        placeholder={
+                          selectedProvider?.model
+                            ? `默认：${selectedProvider.model}`
+                            : "留空继承 Provider 模型"
+                        }
+                        inheritLabel={
+                          selectedProvider?.model
+                            ? `继承 Provider 默认 (${selectedProvider.model})`
+                            : "留空（继承 Provider 默认模型）"
+                        }
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        推理强度 (effort)
+                      </label>
+                      <select
+                        value={ov?.reasoningEffort || ""}
+                        onChange={(e) =>
+                          updateRoleOverride(item.key, {
+                            reasoningEffort: (e.target.value ||
+                              undefined) as ThreadModelOverride["reasoningEffort"],
+                          })
+                        }
+                        className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                      >
+                        <option value="">
+                          继承 Provider
+                          {selectedProvider?.reasoningEffort
+                            ? ` (${selectedProvider.reasoningEffort})`
+                            : ""}
+                        </option>
+                        <option value="low">low（快速/省额度）</option>
+                        <option value="medium">medium（均衡）</option>
+                        <option value="high">high（深度思考）</option>
+                        <option value="xhigh">xhigh（极深推理）</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Default Background Subagent Engine & Model */}
+            {(() => {
+              const subOv = subagentDraft;
+              const hasSubOverride = Boolean(
+                subOv &&
+                  (subOv.harness ||
+                    subOv.providerId ||
+                    subOv.model?.trim() ||
+                    subOv.reasoningEffort),
+              );
+              const subHarness: HarnessId =
+                subOv?.harness || agentConfig.activeHarness;
+              const subHarnessProviders = providers.filter(
+                (p) => p.harness === subHarness,
+              );
+              const activeSubProviderId =
+                agentConfig.activeProviderIds?.[subHarness];
+              const selectedSubProvider =
+                subHarnessProviders.find((p) => p.id === subOv?.providerId) ||
+                subHarnessProviders.find((p) => p.id === activeSubProviderId) ||
+                subHarnessProviders[0] ||
+                null;
+
+              const subCandidateModels = Array.from(
+                new Set(
+                  [
+                    ...(selectedSubProvider?.availableModels || []),
+                    selectedSubProvider?.model || "",
+                    selectedSubProvider?.extraModels?.opus || "",
+                    selectedSubProvider?.extraModels?.sonnet || "",
+                    selectedSubProvider?.extraModels?.haiku || "",
+                  ]
+                    .map((m) => m.trim())
+                    .filter(Boolean),
+                ),
+              );
+              const missingSubProvider = Boolean(
+                subOv?.providerId &&
+                  !subHarnessProviders.some((p) => p.id === subOv.providerId),
+              );
+
+              return (
+                <div className="p-3.5 rounded-xl bg-cyan-500/[0.04] border border-cyan-500/25 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-mono font-medium shrink-0 bg-cyan-500/15 border-cyan-500/35 text-cyan-600 dark:text-cyan-400">
+                        <Sparkles className="w-3 h-3" />
+                        <span>后台 Subagent 默认配置</span>
+                      </span>
+                      <span className="text-[11.5px] text-muted">
+                        聊天未指定模型时使用此配置；主人聊天里说“用 6.3 astra / 用 claude / 用 gemini neon high 帮我…”会动态派生对应模型
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-mono border ${
+                          hasSubOverride
+                            ? "bg-cyan-500/12 border-cyan-500/30 text-cyan-600 dark:text-cyan-400"
+                            : "bg-surface border-hairline text-faint"
+                        }`}
+                      >
+                        {hasSubOverride
+                          ? [
+                              subOv?.harness || agentConfig.activeHarness,
+                              subOv?.model?.trim(),
+                              subOv?.reasoningEffort,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : "继承当前会话"}
+                      </span>
+                      {hasSubOverride && (
+                        <button
+                          type="button"
+                          onClick={clearSubagentDefaults}
+                          className="studio-btn studio-btn-ghost px-2 py-1 text-[11px]"
+                          title="恢复为继承当前会话引擎与模型"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>恢复继承</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        默认 Subagent 引擎
+                      </label>
+                      <select
+                        value={subOv?.harness || ""}
+                        onChange={(e) => {
+                          const val = e.target.value as HarnessId | "";
+                          const nextHarness = val || agentConfig.activeHarness;
+                          const keepProvider =
+                            subOv?.providerId &&
+                            providers.some(
+                              (p) =>
+                                p.id === subOv.providerId &&
+                                p.harness === nextHarness,
+                            );
+                          updateSubagentDefaults({
+                            harness: val || undefined,
+                            providerId: keepProvider ? subOv?.providerId : undefined,
+                          });
+                        }}
+                        className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                      >
+                        <option value="">
+                          继承当前会话引擎 ({agentConfig.activeHarness})
+                        </option>
+                        <option value="codex">Codex (codex)</option>
+                        <option value="claude">Claude Code (claude)</option>
+                        <option value="agy">Antigravity (agy)</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        Provider（可选）
+                      </label>
+                      <select
+                        value={subOv?.providerId || ""}
+                        onChange={(e) =>
+                          updateSubagentDefaults({
+                            providerId: e.target.value || undefined,
+                          })
+                        }
+                        className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                      >
+                        <option value="">
+                          继承该引擎默认 Provider
+                          {selectedSubProvider && !subOv?.providerId
+                            ? ` (${selectedSubProvider.name})`
+                            : ""}
+                        </option>
+                        {missingSubProvider && subOv?.providerId && (
+                          <option value={subOv.providerId}>
+                            {subOv.providerId} (未在列表中)
+                          </option>
+                        )}
+                        {subHarnessProviders.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {p.model ? ` · ${p.model}` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        默认 Model（如 gpt-6.2-sol）
+                      </label>
+                      <ModelCombobox
+                        value={subOv?.model || ""}
+                        onChange={(nextModel) =>
+                          updateSubagentDefaults({
+                            model: nextModel,
+                          })
+                        }
+                        options={subCandidateModels}
+                        placeholder={
+                          selectedSubProvider?.model
+                            ? `默认：${selectedSubProvider.model}`
+                            : "如 gpt-6.2-sol / gpt-6.3-astra"
+                        }
+                        inheritLabel={
+                          selectedSubProvider?.model
+                            ? `继承 Provider 默认 (${selectedSubProvider.model})`
+                            : "留空（继承 Provider 默认模型）"
+                        }
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted">
+                        推理强度 (effort)
+                      </label>
+                      <select
+                        value={subOv?.reasoningEffort || ""}
+                        onChange={(e) =>
+                          updateSubagentDefaults({
+                            reasoningEffort: (e.target.value ||
+                              undefined) as ThreadModelOverride["reasoningEffort"],
+                          })
+                        }
+                        className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                      >
+                        <option value="">
+                          继承 Provider
+                          {selectedSubProvider?.reasoningEffort
+                            ? ` (${selectedSubProvider.reasoningEffort})`
+                            : ""}
+                        </option>
+                        <option value="low">low（快速/省额度）</option>
+                        <option value="medium">medium（均衡）</option>
+                        <option value="high">high（深度思考）</option>
+                        <option value="xhigh">xhigh（极深推理）</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
         </section>
       </div>
 

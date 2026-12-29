@@ -604,6 +604,7 @@ export default function App() {
                   providers={snapshot.providers}
                   harnesses={snapshot.harnesses}
                   onAfterChange={refreshSnapshot}
+                  onUpdateAgentConfig={handleUpdateAgentConfig}
                   onNotify={notify}
                 />
               )}
@@ -623,7 +624,6 @@ export default function App() {
                 <AutomationPanel
                   agentConfig={snapshot.agentConfig}
                   chats={chats}
-                  providers={snapshot.providers}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
                   onNotify={notify}
                 />
