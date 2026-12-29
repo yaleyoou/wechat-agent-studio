@@ -246,6 +246,7 @@ export interface ThreadModelOverride {
   harness?: HarnessId;
   providerId?: string;
   model?: string;
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "";
 }
 
 export interface AgentConfig {

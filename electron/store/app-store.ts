@@ -162,6 +162,14 @@ function normalizeSingleOverride(
   if (typeof obj.model === "string" && obj.model.trim()) {
     entry.model = obj.model.trim();
   }
+  if (
+    obj.reasoningEffort === "low" ||
+    obj.reasoningEffort === "medium" ||
+    obj.reasoningEffort === "high" ||
+    obj.reasoningEffort === "xhigh"
+  ) {
+    entry.reasoningEffort = obj.reasoningEffort;
+  }
   return entry;
 }
 
@@ -187,7 +195,15 @@ function normalizeThreadOverrides(
     if (typeof obj.model === "string" && obj.model.trim()) {
       entry.model = obj.model.trim();
     }
-    if (entry.harness || entry.providerId || entry.model) {
+    if (
+      obj.reasoningEffort === "low" ||
+      obj.reasoningEffort === "medium" ||
+      obj.reasoningEffort === "high" ||
+      obj.reasoningEffort === "xhigh"
+    ) {
+      entry.reasoningEffort = obj.reasoningEffort;
+    }
+    if (entry.harness || entry.providerId || entry.model || entry.reasoningEffort) {
       out[key] = entry;
     }
   }

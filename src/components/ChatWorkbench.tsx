@@ -449,6 +449,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const [overrideHarness, setOverrideHarness] = useState<HarnessId>("codex");
   const [overrideProviderId, setOverrideProviderId] = useState<string>("");
   const [overrideModel, setOverrideModel] = useState<string>("");
+  const [overrideEffort, setOverrideEffort] = useState<
+    "low" | "medium" | "high" | "xhigh" | ""
+  >("");
   const [savingOverride, setSavingOverride] = useState(false);
 
   // In-thread keyword search
@@ -734,11 +737,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
     if (!selectedChat) return;
     const cur = agentConfig.threadOverrides?.[selectedChat.id];
-    const hasCur = Boolean(cur && (cur.harness || cur.providerId || cur.model));
+    const hasCur = Boolean(
+      cur && (cur.harness || cur.providerId || cur.model || cur.reasoningEffort),
+    );
+    const curRole = getThreadRole(selectedChat);
+    const roleOv = curRole !== "ignore" ? agentConfig.threadOverrides?.[`role:${curRole}`] : undefined;
     setOverrideMode(hasCur ? "custom" : "inherit");
-    setOverrideHarness(cur?.harness || agentConfig.activeHarness);
+    setOverrideHarness(cur?.harness || roleOv?.harness || agentConfig.activeHarness);
     setOverrideProviderId(cur?.providerId || "");
     setOverrideModel(cur?.model || "");
+    setOverrideEffort(cur?.reasoningEffort || "");
 
     const rect = e.currentTarget.getBoundingClientRect();
     const menuWidth = 316;
@@ -1700,12 +1708,17 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           harness: overrideHarness,
           ...(overrideProviderId.trim() ? { providerId: overrideProviderId.trim() } : {}),
           ...(overrideModel.trim() ? { model: overrideModel.trim() } : {}),
+          ...(overrideEffort ? { reasoningEffort: overrideEffort } : {}),
         };
         nextOverrides[selectedChat.id] = entry;
         await onUpdateAgentConfig({ threadOverrides: nextOverrides });
-        const label = entry.model
-          ? `${HARNESS_LABELS[overrideHarness].short} · ${entry.model}`
-          : HARNESS_LABELS[overrideHarness].label;
+        const label = [
+          HARNESS_LABELS[overrideHarness].short,
+          entry.model,
+          entry.reasoningEffort,
+        ]
+          .filter(Boolean)
+          .join(" · ");
         onNotify("success", `已为本会话指定模型：${label}`);
       }
       setOverrideMenu(null);
@@ -1816,24 +1829,36 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const activeThreadOverride = selectedChat
     ? agentConfig.threadOverrides?.[selectedChat.id]
     : undefined;
+  const activeRoleState = selectedChat ? getThreadRole(selectedChat) : "ignore";
+  const activeRoleOverride =
+    activeRoleState !== "ignore"
+      ? agentConfig.threadOverrides?.[`role:${activeRoleState}`]
+      : undefined;
   const hasThreadOverride = Boolean(
     activeThreadOverride &&
-      (activeThreadOverride.harness || activeThreadOverride.providerId || activeThreadOverride.model),
+      (activeThreadOverride.harness ||
+        activeThreadOverride.providerId ||
+        activeThreadOverride.model ||
+        activeThreadOverride.reasoningEffort),
   );
+  const effectiveOverride = hasThreadOverride ? activeThreadOverride : activeRoleOverride;
   const effectiveThreadHarness: HarnessId =
-    activeThreadOverride?.harness || agentConfig.activeHarness;
+    effectiveOverride?.harness || agentConfig.activeHarness;
   const overrideButtonLabel = useMemo(() => {
-    if (!hasThreadOverride || !activeThreadOverride) return null;
+    if (!effectiveOverride) return null;
     const hShort = HARNESS_LABELS[effectiveThreadHarness].short;
-    if (activeThreadOverride.model) {
-      return `${hShort} · ${activeThreadOverride.model}`;
+    const parts: string[] = [hShort];
+    if (effectiveOverride.model) {
+      parts.push(effectiveOverride.model);
+    } else if (effectiveOverride.providerId) {
+      const p = providers.find((item) => item.id === effectiveOverride.providerId);
+      if (p?.model) parts.push(p.model);
     }
-    if (activeThreadOverride.providerId) {
-      const p = providers.find((item) => item.id === activeThreadOverride.providerId);
-      if (p) return `${hShort} · ${p.name}`;
+    if (effectiveOverride.reasoningEffort) {
+      parts.push(effectiveOverride.reasoningEffort);
     }
-    return hShort;
-  }, [hasThreadOverride, activeThreadOverride, effectiveThreadHarness, providers]);
+    return parts.join(" · ");
+  }, [effectiveOverride, effectiveThreadHarness, providers]);
 
   const overrideHarnessProviders = useMemo(
     () => providers.filter((p) => p.harness === overrideHarness),
@@ -3464,6 +3489,32 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     }
                     className="studio-input w-full px-2.5 py-1.5 text-[12px] font-mono"
                   />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-secondary">
+                    推理强度 (effort)
+                  </label>
+                  <select
+                    value={overrideEffort}
+                    onChange={(e) =>
+                      setOverrideEffort(
+                        e.target.value as "low" | "medium" | "high" | "xhigh" | "",
+                      )
+                    }
+                    className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                  >
+                    <option value="">
+                      继承 Provider
+                      {overrideSelectedProvider?.reasoningEffort
+                        ? ` (${overrideSelectedProvider.reasoningEffort})`
+                        : ""}
+                    </option>
+                    <option value="low">low（快速/省额度）</option>
+                    <option value="medium">medium（均衡）</option>
+                    <option value="high">high（深度思考）</option>
+                    <option value="xhigh">xhigh（极深推理）</option>
+                  </select>
                 </div>
               </div>
             )}

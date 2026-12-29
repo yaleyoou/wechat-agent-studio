@@ -54,6 +54,7 @@ export interface IProviderManager {
     req: Omit<HarnessRunRequest, "provider"> & {
       providerIdOverride?: string;
       modelOverride?: string;
+      reasoningEffortOverride?: "low" | "medium" | "high" | "xhigh";
     }
   ): Promise<HarnessRunResult>;
   testProvider(providerId: string, workspaceDir: string): Promise<ProviderTestResult>;

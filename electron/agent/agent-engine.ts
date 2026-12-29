@@ -1126,11 +1126,17 @@ export class AgentEngine {
     harness: HarnessId;
     providerIdOverride?: string;
     modelOverride?: string;
+    reasoningEffortOverride?: "low" | "medium" | "high" | "xhigh";
     displayTarget: string;
   } {
     const subDef = cfg.subagentDefaults;
     const threadOverride = cfg.threadOverrides?.[threadId];
     const roleOverride = cfg.threadOverrides?.[`role:${role}`];
+    const subEffortOverride =
+      (subDef?.reasoningEffort ||
+        threadOverride?.reasoningEffort ||
+        roleOverride?.reasoningEffort ||
+        undefined) as "low" | "medium" | "high" | "xhigh" | undefined;
 
     let providers: ProviderProfile[] = [];
     try {
@@ -1251,7 +1257,10 @@ export class AgentEngine {
     }
 
     // 2. Software-configured default Subagent > thread override > role override > global default
-    const hasSubDef = Boolean(subDef && (subDef.harness || subDef.providerId || subDef.model?.trim()));
+    const hasSubDef = Boolean(
+      subDef &&
+        (subDef.harness || subDef.providerId || subDef.model?.trim() || subDef.reasoningEffort)
+    );
     if (hasSubDef && subDef) {
       const harness: HarnessId =
         subDef.harness ||
@@ -1279,7 +1288,8 @@ export class AgentEngine {
         harness,
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
-        displayTarget: shownModel ? `${harness} · ${shownModel}` : harness,
+        ...(subEffortOverride ? { reasoningEffortOverride: subEffortOverride } : {}),
+        displayTarget: [harness, shownModel, subEffortOverride].filter(Boolean).join(" · "),
       };
     }
 
@@ -1297,7 +1307,8 @@ export class AgentEngine {
       harness,
       ...(providerIdOverride ? { providerIdOverride } : {}),
       ...(modelOverride ? { modelOverride } : {}),
-      displayTarget: shownModel ? `${harness} · ${shownModel}` : harness,
+      ...(subEffortOverride ? { reasoningEffortOverride: subEffortOverride } : {}),
+      displayTarget: [harness, shownModel, subEffortOverride].filter(Boolean).join(" · "),
     };
   }
 
@@ -1894,12 +1905,19 @@ export class AgentEngine {
     await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
     await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
 
-    // Resolve per-thread -> per-role -> global harness/provider/model override
+    // Resolve per-thread -> per-role -> global harness/provider/model/effort override
     const threadOverride = cfg.threadOverrides?.[threadId];
     const roleOverride = cfg.threadOverrides?.[`role:${role}`];
     const harness = threadOverride?.harness || roleOverride?.harness || cfg.activeHarness;
     const providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
     const modelOverride = threadOverride?.model || roleOverride?.model;
+    const reasoningEffortOverride =
+      (threadOverride?.reasoningEffort || roleOverride?.reasoningEffort || undefined) as
+        | "low"
+        | "medium"
+        | "high"
+        | "xhigh"
+        | undefined;
 
     let activeProviderId = providerIdOverride || cfg.activeProviderIds?.[harness] || "";
     try {
@@ -2053,6 +2071,7 @@ export class AgentEngine {
         signal: turnController.signal,
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
+        ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
         ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
       });
     };
@@ -2159,6 +2178,7 @@ export class AgentEngine {
             signal: turnController.signal,
             ...(providerIdOverride ? { providerIdOverride } : {}),
             ...(modelOverride ? { modelOverride } : {}),
+            ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
             ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
           });
           const rewritten = sanitizeSearchCitationsAndUrls((retry.reply || "").trim(), {
@@ -2352,7 +2372,8 @@ export class AgentEngine {
       harness: requestedHarness,
       model: requestedModel,
     });
-    const { harness, providerIdOverride, modelOverride, displayTarget } = resolved;
+    const { harness, providerIdOverride, modelOverride, reasoningEffortOverride, displayTarget } =
+      resolved;
 
     const startedAt = Date.now();
     this.activeSubagents.set(subId, {
@@ -2428,9 +2449,11 @@ export class AgentEngine {
         sandboxMode: ctx.sandboxMode,
         networkAccess: ctx.networkAccess,
         timeoutMs: Math.max(cfg.turnTimeoutMs || 300000, 300000),
+        isolateCodingInstructions: role !== "owner",
         signal: controller.signal,
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
+        ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
         ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
       });
 

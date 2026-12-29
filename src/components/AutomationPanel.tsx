@@ -515,8 +515,9 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         if (!merged.harness) delete merged.harness;
         if (!merged.providerId) delete merged.providerId;
         if (!merged.model) delete merged.model;
+        if (!merged.reasoningEffort) delete merged.reasoningEffort;
 
-        if (!merged.harness && !merged.providerId && !merged.model) {
+        if (!merged.harness && !merged.providerId && !merged.model && !merged.reasoningEffort) {
           delete nextMap[roleKey];
         } else {
           nextMap[roleKey] = merged;
@@ -553,6 +554,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         if (!merged.harness) delete merged.harness;
         if (!merged.providerId) delete merged.providerId;
         if (!merged.model) delete merged.model;
+        if (!merged.reasoningEffort) delete merged.reasoningEffort;
         return {
           ...prev,
           subagentDefaults: merged,
@@ -595,6 +597,9 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
       if (draft.subagentDefaults?.model?.trim()) {
         cleanSubDefaults.model = draft.subagentDefaults.model.trim();
       }
+      if (draft.subagentDefaults?.reasoningEffort) {
+        cleanSubDefaults.reasoningEffort = draft.subagentDefaults.reasoningEffort;
+      }
 
       const sanitizedDraft: AgentConfig = {
         ...draft,
@@ -610,7 +615,11 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     if (ov.providerId) clean.providerId = ov.providerId;
                     const trimmedModel = ov.model?.trim();
                     if (trimmedModel) clean.model = trimmedModel;
-                    return clean.harness || clean.providerId || clean.model
+                    if (ov.reasoningEffort) clean.reasoningEffort = ov.reasoningEffort;
+                    return clean.harness ||
+                      clean.providerId ||
+                      clean.model ||
+                      clean.reasoningEffort
                       ? ([k, clean] as const)
                       : null;
                   })
@@ -1391,7 +1400,8 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
               {ROLE_OVERRIDE_ITEMS.map((item) => {
                 const ov = draft.threadOverrides?.[item.key];
                 const hasOverride = Boolean(
-                  ov && (ov.harness || ov.providerId || ov.model?.trim()),
+                  ov &&
+                    (ov.harness || ov.providerId || ov.model?.trim() || ov.reasoningEffort),
                 );
                 const effectiveHarness: HarnessId =
                   ov?.harness || draft.activeHarness;
@@ -1475,7 +1485,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                       {/* Harness Selector */}
                       <div className="space-y-1">
                         <label className="text-[11px] text-muted">
@@ -1574,6 +1584,34 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                           </datalist>
                         )}
                       </div>
+
+                      {/* Reasoning Effort Selector */}
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted">
+                          推理强度 (effort)
+                        </label>
+                        <select
+                          value={ov?.reasoningEffort || ""}
+                          onChange={(e) =>
+                            updateRoleOverride(item.key, {
+                              reasoningEffort: (e.target.value ||
+                                undefined) as ThreadModelOverride["reasoningEffort"],
+                            })
+                          }
+                          className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                        >
+                          <option value="">
+                            继承 Provider
+                            {selectedProvider?.reasoningEffort
+                              ? ` (${selectedProvider.reasoningEffort})`
+                              : ""}
+                          </option>
+                          <option value="low">low（快速/省额度）</option>
+                          <option value="medium">medium（均衡）</option>
+                          <option value="high">high（深度思考）</option>
+                          <option value="xhigh">xhigh（极深推理）</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1583,7 +1621,11 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
               {(() => {
                 const subOv = draft.subagentDefaults;
                 const hasSubOverride = Boolean(
-                  subOv && (subOv.harness || subOv.providerId || subOv.model?.trim()),
+                  subOv &&
+                    (subOv.harness ||
+                      subOv.providerId ||
+                      subOv.model?.trim() ||
+                      subOv.reasoningEffort),
                 );
                 const subHarness: HarnessId = subOv?.harness || draft.activeHarness;
                 const subHarnessProviders = effectiveProviders.filter(
@@ -1636,7 +1678,11 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                           }`}
                         >
                           {hasSubOverride
-                            ? [subOv?.harness || draft.activeHarness, subOv?.model?.trim()]
+                            ? [
+                                subOv?.harness || draft.activeHarness,
+                                subOv?.model?.trim(),
+                                subOv?.reasoningEffort,
+                              ]
                                 .filter(Boolean)
                                 .join(" · ")
                             : "继承当前会话"}
@@ -1655,7 +1701,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                       <div className="space-y-1">
                         <label className="text-[11px] text-muted">
                           默认 Subagent 引擎
@@ -1748,6 +1794,33 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                             ))}
                           </datalist>
                         )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted">
+                          推理强度 (effort)
+                        </label>
+                        <select
+                          value={subOv?.reasoningEffort || ""}
+                          onChange={(e) =>
+                            updateSubagentDefaults({
+                              reasoningEffort: (e.target.value ||
+                                undefined) as ThreadModelOverride["reasoningEffort"],
+                            })
+                          }
+                          className="studio-input w-full px-2.5 py-1.5 text-[12px]"
+                        >
+                          <option value="">
+                            继承 Provider
+                            {selectedSubProvider?.reasoningEffort
+                              ? ` (${selectedSubProvider.reasoningEffort})`
+                              : ""}
+                          </option>
+                          <option value="low">low（快速/省额度）</option>
+                          <option value="medium">medium（均衡）</option>
+                          <option value="high">high（深度思考）</option>
+                          <option value="xhigh">xhigh（极深推理）</option>
+                        </select>
                       </div>
                     </div>
                   </div>
