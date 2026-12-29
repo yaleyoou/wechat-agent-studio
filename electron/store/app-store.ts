@@ -735,8 +735,10 @@ export class AppStore {
 
         const rewrittenPrompt = legacyPrompt
           ? legacyPrompt
+              .replaceAll(path.join(legacyTools, "gpt-image2.py"), path.join(studioTools, "studio-imagegen.py"))
               .replaceAll(legacyWorkspace, this.workspaceDir)
               .replaceAll(legacyTools, studioTools)
+              .replaceAll("gpt-image2.py", "studio-imagegen.py")
           : undefined;
 
         const legacyProactive =
@@ -915,6 +917,91 @@ export class AppStore {
 
         this.saveStateJson("stickers.json", mergedStickers);
         importedParts.push(`stickers.json (${stickerCount})`);
+      }
+    }
+
+    // Merge legacy moments history so Studio will not re-like/re-comment already processed posts
+    const legacyMomentsPath = path.join(resolvedLegacyDir, "state", "moments.json");
+    if (fs.existsSync(legacyMomentsPath)) {
+      const legacyMoments = readJsonSafe<{
+        seenPostIds?: string[];
+        dailyLikes?: Record<string, number>;
+        dailyComments?: Record<string, number>;
+      }>(legacyMomentsPath);
+      if (legacyMoments && typeof legacyMoments === "object") {
+        const cur = this.loadStateJson<{
+          seenPostIds: string[];
+          dailyLikes: Record<string, number>;
+          dailyComments: Record<string, number>;
+        }>("moments.json", { seenPostIds: [], dailyLikes: {}, dailyComments: {} });
+
+        const seen = Array.from(
+          new Set([
+            ...(Array.isArray(cur.seenPostIds) ? cur.seenPostIds : []),
+            ...(Array.isArray(legacyMoments.seenPostIds) ? legacyMoments.seenPostIds : []),
+          ].filter((x): x is string => typeof x === "string" && x.length > 0))
+        ).slice(-500);
+
+        const mergeCounts = (
+          a: Record<string, number> | undefined,
+          b: Record<string, number> | undefined
+        ): Record<string, number> => {
+          const out: Record<string, number> = { ...(a || {}) };
+          for (const [k, v] of Object.entries(b || {})) {
+            const n = Number(v);
+            if (Number.isFinite(n)) out[k] = Math.max(Number(out[k]) || 0, n);
+          }
+          return out;
+        };
+
+        this.saveStateJson("moments.json", {
+          seenPostIds: seen,
+          dailyLikes: mergeCounts(cur.dailyLikes, legacyMoments.dailyLikes),
+          dailyComments: mergeCounts(cur.dailyComments, legacyMoments.dailyComments),
+        });
+        importedParts.push("moments.json");
+      }
+    }
+
+    // Merge legacy proactive scheduler state so silence windows are preserved
+    const legacyProactivePath = path.join(resolvedLegacyDir, "state", "proactive.json");
+    if (fs.existsSync(legacyProactivePath)) {
+      const legacyProactiveState = readJsonSafe<Record<string, unknown>>(legacyProactivePath);
+      if (legacyProactiveState && typeof legacyProactiveState === "object") {
+        const cur = this.loadStateJson<Record<string, unknown>>("proactive.json", {});
+        this.saveStateJson("proactive.json", { ...legacyProactiveState, ...cur });
+        importedParts.push("proactive.json");
+      }
+    }
+
+    // Merge processed message IDs & cursor so turning on auto-reply won't replay old messages
+    const legacyProcessedPath = path.join(resolvedLegacyDir, "state", "processed.json");
+    if (fs.existsSync(legacyProcessedPath)) {
+      const legacyProcessed = readJsonSafe<unknown>(legacyProcessedPath);
+      if (Array.isArray(legacyProcessed)) {
+        const cur = this.loadStateJson<string[]>("processed.json", []);
+        const merged = Array.from(
+          new Set([
+            ...(Array.isArray(cur) ? cur : []),
+            ...legacyProcessed.filter((x): x is string => typeof x === "string" && x.length > 0),
+          ])
+        ).slice(-5000);
+        this.saveStateJson("processed.json", merged);
+        importedParts.push("processed.json");
+      }
+    }
+
+    const legacyCursorPath = path.join(resolvedLegacyDir, "state", "cursor.txt");
+    const studioCursorPath = path.join(this.stateDir, "cursor.txt");
+    if (fs.existsSync(legacyCursorPath) && !fs.existsSync(studioCursorPath)) {
+      try {
+        const cursorVal = fs.readFileSync(legacyCursorPath, "utf8").trim();
+        if (cursorVal) {
+          writeFileAtomic(studioCursorPath, `${cursorVal}\n`, 0o600);
+          importedParts.push("cursor.txt");
+        }
+      } catch {
+        // Ignore unreadable legacy cursor.
       }
     }
 
