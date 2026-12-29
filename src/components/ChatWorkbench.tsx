@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowUpRight,
   Ban,
+  Bell,
   BellOff,
   Check,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   PauseCircle,
   Pencil,
   Pin,
+  PinOff,
   PlayCircle,
   Plus,
   QrCode,
@@ -34,6 +36,7 @@ import {
   Smile,
   Sparkles,
   Square,
+  Trash2,
   UserPlus,
   Users,
   Wand2,
@@ -454,6 +457,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const [threadSearchFilterOnly, setThreadSearchFilterOnly] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
+  // Right-click chat list context menu (WeChat-style)
+  const [chatContextMenu, setChatContextMenu] = useState<{
+    chat: WeChatChat;
+    top: number;
+    left: number;
+  } | null>(null);
+
   // Manual quote reply target in composer
   const [replyQuote, setReplyQuote] = useState<{
     messageId: string;
@@ -740,17 +750,145 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setOverrideMenu({ top, left });
   };
 
-  // Merge real chats with virtual chats started from Contacts / Whitelist / externalSelect
+  // Check whether a chat box was deleted/hidden by user and has no newer message since
+  const isChatHidden = useCallback(
+    (chat: WeChatChat): boolean => {
+      const hiddenAt = agentConfig.hiddenThreads?.[chat.id];
+      if (!hiddenAt) return false;
+      const lastMsgMs = parseMessageTimeMs(chat.lastMessage?.createdAt);
+      if (lastMsgMs > hiddenAt) return false;
+      return true;
+    },
+    [agentConfig.hiddenThreads],
+  );
+
+  // Merge real chats with virtual chats started from Contacts / Whitelist / externalSelect, filtering deleted chat boxes
   const mergedChats = useMemo(() => {
-    const realIds = new Set(chats.map((c) => c.id));
-    const extras = Object.values(virtualChats).filter((vc) => !realIds.has(vc.id));
-    return [...extras, ...chats];
-  }, [chats, virtualChats]);
+    const visibleReal = chats.filter((c) => !isChatHidden(c));
+    const realIds = new Set(visibleReal.map((c) => c.id));
+    const extras = Object.values(virtualChats).filter(
+      (vc) => !realIds.has(vc.id) && !isChatHidden(vc),
+    );
+    return [...extras, ...visibleReal];
+  }, [chats, virtualChats, isChatHidden]);
+
+  const unhideThread = useCallback(
+    async (threadId: string) => {
+      if (!agentConfig.hiddenThreads?.[threadId]) return;
+      const nextHidden: Record<string, number> = { ...(agentConfig.hiddenThreads || {}) };
+      delete nextHidden[threadId];
+      await onUpdateAgentConfig({ hiddenThreads: nextHidden });
+    },
+    [agentConfig.hiddenThreads, onUpdateAgentConfig],
+  );
+
+  const handleDeleteChatBox = useCallback(
+    async (chat: WeChatChat) => {
+      setChatContextMenu(null);
+      const shownName = getDisplayName(chat.id, chat.displayName);
+      const lastMsgMs = parseMessageTimeMs(chat.lastMessage?.createdAt);
+      const hideTs = Math.max(Date.now(), lastMsgMs + 1000);
+      const nextHidden: Record<string, number> = {
+        ...(agentConfig.hiddenThreads || {}),
+        [chat.id]: hideTs,
+      };
+      setVirtualChats((prev) => {
+        if (!prev[chat.id]) return prev;
+        const next = { ...prev };
+        delete next[chat.id];
+        return next;
+      });
+      if (selectedThreadId === chat.id) {
+        const remaining = mergedChats.filter((c) => c.id !== chat.id);
+        setSelectedThreadId(remaining[0]?.id ?? null);
+      }
+      if (chat.unreadCount > 0) {
+        void onMarkChatRead(chat.id);
+      }
+      await onUpdateAgentConfig({ hiddenThreads: nextHidden });
+      onNotify("info", `已删除「${shownName}」的聊天框（收到新消息时会自动恢复）`);
+    },
+    [
+      agentConfig.hiddenThreads,
+      getDisplayName,
+      mergedChats,
+      onMarkChatRead,
+      onNotify,
+      onUpdateAgentConfig,
+      selectedThreadId,
+    ],
+  );
+
+  const handleTogglePinChat = useCallback(
+    async (chat: WeChatChat) => {
+      setChatContextMenu(null);
+      if (!window.studio) {
+        onNotify("warn", "浏览器预览模式无法置顶会话");
+        return;
+      }
+      const nextPinned = !chat.pinned;
+      try {
+        await window.studio.pinChat(chat.id, nextPinned);
+        onNotify("success", nextPinned ? "已置顶聊天" : "已取消置顶");
+        await onRefreshChats();
+      } catch (err) {
+        onNotify("error", `操作失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [onNotify, onRefreshChats],
+  );
+
+  const handleToggleMuteChat = useCallback(
+    async (chat: WeChatChat) => {
+      setChatContextMenu(null);
+      if (!window.studio) {
+        onNotify("warn", "浏览器预览模式无法修改免打扰");
+        return;
+      }
+      const nextMuted = !chat.muted;
+      try {
+        await window.studio.muteChat(chat.id, nextMuted);
+        onNotify("success", nextMuted ? "已开启消息免打扰" : "已取消消息免打扰");
+        await onRefreshChats();
+      } catch (err) {
+        onNotify("error", `操作失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [onNotify, onRefreshChats],
+  );
+
+  const handleResetChatSessionById = useCallback(
+    async (chat: WeChatChat) => {
+      setChatContextMenu(null);
+      if (!window.studio) return;
+      try {
+        await window.studio.resetSession(chat.id);
+        onNotify("success", `已清空「${getDisplayName(chat.id, chat.displayName)}」的 AI 短期上下文`);
+      } catch (err) {
+        onNotify("error", `清空失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [getDisplayName, onNotify],
+  );
+
+  const openChatContextMenu = useCallback((chat: WeChatChat, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setRoleMenu(null);
+    setPauseMenu(null);
+    setOverrideMenu(null);
+    const menuWidth = 224;
+    const menuHeight = 310;
+    const left = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+    const top = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
+    setChatContextMenu({ chat, top, left });
+  }, []);
 
   const startChatWith = useCallback(
     (target: { id: string; displayName?: string | null; kind?: string }) => {
       const cleanId = target.id.trim();
       if (!cleanId) return;
+      void unhideThread(cleanId);
       const existing = chats.find((c) => c.id === cleanId);
       if (!existing) {
         const kind = isGroupThreadId(cleanId, target.kind) ? "group" : "direct";
@@ -778,7 +916,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       setWhitelistOpen(false);
       setSelectedThreadId(cleanId);
     },
-    [chats, contacts, agentConfig.threadAliases],
+    [chats, contacts, agentConfig.threadAliases, unhideThread],
   );
 
   const filteredChats = useMemo(() => {
@@ -862,6 +1000,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     lastExternalSeqRef.current = externalSelect.seq;
     const cleanId = externalSelect.threadId.trim();
     if (!cleanId) return;
+    void unhideThread(cleanId);
     const existing = chats.find((c) => c.id === cleanId);
     if (!existing) {
       const kind = isGroupThreadId(cleanId) ? "group" : "direct";
@@ -1086,6 +1225,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setStickerPickerOpen(false);
     setPauseMenu(null);
     setOverrideMenu(null);
+    setChatContextMenu(null);
     setPendingPasteImage(null);
     setReplyQuote(null);
     setThreadSearchOpen(false);
@@ -1109,6 +1249,24 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       }
     }
   }, [lastCommitted, selectedThreadId, loadMessages, onMarkChatRead]);
+
+  // Auto-unhide a previously deleted chat box as soon as a live message arrives for it
+  useEffect(() => {
+    if (!lastCommitted?.threadId) return;
+    if (agentConfig.hiddenThreads?.[lastCommitted.threadId]) {
+      void unhideThread(lastCommitted.threadId);
+    }
+  }, [lastCommitted?.threadId, lastCommitted?.seq, agentConfig.hiddenThreads, unhideThread]);
+
+  // Close context menu on Escape
+  useEffect(() => {
+    if (!chatContextMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setChatContextMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [chatContextMenu]);
 
   // Automatically clear unread badge when viewing a chat with unread messages
   useEffect(() => {
@@ -1825,6 +1983,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   role="button"
                   tabIndex={0}
                   onClick={() => setSelectedThreadId(chat.id)}
+                  onContextMenu={(e) => openChatContextMenu(chat, e)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
@@ -2959,6 +3118,150 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           </>
         )}
       </div>
+
+      {/* Floating Right-Click Chat Context Menu (WeChat Desktop Style) */}
+      {chatContextMenu && (() => {
+        const ctxChat = chatContextMenu.chat;
+        const ctxRole = getThreadRole(ctxChat);
+        const ctxName = getDisplayName(ctxChat.id, ctxChat.displayName);
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setChatContextMenu(null)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setChatContextMenu(null);
+              }}
+            />
+            <div
+              className="fixed z-50 w-[224px] rounded-xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
+              style={{
+                top: chatContextMenu.top,
+                left: chatContextMenu.left,
+                boxShadow: "var(--shadow-modal)",
+              }}
+            >
+              <div className="px-2.5 py-1.5 border-b border-hairline mb-1">
+                <div className="text-[11.5px] font-medium text-primary truncate">{ctxName}</div>
+                <div className="text-[10px] font-mono text-faint truncate">{ctxChat.id}</div>
+              </div>
+
+              {ctxChat.unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatContextMenu(null);
+                    void onMarkChatRead(ctxChat.id);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>标为已读</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleTogglePinChat(ctxChat)}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                {ctxChat.pinned ? (
+                  <>
+                    <PinOff className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span>取消置顶</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span>置顶聊天</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleMuteChat(ctxChat)}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                {ctxChat.muted ? (
+                  <>
+                    <Bell className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span>取消免打扰</span>
+                  </>
+                ) : (
+                  <>
+                    <BellOff className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span>消息免打扰</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  setChatContextMenu(null);
+                  openRenameModal(
+                    { id: ctxChat.id, originalName: ctxChat.displayName, kind: ctxChat.kind },
+                    e,
+                  );
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <Pencil className="w-3.5 h-3.5 text-muted shrink-0" />
+                <span>重命名 / 改备注</span>
+              </button>
+
+              {/* Inline quick RBAC switcher */}
+              <div className="px-2 py-1.5 space-y-1">
+                <div className="text-[10.5px] text-faint px-0.5">白名单权限角色</div>
+                <div className="grid grid-cols-4 gap-1">
+                  {RBAC_OPTIONS.map((opt) => {
+                    const active = ctxRole === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          setChatContextMenu(null);
+                          void handleSetThreadRole(ctxChat, opt.value);
+                        }}
+                        className={`py-1 rounded-md text-[10.5px] font-medium border transition-colors ${
+                          active
+                            ? opt.pillClass
+                            : "bg-surface-2/70 border-transparent text-muted hover:text-primary"
+                        }`}
+                      >
+                        {opt.short}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleResetChatSessionById(ctxChat)}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-muted shrink-0" />
+                <span>清空 AI 短期记忆</span>
+              </button>
+
+              <div className="my-1 border-t border-hairline" />
+
+              <button
+                type="button"
+                onClick={() => void handleDeleteChatBox(ctxChat)}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-medium text-rose-500 hover:bg-rose-500/10 transition-colors flex items-center gap-2"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>删除聊天</span>
+              </button>
+            </div>
+          </>
+        );
+      })()}
 
       {/* Floating Per-Thread Pause AI Menu Popover */}
       {pauseMenu && selectedChat && (

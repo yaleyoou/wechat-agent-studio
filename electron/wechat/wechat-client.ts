@@ -910,6 +910,14 @@ export class WeChatClient implements IWeChatClient {
     );
   }
 
+  async pinChat(accountId: string, threadId: string, pinned: boolean): Promise<void> {
+    await this.runWxJson(accountId, ["chats", pinned ? "pin" : "unpin", threadId], 20_000);
+  }
+
+  async muteChat(accountId: string, threadId: string, muted: boolean): Promise<void> {
+    await this.runWxJson(accountId, ["chats", muted ? "mute" : "unmute", threadId], 20_000);
+  }
+
   // --- Media & Voice ---
 
   async downloadMessageMedia(

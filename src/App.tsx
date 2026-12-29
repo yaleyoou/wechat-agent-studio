@@ -58,6 +58,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     threadRoles: {},
     threadAliases: {},
     pausedThreads: {},
+    hiddenThreads: {},
     manualSendPauseMinutes: 10,
     threadOverrides: {},
     desktopNotifications: true,
@@ -483,10 +484,17 @@ export default function App() {
     [notify],
   );
 
-  const unreadTotal = useMemo(
-    () => chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
-    [chats],
-  );
+  const unreadTotal = useMemo(() => {
+    const hiddenMap = snapshot.agentConfig.hiddenThreads || {};
+    return chats.reduce((sum, c) => {
+      const hiddenAt = hiddenMap[c.id];
+      if (hiddenAt) {
+        const ts = c.lastMessage?.createdAt ? Date.parse(c.lastMessage.createdAt) : 0;
+        if (!Number.isFinite(ts) || ts <= hiddenAt) return sum;
+      }
+      return sum + (c.unreadCount || 0);
+    }, 0);
+  }, [chats, snapshot.agentConfig.hiddenThreads]);
 
   const errorLogCount = useMemo(
     () => snapshot.recentLogs.filter((l) => l.level === "error").length,

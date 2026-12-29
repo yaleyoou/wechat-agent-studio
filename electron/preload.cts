@@ -46,6 +46,10 @@ const api: StudioApi = {
   renameChat: (threadId: string, name: string, syncToWeChat?: boolean) =>
     ipcRenderer.invoke("studio:renameChat", threadId, name, syncToWeChat),
   markChatRead: (threadId: string) => ipcRenderer.invoke("studio:markChatRead", threadId),
+  pinChat: (threadId: string, pinned: boolean) =>
+    ipcRenderer.invoke("studio:pinChat", threadId, pinned),
+  muteChat: (threadId: string, muted: boolean) =>
+    ipcRenderer.invoke("studio:muteChat", threadId, muted),
   listMessages: (threadId: string, limit?: number) => ipcRenderer.invoke("studio:listMessages", threadId, limit),
   listMessagesPage: (
     threadId: string,

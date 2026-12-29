@@ -758,6 +758,28 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  ipcMain.handle("studio:pinChat", async (_e, threadId: string, pinned: boolean) => {
+    const cleanId = String(threadId || "").trim();
+    if (!cleanId) throw new Error("会话 ID 不能为空");
+    const { client, accountId } = requireClientAndAccount();
+    await client.pinChat(accountId, cleanId, Boolean(pinned));
+    emitActivity("info", "chat", pinned ? "已置顶会话" : "已取消置顶", cleanId, {
+      threadId: cleanId,
+    });
+    return { ok: true };
+  });
+
+  ipcMain.handle("studio:muteChat", async (_e, threadId: string, muted: boolean) => {
+    const cleanId = String(threadId || "").trim();
+    if (!cleanId) throw new Error("会话 ID 不能为空");
+    const { client, accountId } = requireClientAndAccount();
+    await client.muteChat(accountId, cleanId, Boolean(muted));
+    emitActivity("info", "chat", muted ? "已开启会话免打扰" : "已取消会话免打扰", cleanId, {
+      threadId: cleanId,
+    });
+    return { ok: true };
+  });
+
   ipcMain.handle("studio:listMessages", async (_e, threadId: string, limit = 50) => {
     const { client, accountId } = requireClientAndAccount();
     return client.listMessages(accountId, threadId, limit);

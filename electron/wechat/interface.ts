@@ -69,6 +69,8 @@ export interface IWeChatClient {
   ): Promise<{ id?: string; state?: string }>;
   sendFile(accountId: string, threadId: string, filePath: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
   markChatRead(accountId: string, threadId: string): Promise<void>;
+  pinChat(accountId: string, threadId: string, pinned: boolean): Promise<void>;
+  muteChat(accountId: string, threadId: string, muted: boolean): Promise<void>;
   downloadMessageMedia(
     accountId: string,
     threadId: string,

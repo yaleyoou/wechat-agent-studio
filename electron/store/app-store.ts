@@ -328,6 +328,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     threadAliases: {},
     accountAliases: {},
     pausedThreads: {},
+    hiddenThreads: {},
     manualSendPauseMinutes: 10,
     threadOverrides: {},
     desktopNotifications: true,
@@ -507,6 +508,10 @@ export class AppStore {
         patch.pausedThreads !== undefined
           ? normalizePausedThreads(patch.pausedThreads, {})
           : { ...(base.pausedThreads || {}) },
+      hiddenThreads:
+        patch.hiddenThreads !== undefined
+          ? normalizePausedThreads(patch.hiddenThreads, {})
+          : { ...(base.hiddenThreads || {}) },
       manualSendPauseMinutes:
         typeof patch.manualSendPauseMinutes === "number" && Number.isFinite(patch.manualSendPauseMinutes)
           ? Math.max(0, Math.min(1440, Math.floor(patch.manualSendPauseMinutes)))

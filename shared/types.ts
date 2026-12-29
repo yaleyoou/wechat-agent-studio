@@ -252,6 +252,7 @@ export interface AgentConfig {
   threadAliases: Record<string, string>;
   accountAliases?: Record<string, string>;
   pausedThreads?: Record<string, number>;
+  hiddenThreads?: Record<string, number>;
   manualSendPauseMinutes?: number;
   threadOverrides?: Record<string, ThreadModelOverride>;
   desktopNotifications?: boolean;
@@ -356,6 +357,8 @@ export interface StudioApi {
     syncToWeChat?: boolean
   ) => Promise<{ ok: boolean; syncedToWeChat?: boolean; warning?: string }>;
   markChatRead: (threadId: string) => Promise<{ ok: boolean }>;
+  pinChat: (threadId: string, pinned: boolean) => Promise<{ ok: boolean }>;
+  muteChat: (threadId: string, muted: boolean) => Promise<{ ok: boolean }>;
   listMessages: (threadId: string, limit?: number) => Promise<WeChatMessage[]>;
   listMessagesPage: (
     threadId: string,
