@@ -27,7 +27,7 @@ interface MomentsPersistedState {
 }
 
 const MOMENT_AI_LEAK_RE =
-  /(?:我是|我其实是|作为一个?)\s*(?:GPT|ChatGPT|Claude|Gemini|Codex|AI|人工智能|大模型|机器人)|(?:系统提示词|system\s*prompt)/i;
+  /(?:我是|我其实是|作为一个?)\s*(?:GPT|ChatGPT|Claude|Gemini|Codex|AI|人工智能|大模型|机器人|聊天助手|小助手|智能助手|分身|替身|智能体)|(?:叫我小助手|系统提示词|system\s*prompt)/i;
 
 export interface MomentsEngineOptions {
   storeDir: string;
