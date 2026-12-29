@@ -6,7 +6,7 @@
 
 **A Standalone macOS Desktop Workbench for Autonomous WeChat AI Agents**
 
-Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Tier RBAC Hard Isolation · Non-Blocking Subagents · Native Quote Replies
+Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Layer Isolated Memory & 1M Token Watermark · 3-Tier RBAC Hard Isolation · Non-Blocking Subagents
 
 <p>
   <a href="./README.md">简体中文</a> · <strong>English</strong>
@@ -16,7 +16,7 @@ Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Tier
   <img src="https://img.shields.io/badge/Platform-macOS%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
   <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
   <img src="https://img.shields.io/badge/React-19%20%2B%20TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="React + TypeScript" />
-  <img src="https://img.shields.io/badge/Harnesses-Codex%20%7C%20Claude%20Code%20%7C%20AGY-6366F1?style=flat-square" alt="Harnesses" />
+  <img src="https://img.shields.io/badge/Harnesses-Codex%20%7C%20Claude%20Code%20%7C%20AGY-6366F1?style=flat-square&logo=openai&logoColor=white" alt="Harnesses" />
   <img src="https://img.shields.io/badge/WeChat%20Engine-wx%20v4.18.0-07C160?style=flat-square&logo=wechat&logoColor=white" alt="WeChat Engine" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -31,12 +31,17 @@ Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Tier
 
 ## ✨ Highlights
 
-- **100% Standalone macOS App**: Bundles the MIT-licensed `wx` WeChat daemon plus `ffmpeg` / `ffprobe` directly inside `Contents/Resources/bin/`. Scan a QR code inside the app, auto-reconnect saved sessions on startup, or attach to an existing external Hub.
-- **Multi-Harness Provider Switching (`cc-switch`-style)**: Seamlessly switch between **Codex CLI**, **Claude Code (`cc`)**, and **Antigravity CLI (`agy`)**. Each profile maintains isolated `Base URL`, `API Key`, `Model`, and `Reasoning Effort` without clobbering global `~/.codex` or `~/.claude` configs. Includes live `/v1/models` discovery, connectivity testing, and local / `cc-switch` DB import.
-- **3-Tier RBAC Hard Isolation**: Assign every contact or group to `Owner`, `Friend`, `Guest`, or `Ignore`. Enforced at both the OS process level (`wx` env scrubbing + isolated per-thread workspaces) and engine code level (media path containment + admin command gating).
-- **Non-Blocking Background Subagents & Model Routing**: Heavy tasks (image generation, coding, deep research) are acknowledged immediately in chat and dispatched asynchronously via `[[DELEGATE:...]]` so ongoing conversation never blocks. Supports configurable default Subagent harness/model in the UI and chat-driven dynamic model routing (`[[DELEGATE(harness=..., model=...):...]]`), plus an automatic slow-turn hold-on ack.
-- **Human-Like Chat Pacing & Native WeChat Skills**: Hot-reloading global `memory.md`, Owner natural-language memory append/patch (`[[REMEMBER]]` / `[[MEMORY_PATCH]]`), burst debouncing, stale-reply suppression, `[[NO_REPLY]]` silence, `|||` multi-bubble pacing, native WeChat quote replies (`[[QUOTE:mN]]` + hover-to-quote in composer), proactive check-ins, and Moments vision + like/comment.
-- **Multimodal & Native macOS Ergonomics**: Inline image/sticker previews with lightbox, voice-to-text, `⌘V` clipboard screenshot sending, sticker auto-steal with content-hash deduplication and vision tagging, `gpt-image-2.6-sunburst` generation/editing, macOS Menu Bar tray, desktop notifications, cursor pagination + `⌘F` in-thread search, and daily redacted rolling JSONL logs.
+- **100% Standalone macOS App**: Bundles the MIT-licensed `wx` WeChat daemon plus `ffmpeg` / `ffprobe` directly inside `Contents/Resources/bin/`. Scan a QR code inside the app (with automatic HTTP 409 conflict recovery), auto-reconnect saved sessions on startup, or attach to an existing external Hub.
+- **3-Layer Isolated Memory & 1M-Ready Token-Watermark Compaction**: Inspired by Chroma *Context Rot*, LightMem sleep-time consolidation, and Claude Code context engineering:
+  - **Global Persona (`memory.md`)** for shared self-identity, tone, and few-shot style examples.
+  - **Per-Person Isolated Memory (`memories/threads/<id>.json`)** strictly scoped to each contact/group (manual fixed profile + sleep-time auto-extracted facts that never invalidate live Prompt Cache + recursive rolling episode summaries).
+  - **Real Token-Watermark Rotation**: Tracks exact `input_tokens` / `cached_tokens` from Codex, Claude Code, and AGY, defaulting to **`160K tokens`** (sweet spot below 200K long-context latency/pricing tiers, configurable up to `900K` for 1M-window models) with `14-day / 500-turn` safety fallbacks.
+- **Multi-Harness Provider Switching (`cc-switch`-style)**: Seamlessly switch between **Codex CLI**, **Claude Code (`cc`)**, and **Antigravity CLI (`agy`)** with isolated `Base URL`, `API Key`, `Model`, and `Reasoning Effort`, live `/v1/models` discovery, `cc-switch` DB import, and per-role / per-thread / Subagent model routing.
+- **3-Tier RBAC Hard Isolation & Anti-AI Persona Guard**: Assign every contact or group to `Owner`, `Friend`, `Guest`, or `Ignore`. Enforced at both the OS process level (`wx` env scrubbing + isolated per-thread workspaces + coding `AGENTS.md` isolation) and code level (media path containment, admin command gating, and automated persona-leak / citation scrubbing).
+- **Non-Blocking Background Subagents**: Heavy tasks (image generation, coding, deep research) are acknowledged immediately in chat and dispatched asynchronously via `[[DELEGATE:...]]` so ongoing conversation never blocks, supporting both default Subagent config and dynamic in-chat model selection.
+- **Multimodal & Native macOS Ergonomics**:
+  - **4-Layer macOS Notifications**: Custom translucent floating desktop banner (works reliably on unsigned apps and across full-screen Spaces, click-to-jump without stealing focus) + `afplay` sound chime + Dock unread badge & bounce + clickable in-app message banner + 1-click test.
+  - **Interactive File & Media Cards**: Automatically resolves real filenames & sizes for WeChat files/videos (`PDF`, `DOCX`, `ZIP`, `MP4`) with 1-click **Open / Reveal in Finder / Save As**, clickable link cards, inline image/sticker lightbox, voice-to-text, `⌘V` clipboard image paste, vision-tagged sticker gallery, `gpt-image-2.6-sunburst` generation, and 9-photo Moments vision + comment replies.
 
 ---
 
@@ -45,36 +50,43 @@ Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Tier
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/chat-light.png" alt="Light Mode and Manual Quote Reply" />
+      <img src="docs/screenshots/memory-people.png" alt="Per-Person Isolated Memory and Context Token Meter" />
       <br />
-      <sub><strong>Light Mode & Manual Quote Reply</strong></sub>
+      <sub><strong>Per-Person Isolated Memory & 1M Context Meter</strong></sub>
     </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/chat-light.png" alt="Light Mode and Interactive File Cards" />
+      <br />
+      <sub><strong>Light Mode, Quote Replies & Interactive File Cards</strong></sub>
+    </td>
+  </tr>
+  <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/harness-providers.png" alt="Multi-Harness Provider Manager" />
       <br />
       <sub><strong>Multi-Harness Provider Manager</strong></sub>
     </td>
-  </tr>
-  <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/automation-subagent.png" alt="Per-Role Routing & Default Subagent" />
       <br />
       <sub><strong>Per-Role Model Routing & Default Subagent</strong></sub>
     </td>
+  </tr>
+  <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/memory-persona.png" alt="Global Memory & Persona Editor" />
       <br />
-      <sub><strong>Global Memory & Persona (Split Preview)</strong></sub>
+      <sub><strong>Global Persona Memory (Split Markdown Preview)</strong></sub>
     </td>
-  </tr>
-  <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/sticker-gallery.png" alt="Sticker Gallery" />
       <br />
       <sub><strong>Auto-Steal & Vision-Tagged Sticker Gallery</strong></sub>
     </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/wechat-qr-modal.png" alt="Built-in WeChat QR Login" />
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/wechat-qr-modal.png" alt="Built-in WeChat QR Login" width="68%" />
       <br />
       <sub><strong>Embedded WeChat Engine & QR Login</strong></sub>
     </td>
@@ -91,6 +103,7 @@ Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Tier
 | Cross-Chat Read & Send (`wx`) | Allowed | Blocked (OS Env Scrubbed) | Blocked |
 | Global `memory.md` Write | Allowed (Chat & `/remember`) | Blocked (Code-Enforced) | Blocked |
 | Web / Code / Image Gen / Subagent | Full Workspace | Isolated Thread Dir | Read-Only, No Network |
+| Per-Person Memory Scope | Current Thread Only | Current Thread Only | Current Thread Only |
 
 ---
 
@@ -117,6 +130,7 @@ npm start
 ```bash
 npm run pack:mac
 ditto "release/mac-arm64/WeChat Agent Studio.app" "/Applications/WeChat Agent Studio.app"
+codesign --force --deep --sign - "/Applications/WeChat Agent Studio.app"
 open "/Applications/WeChat Agent Studio.app"
 ```
 
