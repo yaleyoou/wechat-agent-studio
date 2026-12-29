@@ -525,8 +525,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   // Header overflow (···) actions menu
   const [moreMenu, setMoreMenu] = useState<{ top: number; left: number } | null>(null);
 
-  // Per-thread Harness / Model override popover
-  const [overrideMenu, setOverrideMenu] = useState<{ top: number; left: number } | null>(null);
+  // Per-thread Harness / Model override popover (anchored by bottom so expanding never clips off-screen)
+  const [overrideMenu, setOverrideMenu] = useState<{ bottom: number; left: number } | null>(null);
   const [overrideMode, setOverrideMode] = useState<"inherit" | "custom">("inherit");
   const [overrideHarness, setOverrideHarness] = useState<HarnessId>("codex");
   const [overrideProviderId, setOverrideProviderId] = useState<string>("");
@@ -871,18 +871,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setOverrideEffort(cur?.reasoningEffort || "");
 
     const rect = e.currentTarget.getBoundingClientRect();
-    const menuWidth = 332;
-    const estimatedHeight = hasCur ? 390 : 210;
+    const menuWidth = 324;
     const left = Math.max(
       12,
       Math.min(rect.left, window.innerWidth - menuWidth - 12),
     );
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const top =
-      spaceBelow >= estimatedHeight + 16
-        ? rect.bottom + 6
-        : Math.max(12, rect.top - estimatedHeight - 8);
-    setOverrideMenu({ top, left });
+    const bottom = Math.max(
+      16,
+      Math.min(window.innerHeight - rect.top + 8, window.innerHeight - 120),
+    );
+    setOverrideMenu({ bottom, left });
   };
 
   // Check whether a chat box was deleted/hidden by user and has no newer message since
@@ -3886,9 +3884,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             onClick={() => setOverrideMenu(null)}
           />
           <div
-            className="fixed z-50 w-[316px] rounded-xl bg-surface border border-strong p-3.5 space-y-3 animate-fade-up"
+            className="fixed z-50 w-[324px] max-h-[calc(100vh-84px)] overflow-y-auto rounded-xl bg-surface border border-strong p-3.5 space-y-3 animate-fade-up"
             style={{
-              top: overrideMenu.top,
+              bottom: overrideMenu.bottom,
               left: overrideMenu.left,
               boxShadow: "var(--shadow-modal)",
             }}
