@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
-  ChevronRight,
   Clock,
   Columns2,
   Loader2,
@@ -514,9 +513,13 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     });
   };
 
-  // Global Cmd+S / Ctrl+S shortcut
+  // Global Cmd+S / Ctrl+S shortcut & Escape to close global strategy modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && strategyOpen) {
+        setStrategyOpen(false);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         if (activeDoc === "memory" && isMemoryDirty) {
@@ -531,6 +534,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    strategyOpen,
     activeDoc,
     isMemoryDirty,
     isPersonDirty,
@@ -710,37 +714,56 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             </>
           )}
 
-          {activeDoc === "people" && selectedPersonId && (
+          {activeDoc === "people" && (
             <>
               <button
                 type="button"
-                onClick={() => void handleConsolidatePerson(false)}
-                disabled={Boolean(consolidatingMode)}
+                onClick={() => setStrategyOpen(true)}
                 className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
-                title="从最近微信聊天记录中提炼该联系人的个人事实与前情摘要"
+                title="配置全局自动记忆提炼与防超长上下文轮换策略（所有联系人共用）"
               >
-                {consolidatingMode === "extract" ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5 text-accent" />
-                )}
-                <span>提炼记忆</span>
+                <SlidersHorizontal className="w-3.5 h-3.5 text-muted" />
+                <span>
+                  全局策略 ·{" "}
+                  <span className="font-mono tabular-nums text-accent">
+                    {memAuto.enabled ? formatTokenCount(memAuto.contextTokenBudget) : "关"}
+                  </span>
+                </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => void handleConsolidatePerson(true)}
-                disabled={Boolean(consolidatingMode)}
-                className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
-                title="提炼记忆、生成前情摘要，并主动开启全新清爽会话防上下文膨胀"
-              >
-                {consolidatingMode === "rotate" ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-tone" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5 text-emerald-tone" />
-                )}
-                <span>压缩并换新会话</span>
-              </button>
+              {selectedPersonId && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleConsolidatePerson(false)}
+                    disabled={Boolean(consolidatingMode)}
+                    className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                    title="从最近微信聊天记录中提炼该联系人的个人事实与前情摘要"
+                  >
+                    {consolidatingMode === "extract" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-accent" />
+                    )}
+                    <span>提炼记忆</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleConsolidatePerson(true)}
+                    disabled={Boolean(consolidatingMode)}
+                    className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                    title="提炼记忆、生成前情摘要，并主动开启全新清爽会话防上下文膨胀"
+                  >
+                    {consolidatingMode === "rotate" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-tone" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5 text-emerald-tone" />
+                    )}
+                    <span>压缩并换新会话</span>
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -1109,7 +1132,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                         滚动前情摘要
                       </h4>
                       <p className="text-[12.5px] text-muted mt-0.5">
-                        超过轮数上限或隔夜自动换新会话时，将旧对话压缩存放在这里，确保不断片、不漂移。
+                        真实上下文触达水位或长时闲置自动换新会话时，将旧对话递进压缩存放在这里，确保不断片、不漂移。
                       </p>
                     </div>
                     <span className="text-[12px] font-mono tabular-nums text-faint shrink-0">
@@ -1157,178 +1180,194 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     </div>
                   )}
                 </section>
-
-                {/* Card 4: Collapsible Memory Automation & Compaction Settings */}
-                <section className="studio-card overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setStrategyOpen((v) => !v)}
-                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--bg-hover)] transition-colors text-left"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      {strategyOpen ? (
-                        <ChevronDown className="w-4 h-4 text-muted" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-muted" />
-                      )}
-                      <SlidersHorizontal className="w-4 h-4 text-accent" />
-                      <span className="text-[13.5px] font-medium text-primary">
-                        自动记忆与防超长轮换策略
-                      </span>
-                    </div>
-                    <span className="text-[12px] text-muted font-mono tabular-nums">
-                      {memAuto.enabled
-                        ? `水位 ${formatTokenCount(memAuto.contextTokenBudget)} tokens · 闲置 ${Math.max(1, Math.round((memAuto.rotateIdleHours || 336) / 24))} 天轮换`
-                        : "已关闭"}
-                    </span>
-                  </button>
-
-                  {strategyOpen && (
-                    <div className="px-5 pb-5 pt-2 border-t border-hairline space-y-4">
-                      <div className="flex items-center justify-between gap-4">
-                        <div>
-                          <div className="text-[13px] font-medium text-primary">
-                            启用人物专属记忆与自动轮换
-                          </div>
-                          <div className="text-[12px] text-muted mt-0.5">
-                            按联系人隔离注入专属档案，并在对话过长或隔夜时主动换新清爽会话
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={memAuto.enabled}
-                          onClick={() => void handleUpdateMemAuto({ enabled: !memAuto.enabled })}
-                          className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                            memAuto.enabled ? "bg-emerald-500" : "bg-surface-3"
-                          }`}
-                        >
-                          <span
-                            className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
-                              memAuto.enabled ? "translate-x-4" : "translate-x-0"
-                            }`}
-                          />
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-4">
-                        <div>
-                          <div className="text-[13px] font-medium text-primary">
-                            睡眠期后台静默提炼（不重置会话）
-                          </div>
-                          <div className="text-[12px] text-muted mt-0.5">
-                            对话静默 20 分钟后异步提炼个人细节写入档案，完全不打断当前 Session 与 Prompt Cache
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={memAuto.autoExtract}
-                          onClick={() =>
-                            void handleUpdateMemAuto({ autoExtract: !memAuto.autoExtract })
-                          }
-                          className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                            memAuto.autoExtract ? "bg-emerald-500" : "bg-surface-3"
-                          }`}
-                        >
-                          <span
-                            className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
-                              memAuto.autoExtract ? "translate-x-4" : "translate-x-0"
-                            }`}
-                          />
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                        <label className="space-y-1.5">
-                          <span className="text-[12px] text-muted">
-                            压缩水位（K tokens）
-                          </span>
-                          <input
-                            type="number"
-                            min={16}
-                            max={900}
-                            step={16}
-                            value={Math.round((memAuto.contextTokenBudget || 160000) / 1000)}
-                            onChange={(e) => {
-                              const k = Math.max(
-                                16,
-                                Math.min(900, Math.floor(Number(e.target.value) || 160)),
-                              );
-                              void handleUpdateMemAuto({ contextTokenBudget: k * 1000 });
-                            }}
-                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
-                          />
-                        </label>
-                        <label className="space-y-1.5">
-                          <span className="text-[12px] text-muted">长时闲置轮换（天）</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={60}
-                            value={Math.max(1, Math.round((memAuto.rotateIdleHours || 336) / 24))}
-                            onChange={(e) => {
-                              const days = Math.max(
-                                1,
-                                Math.min(60, Math.floor(Number(e.target.value) || 14)),
-                              );
-                              void handleUpdateMemAuto({ rotateIdleHours: days * 24 });
-                            }}
-                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
-                          />
-                        </label>
-                        <label className="space-y-1.5">
-                          <span className="text-[12px] text-muted">轮数兜底上限（轮）</span>
-                          <input
-                            type="number"
-                            min={30}
-                            max={2000}
-                            step={50}
-                            value={memAuto.maxSessionTurns}
-                            onChange={(e) => {
-                              const v = Math.max(
-                                30,
-                                Math.min(2000, Math.floor(Number(e.target.value) || 500)),
-                              );
-                              void handleUpdateMemAuto({ maxSessionTurns: v });
-                            }}
-                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[12px] text-faint mr-1">推荐水位：</span>
-                        {[
-                          { label: "64K（省额）", val: 64000 },
-                          { label: "160K（1M 推荐）", val: 160000 },
-                          { label: "300K（长续航）", val: 300000 },
-                          { label: "600K（极限长窗）", val: 600000 },
-                        ].map((preset) => {
-                          const active = memAuto.contextTokenBudget === preset.val;
-                          return (
-                            <button
-                              key={preset.val}
-                              type="button"
-                              onClick={() =>
-                                void handleUpdateMemAuto({ contextTokenBudget: preset.val })
-                              }
-                              className={`px-2.5 py-1 rounded-lg text-[12px] border transition-colors ${
-                                active
-                                  ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-accent font-medium"
-                                  : "bg-surface-2/60 border-hairline text-muted hover:text-primary"
-                              }`}
-                            >
-                              {preset.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </section>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Global Shared Memory & Compaction Strategy Modal */}
+      {strategyOpen && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-5 animate-fade-up"
+          onClick={() => setStrategyOpen(false)}
+        >
+          <div
+            className="w-full max-w-[540px] rounded-2xl bg-surface border border-strong overflow-hidden"
+            style={{ boxShadow: "var(--shadow-modal)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <SlidersHorizontal className="w-4 h-4 text-accent shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-[14.5px] font-semibold text-primary">
+                    全局自动记忆与防超长轮换策略
+                  </h3>
+                  <p className="text-[12px] text-muted mt-0.5">
+                    全局公共设置，统一作用于所有联系人与群聊会话（修改后即时生效）
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStrategyOpen(false)}
+                className="studio-btn studio-btn-ghost w-8 h-8 p-0 shrink-0"
+                aria-label="关闭"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-primary">
+                    启用人物专属记忆与自动轮换
+                  </div>
+                  <div className="text-[12px] text-muted mt-0.5">
+                    按联系人隔离注入专属档案，并在触达上下文水位时自动递进压缩换新会话
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={memAuto.enabled}
+                  onClick={() => void handleUpdateMemAuto({ enabled: !memAuto.enabled })}
+                  className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                    memAuto.enabled ? "bg-emerald-500" : "bg-surface-3"
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                      memAuto.enabled ? "translate-x-4" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-primary">
+                    睡眠期后台静默提炼（不重置会话）
+                  </div>
+                  <div className="text-[12px] text-muted mt-0.5">
+                    对话静默 20 分钟后异步提炼个人细节写入档案，完全不打断当前 Session 与 Prompt Cache
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={memAuto.autoExtract}
+                  onClick={() =>
+                    void handleUpdateMemAuto({ autoExtract: !memAuto.autoExtract })
+                  }
+                  className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                    memAuto.autoExtract ? "bg-emerald-500" : "bg-surface-3"
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                      memAuto.autoExtract ? "translate-x-4" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <label className="space-y-1.5">
+                  <span className="text-[12px] text-muted">压缩水位（K tokens）</span>
+                  <input
+                    type="number"
+                    min={16}
+                    max={900}
+                    step={16}
+                    value={Math.round((memAuto.contextTokenBudget || 160000) / 1000)}
+                    onChange={(e) => {
+                      const k = Math.max(
+                        16,
+                        Math.min(900, Math.floor(Number(e.target.value) || 160)),
+                      );
+                      void handleUpdateMemAuto({ contextTokenBudget: k * 1000 });
+                    }}
+                    className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                  />
+                </label>
+                <label className="space-y-1.5">
+                  <span className="text-[12px] text-muted">长时闲置轮换（天）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={Math.max(1, Math.round((memAuto.rotateIdleHours || 336) / 24))}
+                    onChange={(e) => {
+                      const days = Math.max(
+                        1,
+                        Math.min(60, Math.floor(Number(e.target.value) || 14)),
+                      );
+                      void handleUpdateMemAuto({ rotateIdleHours: days * 24 });
+                    }}
+                    className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                  />
+                </label>
+                <label className="space-y-1.5">
+                  <span className="text-[12px] text-muted">轮数兜底上限（轮）</span>
+                  <input
+                    type="number"
+                    min={30}
+                    max={2000}
+                    step={50}
+                    value={memAuto.maxSessionTurns}
+                    onChange={(e) => {
+                      const v = Math.max(
+                        30,
+                        Math.min(2000, Math.floor(Number(e.target.value) || 500)),
+                      );
+                      void handleUpdateMemAuto({ maxSessionTurns: v });
+                    }}
+                    className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[12px] text-faint mr-1">推荐水位：</span>
+                {[
+                  { label: "64K（省额）", val: 64000 },
+                  { label: "160K（1M 推荐）", val: 160000 },
+                  { label: "300K（长续航）", val: 300000 },
+                  { label: "600K（极限长窗）", val: 600000 },
+                ].map((preset) => {
+                  const active = memAuto.contextTokenBudget === preset.val;
+                  return (
+                    <button
+                      key={preset.val}
+                      type="button"
+                      onClick={() =>
+                        void handleUpdateMemAuto({ contextTokenBudget: preset.val })
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[12px] border transition-colors ${
+                        active
+                          ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-accent font-medium"
+                          : "bg-surface-2/60 border-hairline text-muted hover:text-primary"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-hairline flex justify-end">
+              <button
+                type="button"
+                onClick={() => setStrategyOpen(false)}
+                className="studio-btn studio-btn-primary h-8 px-4 text-[12.5px]"
+              >
+                完成
+              </button>
+            </div>
           </div>
         </div>
       )}
