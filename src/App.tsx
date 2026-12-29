@@ -1,0 +1,612 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, Info, Loader2, X } from "lucide-react";
+import type {
+  ActivityEvent,
+  AgentConfig,
+  AppSnapshot,
+  WeChatChat,
+} from "@shared/types";
+import { Sidebar, type NavTab } from "./components/Sidebar";
+import { ChatWorkbench } from "./components/ChatWorkbench";
+import { WeChatAuthModal } from "./components/WeChatAuthModal";
+import { HarnessPanel } from "./components/HarnessPanel";
+import { MemoryPersonaPanel } from "./components/MemoryPersonaPanel";
+import { AutomationPanel } from "./components/AutomationPanel";
+import { StickerGallery } from "./components/StickerGallery";
+import { ActivityConsole } from "./components/ActivityConsole";
+
+type ToastLevel = "info" | "success" | "warn" | "error";
+
+interface ToastItem {
+  id: string;
+  level: ToastLevel;
+  text: string;
+}
+
+const DEFAULT_SNAPSHOT: AppSnapshot = {
+  hubConfig: {
+    mode: "embedded",
+    embeddedPort: 16174,
+    externalUrl: "http://127.0.0.1:6174",
+    externalTokenFile: "~/.config/agent-wechat/desktop.token",
+  },
+  hubStatus: {
+    mode: "embedded",
+    running: false,
+    healthy: false,
+    url: "http://127.0.0.1:16174",
+    pid: null,
+    version: null,
+    error: null,
+    activeAccountId: null,
+  },
+  accounts: [],
+  agentConfig: {
+    autoReplyEnabled: true,
+    dryRun: false,
+    activeHarness: "codex",
+    activeProviderIds: {
+      codex: "",
+      claude: "",
+      agy: "",
+    },
+    sandboxMode: "workspace-write",
+    networkAccess: true,
+    allowAllDirect: false,
+    allowDirectThreads: [],
+    allowGroupThreads: [],
+    threadRoles: {},
+    groupRequireMention: true,
+    directTriggerPrefix: "",
+    selfTriggerThreads: ["filehelper"],
+    selfTriggerPrefix: "/ai",
+    resetCommand: "/reset",
+    debounceMs: 6500,
+    maxDebounceWaitMs: 22000,
+    maxBubbles: 4,
+    bubbleDelayMs: [900, 2200],
+    replyDelayMs: [1200, 3200],
+    maxMessageAgeSeconds: 180,
+    maxRepliesPerMinute: 12,
+    maxReplyChars: 600,
+    turnTimeoutMs: 120000,
+    keepSessionMemory: true,
+    markChatRead: true,
+    systemPrompt: "",
+    proactive: {
+      enabled: false,
+      threads: [],
+      activeHoursBeijing: [10, 23.5],
+      minSilenceMinutes: 90,
+      maxSilenceMinutes: 240,
+      maxPerThreadPerDay: 2,
+      maxUnanswered: 1,
+      checkIntervalSeconds: 300,
+    },
+    moments: {
+      enabled: false,
+      allowAuthors: [],
+      allowLike: true,
+      allowComment: true,
+      activeHoursBeijing: [9, 23.5],
+      maxPostAgeHours: 12,
+      maxLikesPerDay: 15,
+      maxCommentsPerDay: 6,
+      delaySeconds: [30, 120],
+      checkIntervalMinutes: 25,
+    },
+    stickers: {
+      enabled: true,
+      autoSteal: true,
+      maxCatalogInPrompt: 40,
+    },
+    imageGen: {
+      enabled: true,
+      model: "gpt-image-2.6-sunburst",
+      baseUrl: "",
+      apiKey: "",
+      defaultSize: "1024x1024",
+      defaultQuality: "high",
+    },
+  },
+  agentState: {
+    running: false,
+    activeHarness: "codex",
+    activeProviderName: "",
+    inFlightThreads: [],
+    debouncingThreads: [],
+    sessionCount: 0,
+    stickerCount: 0,
+    startedAt: null,
+  },
+  providers: [],
+  harnesses: [
+    {
+      harness: "codex",
+      installed: false,
+      binaryPath: null,
+      version: null,
+      authNote: "使用 ~/.codex/config.toml 或隔离 API Key",
+    },
+    {
+      harness: "claude",
+      installed: false,
+      binaryPath: null,
+      version: null,
+      authNote: "使用 ~/.claude 或隔离 Anthropic API Key",
+    },
+    {
+      harness: "agy",
+      installed: false,
+      binaryPath: null,
+      version: null,
+      authNote: "通过本机 agy login Google OAuth 鉴权",
+    },
+  ],
+  memoryText: "",
+  stickers: [],
+  recentLogs: [],
+};
+
+const MAX_LOGS = 500;
+
+export default function App() {
+  const hasStudioApi = typeof window !== "undefined" && Boolean(window.studio);
+
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      return localStorage.getItem("was-theme") === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+
+  const [activeTab, setActiveTab] = useState<NavTab>("chat");
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [snapshot, setSnapshot] = useState<AppSnapshot>(DEFAULT_SNAPSHOT);
+  const [booting, setBooting] = useState(hasStudioApi);
+
+  const [chats, setChats] = useState<WeChatChat[]>([]);
+  const [loadingChats, setLoadingChats] = useState(false);
+  const [lastCommitted, setLastCommitted] = useState<{
+    threadId: string;
+    messageId: string;
+    seq: number;
+  } | null>(null);
+
+  const [memoryDirty, setMemoryDirty] = useState(false);
+  const [togglingAgent, setTogglingAgent] = useState(false);
+  const [importingLegacy, setImportingLegacy] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const committedSeqRef = useRef(0);
+
+  const notify = useCallback((level: ToastLevel, text: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, level, text }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3800);
+  }, []);
+
+  // Apply theme to <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    try {
+      localStorage.setItem("was-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  const refreshSnapshot = useCallback(async () => {
+    if (!window.studio) return;
+    try {
+      const next = await window.studio.getSnapshot();
+      setSnapshot(next);
+    } catch (err) {
+      notify(
+        "error",
+        `读取状态失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }, [notify]);
+
+  const refreshChats = useCallback(async () => {
+    if (!window.studio) return;
+    setLoadingChats(true);
+    try {
+      const list = await window.studio.listChats(80);
+      setChats(Array.isArray(list) ? list : []);
+    } catch (err) {
+      // Hub may be offline; don't spam error toasts during startup
+      if (snapshot.hubStatus.healthy) {
+        notify(
+          "error",
+          `拉取会话列表失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } finally {
+      setLoadingChats(false);
+    }
+  }, [notify, snapshot.hubStatus.healthy]);
+
+  // Initial bootstrap + IPC push subscriptions
+  useEffect(() => {
+    if (!window.studio) {
+      setBooting(false);
+      return;
+    }
+
+    let alive = true;
+    (async () => {
+      try {
+        const snap = await window.studio.getSnapshot();
+        if (!alive) return;
+        setSnapshot(snap);
+        const authed = snap.accounts.some((a) => a.authenticated);
+        if (snap.hubStatus.healthy && authed) {
+          const list = await window.studio.listChats(80).catch(() => []);
+          if (alive && Array.isArray(list)) setChats(list);
+        }
+      } catch (err) {
+        if (alive) {
+          notify(
+            "error",
+            `初始化失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      } finally {
+        if (alive) setBooting(false);
+      }
+    })();
+
+    const offActivity = window.studio.onActivity((event: ActivityEvent) => {
+      setSnapshot((prev) => {
+        if (prev.recentLogs.some((e) => e.id === event.id)) return prev;
+        const merged = [...prev.recentLogs, event];
+        return {
+          ...prev,
+          recentLogs:
+            merged.length > MAX_LOGS
+              ? merged.slice(merged.length - MAX_LOGS)
+              : merged,
+        };
+      });
+    });
+
+    const offState = window.studio.onStateChanged((patch: Partial<AppSnapshot>) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        ...patch,
+      }));
+    });
+
+    const offMsg = window.studio.onMessageCommitted((payload) => {
+      committedSeqRef.current += 1;
+      setLastCommitted({
+        threadId: payload.threadId,
+        messageId: payload.messageId,
+        seq: committedSeqRef.current,
+      });
+      // Refresh chat preview order silently
+      window.studio
+        ?.listChats(80)
+        .then((list) => {
+          if (alive && Array.isArray(list)) setChats(list);
+        })
+        .catch(() => {});
+    });
+
+    return () => {
+      alive = false;
+      offActivity();
+      offState();
+      offMsg();
+    };
+  }, [notify]);
+
+  // Reload chats when WeChat becomes healthy & authenticated
+  const isWeChatAuthenticated = useMemo(
+    () =>
+      Boolean(
+        snapshot.hubStatus.healthy &&
+          snapshot.accounts.some((a) => a.authenticated),
+      ),
+    [snapshot.hubStatus.healthy, snapshot.accounts],
+  );
+
+  useEffect(() => {
+    if (!window.studio) return;
+    if (isWeChatAuthenticated) {
+      refreshChats();
+    } else {
+      setChats([]);
+    }
+  }, [isWeChatAuthenticated, snapshot.hubStatus.activeAccountId]);
+
+  const handleToggleAgentRunning = async (next: boolean) => {
+    if (!window.studio) {
+      setSnapshot((prev) => ({
+        ...prev,
+        agentState: { ...prev.agentState, running: next },
+      }));
+      notify("info", `预览模式：自动回复已${next ? "开启" : "暂停"}`);
+      return;
+    }
+    setTogglingAgent(true);
+    try {
+      const nextState = await window.studio.toggleAgentRunning(next);
+      setSnapshot((prev) => ({ ...prev, agentState: nextState }));
+      notify("success", next ? "后台自动回复引擎已启动" : "后台自动回复引擎已暂停");
+    } catch (err) {
+      notify(
+        "error",
+        `切换引擎状态失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setTogglingAgent(false);
+    }
+  };
+
+  const handleUpdateAgentConfig = useCallback(
+    async (patch: Partial<AgentConfig>) => {
+      if (!window.studio) {
+        setSnapshot((prev) => ({
+          ...prev,
+          agentConfig: { ...prev.agentConfig, ...patch },
+        }));
+        return;
+      }
+      try {
+        const updated = await window.studio.updateAgentConfig(patch);
+        setSnapshot((prev) => ({ ...prev, agentConfig: updated }));
+      } catch (err) {
+        notify(
+          "error",
+          `更新配置失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [notify],
+  );
+
+  const handleSaveMemory = useCallback(
+    async (content: string) => {
+      if (!window.studio) {
+        setSnapshot((prev) => ({ ...prev, memoryText: content }));
+        notify("info", "预览模式：已在内存中暂存 memory.md");
+        return;
+      }
+      try {
+        const res = await window.studio.saveMemory(content);
+        if (res.ok) {
+          setSnapshot((prev) => ({ ...prev, memoryText: content }));
+          notify("success", "memory.md 已保存");
+        } else {
+          notify("error", "保存 memory.md 失败");
+        }
+      } catch (err) {
+        notify(
+          "error",
+          `保存失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [notify],
+  );
+
+  const handleSyncStickers = useCallback(async () => {
+    if (!window.studio) {
+      notify("warn", "浏览器预览模式无法同步微信收藏表情");
+      return;
+    }
+    try {
+      const list = await window.studio.syncStickers();
+      setSnapshot((prev) => ({ ...prev, stickers: list }));
+      notify("success", `同步完成，当前共 ${list.length} 个表情包`);
+    } catch (err) {
+      notify(
+        "error",
+        `同步表情包失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }, [notify]);
+
+  const handleImportLegacyBot = async () => {
+    if (!window.studio) {
+      notify("warn", "浏览器预览模式无法读取本地旧版 Bot 配置");
+      return;
+    }
+    setImportingLegacy(true);
+    try {
+      const res = await window.studio.importLegacyBot();
+      await refreshSnapshot();
+      notify(res.imported ? "success" : "info", res.message);
+    } catch (err) {
+      notify(
+        "error",
+        `导入旧版配置失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setImportingLegacy(false);
+    }
+  };
+
+  const handleAfterAuthChange = useCallback(async () => {
+    await refreshSnapshot();
+    await refreshChats();
+  }, [refreshSnapshot, refreshChats]);
+
+  const unreadTotal = useMemo(
+    () => chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+    [chats],
+  );
+
+  const errorLogCount = useMemo(
+    () => snapshot.recentLogs.filter((l) => l.level === "error").length,
+    [snapshot.recentLogs],
+  );
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-canvas text-primary">
+      {/* Browser Preview Banner when running outside Electron */}
+      {!hasStudioApi && (
+        <div className="h-7 px-4 bg-amber-500/12 border-b border-amber-500/25 flex items-center justify-center gap-2 text-[11.5px] text-amber-400 shrink-0">
+          <Info className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Browser Preview 模式 — 未检测到 Electron IPC（window.studio），当前仅展示界面与静态交互
+          </span>
+        </div>
+      )}
+
+      {/* Main Split Frame */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          hubConfig={snapshot.hubConfig}
+          hubStatus={snapshot.hubStatus}
+          accounts={snapshot.accounts}
+          agentConfig={snapshot.agentConfig}
+          agentState={snapshot.agentState}
+          providers={snapshot.providers}
+          unreadTotal={unreadTotal}
+          stickerCount={snapshot.stickers.length}
+          errorLogCount={errorLogCount}
+          memoryDirty={memoryDirty}
+          togglingAgent={togglingAgent}
+          importingLegacy={importingLegacy}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          onToggleAgentRunning={handleToggleAgentRunning}
+          onOpenAuthModal={() => setAuthModalOpen(true)}
+          onImportLegacyBot={handleImportLegacyBot}
+        />
+
+        <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">
+          {booting ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2.5 text-muted">
+              <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
+              <span className="text-[12.5px]">正在初始化 WeChat Agent Studio...</span>
+            </div>
+          ) : (
+            <>
+              {activeTab === "chat" && (
+                <ChatWorkbench
+                  hubStatus={snapshot.hubStatus}
+                  accounts={snapshot.accounts}
+                  agentConfig={snapshot.agentConfig}
+                  agentState={snapshot.agentState}
+                  chats={chats}
+                  loadingChats={loadingChats}
+                  lastCommitted={lastCommitted}
+                  onRefreshChats={refreshChats}
+                  onUpdateAgentConfig={handleUpdateAgentConfig}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === "harness" && (
+                <HarnessPanel
+                  agentConfig={snapshot.agentConfig}
+                  providers={snapshot.providers}
+                  harnesses={snapshot.harnesses}
+                  onAfterChange={refreshSnapshot}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === "memory" && (
+                <MemoryPersonaPanel
+                  memoryText={snapshot.memoryText}
+                  agentConfig={snapshot.agentConfig}
+                  onDirtyChange={setMemoryDirty}
+                  onSaveMemory={handleSaveMemory}
+                  onUpdateAgentConfig={handleUpdateAgentConfig}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === "automation" && (
+                <AutomationPanel
+                  agentConfig={snapshot.agentConfig}
+                  chats={chats}
+                  onUpdateAgentConfig={handleUpdateAgentConfig}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === "stickers" && (
+                <StickerGallery
+                  stickers={snapshot.stickers}
+                  chats={chats}
+                  agentConfig={snapshot.agentConfig}
+                  onSyncStickers={handleSyncStickers}
+                  onUpdateAgentConfig={handleUpdateAgentConfig}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeTab === "logs" && (
+                <ActivityConsole
+                  logs={snapshot.recentLogs}
+                  onClearView={() =>
+                    setSnapshot((prev) => ({ ...prev, recentLogs: [] }))
+                  }
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* WeChat QR Login & Hub Switcher Modal */}
+      <WeChatAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        hubConfig={snapshot.hubConfig}
+        hubStatus={snapshot.hubStatus}
+        accounts={snapshot.accounts}
+        onAfterChange={handleAfterAuthChange}
+        onNotify={notify}
+      />
+
+      {/* Crisp macOS Toast Stack */}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className="pointer-events-auto px-3.5 py-2.5 rounded-xl bg-surface border border-strong shadow-lg flex items-start gap-2.5 text-[12.5px] animate-fade-up"
+            >
+              {t.level === "success" && (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+              )}
+              {t.level === "error" && (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              )}
+              {t.level === "warn" && (
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              )}
+              {t.level === "info" && (
+                <Info className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+              )}
+              <span className="text-primary leading-snug flex-1">{t.text}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setToasts((prev) => prev.filter((item) => item.id !== t.id))
+                }
+                className="text-faint hover:text-primary shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

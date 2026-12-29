@@ -3,6 +3,8 @@
 
 export type HarnessId = "codex" | "claude" | "agy";
 
+export type ThreadRole = "owner" | "friend" | "guest";
+
 export type HubMode = "embedded" | "external";
 
 export interface HubConfig {
@@ -208,6 +210,7 @@ export interface AgentConfig {
   allowAllDirect: boolean;
   allowDirectThreads: string[];
   allowGroupThreads: string[];
+  threadRoles: Record<string, ThreadRole>;
   groupRequireMention: boolean;
   directTriggerPrefix: string;
   selfTriggerThreads: string[];
