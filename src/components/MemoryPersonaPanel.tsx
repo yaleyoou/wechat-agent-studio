@@ -1,32 +1,55 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
+  ChevronRight,
+  Clock,
   Columns2,
   Loader2,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  UserRound,
+  X,
 } from "lucide-react";
-import type { AgentConfig } from "@shared/types";
+import type {
+  AgentConfig,
+  MemoryAutomationConfig,
+  ThreadMemoryEpisode,
+  ThreadMemoryRecord,
+  ThreadRole,
+  WeChatChat,
+} from "@shared/types";
 
 interface MemoryPersonaPanelProps {
   memoryText: string;
   agentConfig: AgentConfig;
+  chats: WeChatChat[];
+  initialPersonThreadId?: string | null;
+  onClearInitialPersonThread?: () => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveMemory: (content: string) => Promise<void>;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
-type DocTab = "memory" | "prompt";
+type DocTab = "memory" | "people" | "prompt";
+
+const DEFAULT_MEM_AUTO: MemoryAutomationConfig = {
+  enabled: true,
+  autoExtract: true,
+  maxSessionTurns: 28,
+  rotateIdleHours: 12,
+  maxEpisodes: 5,
+  maxFacts: 25,
+};
 
 const SNIPPETS: Array<{ label: string; desc: string; template: string }> = [
-  {
-    label: "联系人备注",
-    desc: "记录称呼、偏好与禁忌",
-    template:
-      "\n### 联系人备注：[姓名 / wxid]\n- 关系：\n- 称呼习惯：\n- 聊天偏好与禁忌：\n",
-  },
   {
     label: "口头禅与语气",
     desc: "常用表达与断句习惯",
@@ -46,6 +69,21 @@ const SNIPPETS: Array<{ label: string; desc: string; template: string }> = [
       "\n### 边界与禁忌规则\n- 不主动承诺金钱转账、借钱或签署协议\n- 涉及隐私验证码/账号密码一律拒绝并提醒本人确认\n",
   },
 ];
+
+const PERSON_NOTE_TEMPLATE = [
+  "- 关系与称呼：",
+  "- 生日 / 纪念日：",
+  "- 喜好与兴趣：",
+  "- 饮食或话题雷区：",
+  "- 性格特点与相处方式：",
+].join("\n");
+
+function getInitial(name: string): string {
+  const clean = (name || "?").trim();
+  if (!clean) return "?";
+  const chars = Array.from(clean);
+  return (chars[0] || "?").toUpperCase();
+}
 
 function renderSimpleMarkdown(md: string): React.ReactNode {
   const lines = md.split("\n");
@@ -107,15 +145,26 @@ function renderSimpleMarkdown(md: string): React.ReactNode {
   );
 }
 
+interface PersonDraft {
+  manualNotes: string;
+  autoFacts: string[];
+  episodes: ThreadMemoryEpisode[];
+}
+
 export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   memoryText,
   agentConfig,
+  chats,
+  initialPersonThreadId = null,
+  onClearInitialPersonThread,
   onDirtyChange,
   onSaveMemory,
   onUpdateAgentConfig,
   onNotify,
 }) => {
-  const [activeDoc, setActiveDoc] = useState<DocTab>("memory");
+  const [activeDoc, setActiveDoc] = useState<DocTab>(() =>
+    initialPersonThreadId ? "people" : "memory",
+  );
   const [draft, setDraft] = useState(memoryText);
   const [promptDraft, setPromptDraft] = useState(agentConfig.systemPrompt || "");
   const [splitPreview, setSplitPreview] = useState(false);
@@ -123,10 +172,68 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const [savingMemory, setSavingMemory] = useState(false);
   const [savingPrompt, setSavingPrompt] = useState(false);
 
+  // Per-person isolated memory state
+  const [threadMemories, setThreadMemories] = useState<Record<string, ThreadMemoryRecord>>({});
+  const [loadingPeople, setLoadingPeople] = useState(false);
+  const [peopleQuery, setPeopleQuery] = useState("");
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(
+    initialPersonThreadId || null,
+  );
+  const [personDraft, setPersonDraft] = useState<PersonDraft>({
+    manualNotes: "",
+    autoFacts: [],
+    episodes: [],
+  });
+  const [newFactInput, setNewFactInput] = useState("");
+  const [savingPerson, setSavingPerson] = useState(false);
+  const [consolidatingMode, setConsolidatingMode] = useState<"extract" | "rotate" | null>(null);
+  const [strategyOpen, setStrategyOpen] = useState(false);
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const snippetMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSavedMemoryRef = useRef(memoryText);
   const lastSavedPromptRef = useRef(agentConfig.systemPrompt || "");
+
+  const memAuto: MemoryAutomationConfig = useMemo(
+    () => ({ ...DEFAULT_MEM_AUTO, ...(agentConfig.memoryAutomation || {}) }),
+    [agentConfig.memoryAutomation],
+  );
+
+  // Handle jump from ChatWorkbench -> 人物专属记忆
+  useEffect(() => {
+    if (!initialPersonThreadId) return;
+    setActiveDoc("people");
+    setSelectedPersonId(initialPersonThreadId);
+    onClearInitialPersonThread?.();
+  }, [initialPersonThreadId, onClearInitialPersonThread]);
+
+  // Load all saved per-person memories on mount and when switching to "people" tab
+  const loadThreadMemories = useCallback(async () => {
+    if (!window.studio?.listThreadMemories) return;
+    setLoadingPeople(true);
+    try {
+      const list = await window.studio.listThreadMemories();
+      const map: Record<string, ThreadMemoryRecord> = {};
+      for (const rec of list) {
+        if (rec?.threadId) map[rec.threadId] = rec;
+      }
+      setThreadMemories(map);
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingPeople(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadThreadMemories();
+  }, [loadThreadMemories]);
+
+  useEffect(() => {
+    if (activeDoc === "people") {
+      void loadThreadMemories();
+    }
+  }, [activeDoc, loadThreadMemories]);
 
   // Sync external changes only if local draft wasn't dirty
   useEffect(() => {
@@ -143,12 +250,119 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     lastSavedPromptRef.current = agentConfig.systemPrompt || "";
   }, [agentConfig.systemPrompt]);
 
+  // Merge contacts from saved memories, whitelist, and recent chats
+  const peopleList = useMemo(() => {
+    const chatMap = new Map<string, WeChatChat>();
+    for (const c of chats) chatMap.set(c.id, c);
+
+    const idSet = new Set<string>();
+    for (const tid of Object.keys(threadMemories)) idSet.add(tid);
+    for (const tid of agentConfig.allowDirectThreads || []) idSet.add(tid);
+    for (const tid of agentConfig.allowGroupThreads || []) idSet.add(tid);
+    for (const tid of Object.keys(agentConfig.threadRoles || {})) idSet.add(tid);
+    for (const c of chats) idSet.add(c.id);
+
+    const items = Array.from(idSet)
+      .filter((id) => id && id !== "filehelper")
+      .map((id) => {
+        const chat = chatMap.get(id);
+        const rec = threadMemories[id];
+        const alias = agentConfig.threadAliases?.[id]?.trim();
+        const label = alias || chat?.displayName?.trim() || id;
+        const isGroup = chat ? chat.kind === "group" : id.endsWith("@chatroom");
+        const isWhitelisted = isGroup
+          ? (agentConfig.allowGroupThreads || []).includes(id)
+          : Boolean(agentConfig.allowAllDirect) ||
+            (agentConfig.allowDirectThreads || []).includes(id);
+        const role: ThreadRole | null = isWhitelisted
+          ? agentConfig.threadRoles?.[id] || (isGroup ? "guest" : "friend")
+          : null;
+        const hasContent = Boolean(
+          rec && (rec.manualNotes.trim() || rec.autoFacts.length > 0 || rec.episodes.length > 0),
+        );
+        return {
+          id,
+          label,
+          isGroup,
+          role,
+          rec,
+          hasContent,
+          sessionTurns: rec?.sessionTurns || 0,
+        };
+      });
+
+    const roleRank: Record<string, number> = { owner: 0, friend: 1, guest: 2 };
+    items.sort((a, b) => {
+      if (a.hasContent !== b.hasContent) return a.hasContent ? -1 : 1;
+      const ra = a.role ? roleRank[a.role] : 9;
+      const rb = b.role ? roleRank[b.role] : 9;
+      if (ra !== rb) return ra - rb;
+      if ((b.rec?.updatedAt || 0) !== (a.rec?.updatedAt || 0)) {
+        return (b.rec?.updatedAt || 0) - (a.rec?.updatedAt || 0);
+      }
+      return a.label.localeCompare(b.label, "zh-CN");
+    });
+    return items;
+  }, [chats, threadMemories, agentConfig]);
+
+  const filteredPeople = useMemo(() => {
+    const q = peopleQuery.trim().toLowerCase();
+    if (!q) return peopleList;
+    return peopleList.filter(
+      (p) => p.label.toLowerCase().includes(q) || p.id.toLowerCase().includes(q),
+    );
+  }, [peopleList, peopleQuery]);
+
+  // Auto-pick first person when opening "people" tab
+  useEffect(() => {
+    if (activeDoc !== "people") return;
+    if (!selectedPersonId && peopleList.length > 0) {
+      setSelectedPersonId(peopleList[0].id);
+    }
+  }, [activeDoc, selectedPersonId, peopleList]);
+
+  const selectedPerson = useMemo(
+    () => peopleList.find((p) => p.id === selectedPersonId) || null,
+    [peopleList, selectedPersonId],
+  );
+
+  const selectedSavedRecord = useMemo<PersonDraft>(() => {
+    const rec = selectedPersonId ? threadMemories[selectedPersonId] : undefined;
+    return {
+      manualNotes: rec?.manualNotes || "",
+      autoFacts: rec?.autoFacts ? [...rec.autoFacts] : [],
+      episodes: rec?.episodes ? rec.episodes.map((e) => ({ ...e })) : [],
+    };
+  }, [selectedPersonId, threadMemories]);
+
+  // Hydrate personDraft when switching selected contact or receiving fresh record
+  const prevPersonIdRef = useRef<string | null>(null);
+  const prevSavedJsonRef = useRef<string>("");
+  useEffect(() => {
+    const nextJson = JSON.stringify(selectedSavedRecord);
+    if (
+      selectedPersonId !== prevPersonIdRef.current ||
+      JSON.stringify(personDraft) === prevSavedJsonRef.current
+    ) {
+      setPersonDraft(selectedSavedRecord);
+      setNewFactInput("");
+    }
+    prevPersonIdRef.current = selectedPersonId;
+    prevSavedJsonRef.current = nextJson;
+  }, [selectedPersonId, selectedSavedRecord]);
+
   const isMemoryDirty = draft !== memoryText;
   const isPromptDirty = promptDraft !== (agentConfig.systemPrompt || "");
+  const isPersonDirty = useMemo(
+    () =>
+      Boolean(selectedPersonId) &&
+      JSON.stringify(personDraft) !== JSON.stringify(selectedSavedRecord),
+    [selectedPersonId, personDraft, selectedSavedRecord],
+  );
 
   useEffect(() => {
-    onDirtyChange(isMemoryDirty || isPromptDirty);
-  }, [isMemoryDirty, isPromptDirty, onDirtyChange]);
+    onDirtyChange(isMemoryDirty || isPromptDirty || isPersonDirty);
+  }, [isMemoryDirty, isPromptDirty, isPersonDirty, onDirtyChange]);
 
   useEffect(() => {
     return () => onDirtyChange(false);
@@ -199,22 +413,120 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     }
   }, [onNotify, onUpdateAgentConfig, promptDraft, savingPrompt]);
 
+  const handleSavePersonClick = useCallback(async () => {
+    if (!selectedPersonId || savingPerson) return;
+    if (!window.studio?.saveThreadMemory) {
+      onNotify("info", "预览模式：已暂存人物专属记忆");
+      return;
+    }
+    setSavingPerson(true);
+    try {
+      const saved = await window.studio.saveThreadMemory(selectedPersonId, {
+        manualNotes: personDraft.manualNotes,
+        autoFacts: personDraft.autoFacts,
+        episodes: personDraft.episodes,
+      });
+      setThreadMemories((prev) => ({ ...prev, [selectedPersonId]: saved }));
+      const cleanDraft: PersonDraft = {
+        manualNotes: saved.manualNotes,
+        autoFacts: [...saved.autoFacts],
+        episodes: saved.episodes.map((e) => ({ ...e })),
+      };
+      setPersonDraft(cleanDraft);
+      prevSavedJsonRef.current = JSON.stringify(cleanDraft);
+      onNotify("success", `已保存「${selectedPerson?.label || selectedPersonId}」的专属记忆`);
+    } catch (err) {
+      onNotify("error", `保存专属记忆失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSavingPerson(false);
+    }
+  }, [selectedPersonId, selectedPerson?.label, savingPerson, personDraft, onNotify]);
+
+  const handleConsolidatePerson = async (rotateSession: boolean) => {
+    if (!selectedPersonId || consolidatingMode) return;
+    if (!window.studio?.consolidateThreadMemory) {
+      onNotify("warn", "浏览器预览模式无法提炼聊天记忆");
+      return;
+    }
+    // Save unsaved manual edits first so extraction sees latest manualNotes
+    if (isPersonDirty) {
+      await handleSavePersonClick();
+    }
+    setConsolidatingMode(rotateSession ? "rotate" : "extract");
+    try {
+      const res = await window.studio.consolidateThreadMemory(selectedPersonId, {
+        rotateSession,
+      });
+      if (!res.ok) {
+        onNotify("error", res.error || "提炼记忆失败");
+        return;
+      }
+      if (res.record) {
+        setThreadMemories((prev) => ({ ...prev, [selectedPersonId]: res.record! }));
+        const nextDraft: PersonDraft = {
+          manualNotes: res.record.manualNotes,
+          autoFacts: [...res.record.autoFacts],
+          episodes: res.record.episodes.map((e) => ({ ...e })),
+        };
+        setPersonDraft(nextDraft);
+        prevSavedJsonRef.current = JSON.stringify(nextDraft);
+      }
+      onNotify("success", res.message || "人物记忆提炼完成");
+    } catch (err) {
+      onNotify("error", `提炼失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setConsolidatingMode(null);
+    }
+  };
+
+  const handleAddManualFact = () => {
+    const clean = newFactInput.trim();
+    if (!clean) return;
+    if (personDraft.autoFacts.some((f) => f.trim() === clean)) {
+      setNewFactInput("");
+      return;
+    }
+    setPersonDraft((prev) => ({
+      ...prev,
+      autoFacts: [...prev.autoFacts, clean.slice(0, 180)],
+    }));
+    setNewFactInput("");
+  };
+
+  const handleUpdateMemAuto = async (patch: Partial<MemoryAutomationConfig>) => {
+    await onUpdateAgentConfig({
+      memoryAutomation: {
+        ...memAuto,
+        ...patch,
+      },
+    });
+  };
+
   // Global Cmd+S / Ctrl+S shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        if (isMemoryDirty) {
+        if (activeDoc === "memory" && isMemoryDirty) {
           void handleSaveMemoryClick();
-        }
-        if (isPromptDirty) {
+        } else if (activeDoc === "people" && isPersonDirty) {
+          void handleSavePersonClick();
+        } else if (activeDoc === "prompt" && isPromptDirty) {
           void handleSavePromptClick();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMemoryDirty, isPromptDirty, handleSaveMemoryClick, handleSavePromptClick]);
+  }, [
+    activeDoc,
+    isMemoryDirty,
+    isPersonDirty,
+    isPromptDirty,
+    handleSaveMemoryClick,
+    handleSavePersonClick,
+    handleSavePromptClick,
+  ]);
 
   const insertSnippet = (snippet: string) => {
     setSnippetMenuOpen(false);
@@ -246,8 +558,35 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     return { chars, lines };
   }, [promptDraft]);
 
-  const activeDirty = activeDoc === "memory" ? isMemoryDirty : isPromptDirty;
-  const activeSaving = activeDoc === "memory" ? savingMemory : savingPrompt;
+  const configuredPeopleCount = useMemo(
+    () => peopleList.filter((p) => p.hasContent).length,
+    [peopleList],
+  );
+
+  const activeDirty =
+    activeDoc === "memory"
+      ? isMemoryDirty
+      : activeDoc === "people"
+        ? isPersonDirty
+        : isPromptDirty;
+  const activeSaving =
+    activeDoc === "memory"
+      ? savingMemory
+      : activeDoc === "people"
+        ? savingPerson
+        : savingPrompt;
+
+  const handlePrimarySave = () => {
+    if (activeDoc === "memory") void handleSaveMemoryClick();
+    else if (activeDoc === "people") void handleSavePersonClick();
+    else void handleSavePromptClick();
+  };
+
+  const handleRevertActive = () => {
+    if (activeDoc === "memory") setDraft(memoryText);
+    else if (activeDoc === "people") setPersonDraft(selectedSavedRecord);
+    else setPromptDraft(agentConfig.systemPrompt || "");
+  };
 
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full bg-canvas">
@@ -261,8 +600,27 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
               onClick={() => setActiveDoc("memory")}
               className="studio-segment-item !py-1 !px-3 !text-[13px]"
             >
-              <span>全局记忆</span>
+              <span>全局人设</span>
               {isMemoryDirty && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                  title="有未保存更改"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              data-active={activeDoc === "people"}
+              onClick={() => setActiveDoc("people")}
+              className="studio-segment-item !py-1 !px-3 !text-[13px]"
+            >
+              <span>人物专属记忆</span>
+              {configuredPeopleCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[var(--accent-soft)] text-accent text-[11px] font-mono tabular-nums">
+                  {configuredPeopleCount}
+                </span>
+              )}
+              {isPersonDirty && (
                 <span
                   className="w-1.5 h-1.5 rounded-full bg-amber-500"
                   title="有未保存更改"
@@ -340,14 +698,44 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             </>
           )}
 
+          {activeDoc === "people" && selectedPersonId && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleConsolidatePerson(false)}
+                disabled={Boolean(consolidatingMode)}
+                className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                title="从最近微信聊天记录中提炼该联系人的个人事实与前情摘要"
+              >
+                {consolidatingMode === "extract" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-accent" />
+                )}
+                <span>提炼记忆</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleConsolidatePerson(true)}
+                disabled={Boolean(consolidatingMode)}
+                className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                title="提炼记忆、生成前情摘要，并主动开启全新清爽会话防上下文膨胀"
+              >
+                {consolidatingMode === "rotate" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-tone" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-tone" />
+                )}
+                <span>压缩并换新会话</span>
+              </button>
+            </>
+          )}
+
           {activeDirty && (
             <button
               type="button"
-              onClick={() =>
-                activeDoc === "memory"
-                  ? setDraft(memoryText)
-                  : setPromptDraft(agentConfig.systemPrompt || "")
-              }
+              onClick={handleRevertActive}
               className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px]"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -357,11 +745,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
           <button
             type="button"
-            onClick={
-              activeDoc === "memory"
-                ? handleSaveMemoryClick
-                : handleSavePromptClick
-            }
+            onClick={handlePrimarySave}
             disabled={activeSaving || !activeDirty}
             className="studio-btn studio-btn-primary h-8 px-3.5 text-[12.5px]"
           >
@@ -376,8 +760,8 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         </div>
       </header>
 
-      {/* Main Document Area */}
-      {activeDoc === "memory" ? (
+      {/* Tab 1: Global Persona Memory */}
+      {activeDoc === "memory" && (
         <div className="flex-1 min-h-0 flex overflow-hidden relative">
           <div
             className={`flex-1 flex flex-col min-w-0 min-h-0 ${
@@ -389,7 +773,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               spellCheck={false}
-              placeholder="# 全局记忆与人设&#10;&#10;在这里记录你的身份背景、口语习惯、核心联系人关系与近期动态，对话与朋友圈互动都会自动读取。"
+              placeholder="# 全局人设记忆&#10;&#10;在这里记录你自己的身份背景、近期状态、口语习惯与 Few-Shot 聊天范例；单个联系人的私密喜好与前情请放到「人物专属记忆」中严格隔离。"
               className={`flex-1 w-full h-full resize-none overflow-y-auto bg-transparent text-[14.5px] leading-[1.85] text-primary placeholder:text-faint focus:outline-none ${
                 splitPreview
                   ? "px-7 py-6"
@@ -411,12 +795,455 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             </div>
           )}
 
-          {/* Subtle bottom-right counter */}
           <div className="pointer-events-none absolute right-5 bottom-3.5 px-2.5 py-1 rounded-full bg-surface/85 backdrop-blur border border-hairline text-[12px] font-mono tabular-nums text-faint">
             {memoryStats.chars.toLocaleString()} 字 · {memoryStats.lines} 行
           </div>
         </div>
-      ) : (
+      )}
+
+      {/* Tab 2: Per-Person Isolated Memory + Rolling Compaction */}
+      {activeDoc === "people" && (
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {/* Left Contact Selector */}
+          <aside className="w-[252px] shrink-0 border-r border-hairline bg-sidebar/50 flex flex-col min-h-0">
+            <div className="p-3 border-b border-hairline">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={peopleQuery}
+                  onChange={(e) => setPeopleQuery(e.target.value)}
+                  placeholder="搜索联系人…"
+                  className="studio-input w-full h-8 pl-8 pr-7 text-[12.5px]"
+                />
+                {peopleQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setPeopleQuery("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-primary"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {loadingPeople && peopleList.length === 0 ? (
+                <div className="py-10 flex flex-col items-center gap-2 text-muted text-[12.5px]">
+                  <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                  <span>加载联系人档案…</span>
+                </div>
+              ) : filteredPeople.length === 0 ? (
+                <div className="py-10 text-center text-[12.5px] text-faint px-4">
+                  暂无匹配的联系人
+                </div>
+              ) : (
+                filteredPeople.map((p) => {
+                  const active = p.id === selectedPersonId;
+                  const factsLen = p.rec?.autoFacts.length || 0;
+                  const epLen = p.rec?.episodes.length || 0;
+                  const hasManual = Boolean(p.rec?.manualNotes.trim());
+                  const subParts: string[] = [];
+                  if (hasManual) subParts.push("备注");
+                  if (factsLen > 0) subParts.push(`${factsLen} 事实`);
+                  if (epLen > 0) subParts.push(`${epLen} 摘要`);
+
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPersonId(p.id)}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-xl text-left transition-colors ${
+                        active
+                          ? "bg-[var(--bg-active)] text-primary"
+                          : "hover:bg-[var(--bg-hover)] text-secondary"
+                      }`}
+                    >
+                      <div className="relative w-8 h-8 rounded-full bg-surface-2 flex items-center justify-center text-[13px] font-semibold text-secondary shrink-0">
+                        <span>{getInitial(p.label)}</span>
+                        {p.hasContent && (
+                          <span className="absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-sidebar)]" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[13px] font-medium text-primary truncate">
+                            {p.label}
+                          </span>
+                          {p.sessionTurns > 0 && (
+                            <span className="text-[11px] font-mono tabular-nums text-faint shrink-0">
+                              {p.sessionTurns}/{memAuto.maxSessionTurns}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[12px] text-muted truncate mt-0.5">
+                          {subParts.length > 0 ? subParts.join(" · ") : "尚未建立专属档案"}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          {/* Right Per-Person Memory Editor */}
+          <div className="flex-1 min-w-0 overflow-y-auto">
+            {!selectedPerson ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-8 gap-2.5 text-muted">
+                <UserRound className="w-8 h-8 text-faint" />
+                <p className="text-[14px] font-medium text-secondary">
+                  选择左侧联系人管理专属记忆
+                </p>
+                <p className="text-[13px] text-faint max-w-sm">
+                  每个联系人的画像、自动沉淀事实与前情摘要均独立存储，严防多好友串台或超长上下文失忆。
+                </p>
+              </div>
+            ) : (
+              <div className="max-w-[780px] mx-auto px-7 py-6 space-y-5">
+                {/* Identity + Isolation + Session Turn Meter */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h3 className="text-[16px] font-semibold text-primary truncate">
+                        {selectedPerson.label}
+                      </h3>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--emerald-soft)] text-emerald-tone text-[12px] font-medium">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>仅此会话可见</span>
+                      </span>
+                    </div>
+                    <div className="text-[12px] font-mono text-faint mt-1 truncate">
+                      {selectedPerson.id}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-surface border border-hairline shrink-0">
+                    <Clock className="w-3.5 h-3.5 text-muted" />
+                    <span className="text-[12.5px] text-secondary">
+                      当前会话{" "}
+                      <span className="font-mono font-semibold text-primary tabular-nums">
+                        {selectedPerson.sessionTurns} / {memAuto.maxSessionTurns}
+                      </span>{" "}
+                      轮
+                    </span>
+                  </div>
+                </div>
+
+                {/* Card 1: Manual Fixed Profile Notes */}
+                <section className="studio-card p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-[14px] font-semibold text-primary">
+                        手动固定备注
+                      </h4>
+                      <p className="text-[12.5px] text-muted mt-0.5">
+                        记录 TA 的生日、喜好、雷区与相处方式，AI 自动提炼永远不会覆盖这里。
+                      </p>
+                    </div>
+                    {!personDraft.manualNotes.trim() && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPersonDraft((prev) => ({
+                            ...prev,
+                            manualNotes: PERSON_NOTE_TEMPLATE,
+                          }))
+                        }
+                        className="studio-btn studio-btn-secondary h-8 px-3 text-[12px] shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-accent" />
+                        <span>套用模板</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <textarea
+                    value={personDraft.manualNotes}
+                    onChange={(e) =>
+                      setPersonDraft((prev) => ({
+                        ...prev,
+                        manualNotes: e.target.value,
+                      }))
+                    }
+                    spellCheck={false}
+                    rows={6}
+                    placeholder="例如：生日、喜欢的 IP、饮食雷区、聊天偏好、情绪特点…"
+                    className="studio-input w-full px-3.5 py-3 text-[13.5px] leading-7 resize-y min-h-[140px]"
+                  />
+                </section>
+
+                {/* Card 2: Auto-Extracted Atomic Facts */}
+                <section className="studio-card p-5 space-y-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-[14px] font-semibold text-primary">
+                        自动沉淀的长期细节
+                      </h4>
+                      <p className="text-[12.5px] text-muted mt-0.5">
+                        对话静默后由后台自动从聊天里提炼并去重，你也可以随时增删修正。
+                      </p>
+                    </div>
+                    <span className="text-[12px] font-mono tabular-nums text-faint shrink-0">
+                      {personDraft.autoFacts.length} / {memAuto.maxFacts}
+                    </span>
+                  </div>
+
+                  {personDraft.autoFacts.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {personDraft.autoFacts.map((fact, idx) => (
+                        <div
+                          key={`${idx}-${fact.slice(0, 16)}`}
+                          className="group flex items-start justify-between gap-2.5 px-3 py-2 rounded-xl bg-surface-2/60 border border-hairline"
+                        >
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <span className="mt-2 w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />
+                            <span className="text-[13px] text-primary leading-relaxed break-words">
+                              {fact}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPersonDraft((prev) => ({
+                                ...prev,
+                                autoFacts: prev.autoFacts.filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="opacity-0 group-hover:opacity-100 text-muted hover:text-rose-tone p-1 rounded-lg transition-opacity shrink-0"
+                            title="删除这条记忆"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="px-3.5 py-4 rounded-xl bg-surface-2/40 border border-dashed border-hairline text-[12.5px] text-faint text-center">
+                      暂无自动沉淀的细节 — 聊完静默后会自动整理，或点击右上角「提炼记忆」立即提取。
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newFactInput}
+                      onChange={(e) => setNewFactInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddManualFact();
+                        }
+                      }}
+                      placeholder="手动补充一条关于 TA 的长期事实，回车添加…"
+                      className="studio-input flex-1 h-9 px-3 text-[13px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddManualFact}
+                      disabled={!newFactInput.trim()}
+                      className="studio-btn studio-btn-secondary h-9 px-3 text-[12.5px] shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>添加</span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* Card 3: Rolling Episodic Summaries */}
+                <section className="studio-card p-5 space-y-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-[14px] font-semibold text-primary">
+                        滚动前情摘要
+                      </h4>
+                      <p className="text-[12.5px] text-muted mt-0.5">
+                        超过轮数上限或隔夜自动换新会话时，将旧对话压缩存放在这里，确保不断片、不漂移。
+                      </p>
+                    </div>
+                    <span className="text-[12px] font-mono tabular-nums text-faint shrink-0">
+                      {personDraft.episodes.length} / {memAuto.maxEpisodes}
+                    </span>
+                  </div>
+
+                  {personDraft.episodes.length > 0 ? (
+                    <div className="space-y-2">
+                      {personDraft.episodes.map((ep) => (
+                        <div
+                          key={ep.id}
+                          className="group p-3.5 rounded-xl bg-surface-2/60 border border-hairline space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-[12px] font-mono text-muted">
+                              <span>{ep.dateLabel || "近期"}</span>
+                              {ep.turnCount > 0 && (
+                                <span className="text-faint">· {ep.turnCount} 条记录</span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPersonDraft((prev) => ({
+                                  ...prev,
+                                  episodes: prev.episodes.filter((item) => item.id !== ep.id),
+                                }))
+                              }
+                              className="opacity-0 group-hover:opacity-100 text-muted hover:text-rose-tone p-1 rounded-lg transition-opacity"
+                              title="删除这段前情摘要"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <p className="text-[13px] text-primary leading-relaxed whitespace-pre-wrap">
+                            {ep.summary}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="px-3.5 py-4 rounded-xl bg-surface-2/40 border border-dashed border-hairline text-[12.5px] text-faint text-center">
+                      暂无前情摘要 — 聊天达到 {memAuto.maxSessionTurns} 轮或隔夜 {memAuto.rotateIdleHours} 小时会自动压缩归档。
+                    </div>
+                  )}
+                </section>
+
+                {/* Card 4: Collapsible Memory Automation & Compaction Settings */}
+                <section className="studio-card overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setStrategyOpen((v) => !v)}
+                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--bg-hover)] transition-colors text-left"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {strategyOpen ? (
+                        <ChevronDown className="w-4 h-4 text-muted" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4 text-muted" />
+                      )}
+                      <SlidersHorizontal className="w-4 h-4 text-accent" />
+                      <span className="text-[13.5px] font-medium text-primary">
+                        自动记忆与防超长轮换策略
+                      </span>
+                    </div>
+                    <span className="text-[12px] text-muted font-mono tabular-nums">
+                      {memAuto.enabled
+                        ? `每 ${memAuto.maxSessionTurns} 轮 / 静默 ${memAuto.rotateIdleHours}h 轮换`
+                        : "已关闭"}
+                    </span>
+                  </button>
+
+                  {strategyOpen && (
+                    <div className="px-5 pb-5 pt-2 border-t border-hairline space-y-4">
+                      <div className="flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-[13px] font-medium text-primary">
+                            启用人物专属记忆与自动轮换
+                          </div>
+                          <div className="text-[12px] text-muted mt-0.5">
+                            按联系人隔离注入专属档案，并在对话过长或隔夜时主动换新清爽会话
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={memAuto.enabled}
+                          onClick={() => void handleUpdateMemAuto({ enabled: !memAuto.enabled })}
+                          className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                            memAuto.enabled ? "bg-emerald-500" : "bg-surface-3"
+                          }`}
+                        >
+                          <span
+                            className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                              memAuto.enabled ? "translate-x-4" : "translate-x-0"
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-[13px] font-medium text-primary">
+                            后台静默自动提炼重点
+                          </div>
+                          <div className="text-[12px] text-muted mt-0.5">
+                            对话静默 25 分钟后自动提炼对方偏好与事件，不阻塞正常聊天
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={memAuto.autoExtract}
+                          onClick={() =>
+                            void handleUpdateMemAuto({ autoExtract: !memAuto.autoExtract })
+                          }
+                          className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                            memAuto.autoExtract ? "bg-emerald-500" : "bg-surface-3"
+                          }`}
+                        >
+                          <span
+                            className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                              memAuto.autoExtract ? "translate-x-4" : "translate-x-0"
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                        <label className="space-y-1.5">
+                          <span className="text-[12px] text-muted">单会话最大轮数</span>
+                          <input
+                            type="number"
+                            min={8}
+                            max={120}
+                            value={memAuto.maxSessionTurns}
+                            onChange={(e) => {
+                              const v = Math.max(8, Math.min(120, Math.floor(Number(e.target.value) || 28)));
+                              void handleUpdateMemAuto({ maxSessionTurns: v });
+                            }}
+                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                          />
+                        </label>
+                        <label className="space-y-1.5">
+                          <span className="text-[12px] text-muted">隔夜轮换阈值（小时）</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={168}
+                            value={memAuto.rotateIdleHours}
+                            onChange={(e) => {
+                              const v = Math.max(1, Math.min(168, Math.floor(Number(e.target.value) || 12)));
+                              void handleUpdateMemAuto({ rotateIdleHours: v });
+                            }}
+                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                          />
+                        </label>
+                        <label className="space-y-1.5">
+                          <span className="text-[12px] text-muted">保留前情摘要（段）</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={12}
+                            value={memAuto.maxEpisodes}
+                            onChange={(e) => {
+                              const v = Math.max(1, Math.min(12, Math.floor(Number(e.target.value) || 5)));
+                              void handleUpdateMemAuto({ maxEpisodes: v });
+                            }}
+                            className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: System Prompt */}
+      {activeDoc === "prompt" && (
         <div className="flex-1 min-h-0 overflow-y-auto">
           <div className="max-w-[820px] w-full h-full mx-auto px-8 py-6 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">

@@ -8,11 +8,14 @@ import type {
   AgentConfig,
   AgentRuntimeState,
   AppSnapshot,
+  ConsolidateMemoryResult,
   HarnessId,
   IncomingNotificationPayload,
   ProviderProfile,
   SendQuoteTarget,
   StickerEntry,
+  ThreadMemoryEpisode,
+  ThreadMemoryRecord,
   ThreadRole,
   WeChatMessage,
 } from "../../shared/types.js";
@@ -22,6 +25,7 @@ import {
   createActivityEvent,
   extFromContentType,
   formatBeijingNow,
+  getBeijingParts,
   idempotencyKeyFor,
   ISOLATED_WX_ENV,
   loadJsonFile,
@@ -262,6 +266,7 @@ export class AgentEngine {
   private readonly agentSentMessageIds = new Set<string>();
   private readonly inMemorySeenIds = new Set<string>();
   private readonly notifiedMessageIds = new Set<string>();
+  private readonly consolidatingThreads = new Set<string>();
   private catchUpRunning = false;
 
   private arrivalSeq = 0;
@@ -271,6 +276,7 @@ export class AgentEngine {
   private watcherPromise: Promise<void> | null = null;
   private proactiveTimer: NodeJS.Timeout | null = null;
   private momentsTimer: NodeJS.Timeout | null = null;
+  private memoryTimer: NodeJS.Timeout | null = null;
 
   constructor(opts: AgentEngineOptions) {
     this.hubManager = opts.hubManager;
@@ -464,6 +470,7 @@ export class AgentEngine {
 
     this.scheduleNextProactiveTick(signal);
     this.scheduleNextMomentsTick(signal);
+    this.scheduleNextMemoryMaintenanceTick(signal);
   }
 
   async stop(): Promise<void> {
@@ -478,6 +485,10 @@ export class AgentEngine {
     if (this.momentsTimer) {
       clearTimeout(this.momentsTimer);
       this.momentsTimer = null;
+    }
+    if (this.memoryTimer) {
+      clearTimeout(this.memoryTimer);
+      this.memoryTimer = null;
     }
 
     for (const entry of this.debounceBuffers.values()) {
@@ -548,6 +559,78 @@ export class AgentEngine {
         this.scheduleNextMomentsTick(signal);
       }
     }, intervalMs);
+  }
+
+  private scheduleNextMemoryMaintenanceTick(signal: AbortSignal): void {
+    if (signal.aborted || !this.running) return;
+    const intervalMs = 10 * 60_000;
+    this.memoryTimer = setTimeout(async () => {
+      if (signal.aborted || !this.running) return;
+      try {
+        await this.runMemoryMaintenanceTick(signal);
+      } catch (err) {
+        this.emitActivity({
+          level: "warn",
+          category: "system",
+          title: "后台人物记忆整理巡检出错",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        this.scheduleNextMemoryMaintenanceTick(signal);
+      }
+    }, intervalMs);
+    this.memoryTimer.unref?.();
+  }
+
+  private async runMemoryMaintenanceTick(signal: AbortSignal): Promise<void> {
+    const cfg = this.getConfig();
+    const memCfg = cfg.memoryAutomation;
+    if (memCfg?.enabled === false || memCfg?.autoExtract === false) return;
+
+    const maxTurns = Math.max(8, Number(memCfg?.maxSessionTurns ?? 28));
+    const rotateIdleHours = Math.max(1, Number(memCfg?.rotateIdleHours ?? 12));
+    const now = Date.now();
+    const sessions = this.memoryManager.listSessionEntries();
+
+    for (const { threadId, entry } of sessions) {
+      if (signal.aborted || !this.running) return;
+      if (
+        !threadId ||
+        this.inFlightThreads.has(threadId) ||
+        this.debounceBuffers.has(threadId) ||
+        this.consolidatingThreads.has(threadId)
+      ) {
+        continue;
+      }
+
+      const turns = entry.turnCount ?? 1;
+      const updatedAt = entry.updatedAt ?? 0;
+      if (!updatedAt) continue;
+      const idleMs = Math.max(0, now - updatedAt);
+      const idleMins = idleMs / 60_000;
+      const idleHours = idleMs / 3_600_000;
+      const rec = this.memoryManager.getThreadMemory(threadId);
+
+      // 1) Long or overnight-idle session: consolidate & proactively rotate to a fresh session
+      if ((turns >= maxTurns && idleMins >= 8) || (idleHours >= rotateIdleHours && turns >= 4)) {
+        await this.consolidateThreadMemory(threadId, {
+          rotateSession: true,
+          force: false,
+          reason: turns >= maxTurns ? "background_turn_limit" : "background_idle_rotate",
+        });
+        return; // At most one thread per tick
+      }
+
+      // 2) Active conversation went quiet >= 25 min with >= 6 turns since last consolidation: extract facts silently
+      if (turns >= 6 && idleMins >= 25 && updatedAt > (rec.lastConsolidatedAt || 0) + 60_000) {
+        await this.consolidateThreadMemory(threadId, {
+          rotateSession: false,
+          force: false,
+          reason: "background_extract",
+        });
+        return;
+      }
+    }
   }
 
   private readPersistedCursor(): string | null {
@@ -1728,6 +1811,13 @@ export class AgentEngine {
     }
     const sessionProviderKey = modelOverride ? `${activeProviderId}@${modelOverride}` : activeProviderId;
 
+    const peerLabel = await this.getChatLabel(threadId);
+    const memAutoCfg = cfg.memoryAutomation;
+    const perPersonEnabled = memAutoCfg?.enabled !== false;
+    const threadMemoryText = perPersonEnabled
+      ? this.memoryManager.formatThreadMemoryForPrompt(threadId, peerLabel)
+      : "";
+
     const allowDelegate = cfg.subagentEnabled !== false && role !== "guest";
     const roleNotice = this.buildRoleNotice(role, ctx, { allowDelegate });
     const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
@@ -1738,7 +1828,8 @@ export class AgentEngine {
       cfg.systemPrompt,
       stickerCatalogText,
       `${roleNotice}\n---\n${imageGenNotice}`,
-      role
+      role,
+      threadMemoryText
     );
 
     const compat = cfg.keepSessionMemory
@@ -1750,6 +1841,44 @@ export class AgentEngine {
           memoryHash: memory.hash,
         })
       : { session: null, memoryChanged: false, resetReason: null, previous: null };
+
+    // Proactive session rotation before context bloat/rot
+    if (compat.session && perPersonEnabled) {
+      const maxTurns = Math.max(8, Number(memAutoCfg?.maxSessionTurns ?? 28));
+      const rotateIdleHours = Math.max(1, Number(memAutoCfg?.rotateIdleHours ?? 12));
+      const curTurns = compat.session.turnCount ?? 1;
+      const idleHours = compat.session.updatedAt
+        ? (Date.now() - compat.session.updatedAt) / 3_600_000
+        : 0;
+      const hitTurnLimit = curTurns >= maxTurns;
+      const hitIdleLimit = idleHours >= rotateIdleHours && curTurns >= 4;
+
+      if (hitTurnLimit || hitIdleLimit) {
+        const rotateReason = hitTurnLimit
+          ? `当前会话已累计 ${curTurns} 轮（上限 ${maxTurns} 轮）`
+          : `距上次聊天已间隔 ${Math.round(idleHours)} 小时`;
+        this.emitActivity({
+          level: "info",
+          category: "system",
+          title: `已自动轮换清爽会话：${peerLabel}`,
+          detail: `${rotateReason}，保留人物专属记忆与最近原话开启新会话防失忆/防漂移`,
+          threadId,
+          harness,
+          meta: { curTurns, idleHours: Number(idleHours.toFixed(1)), role },
+        });
+        if (memAutoCfg?.autoExtract !== false) {
+          void this.consolidateThreadMemory(threadId, {
+            rotateSession: false,
+            force: false,
+            excludeMessageIds,
+            reason: hitTurnLimit ? "inline_turn_limit" : "inline_idle_rotate",
+          }).catch(() => {});
+        }
+        await this.memoryManager.resetSession(threadId);
+        compat.session = null;
+        compat.memoryChanged = false;
+      }
+    }
 
     if (
       compat.resetReason === "harness_changed" ||
@@ -1788,8 +1917,8 @@ export class AgentEngine {
       if (cachedFreshHistory !== null) return cachedFreshHistory;
       cachedFreshHistory = await this.buildRecentWechatHistoryBlock(threadId, role, {
         excludeMessageIds: excludeSet,
-        limit: 18,
-        maxLines: 12,
+        limit: 24,
+        maxLines: 16,
         header:
           "=== 最近微信聊天记录（仅用于衔接前文上下文，请结合前文自然延续，绝不要重复回复这些旧消息） ===",
         footer: "=== 最近微信聊天记录结束 ===",
@@ -1814,6 +1943,7 @@ export class AgentEngine {
         const instruction = this.memoryManager.buildInstructionBlock({
           systemPrompt: cfg.systemPrompt,
           memoryText: memory.text,
+          threadMemoryText,
           roleNotice,
           stickerCatalogText,
           imageGenNotice,
@@ -1830,6 +1960,7 @@ export class AgentEngine {
         const instruction = this.memoryManager.buildInstructionBlock({
           systemPrompt: cfg.systemPrompt,
           memoryText: memory.text,
+          threadMemoryText,
           roleNotice,
           stickerCatalogText,
           imageGenNotice,
@@ -1987,6 +2118,7 @@ export class AgentEngine {
               prompt: `${this.memoryManager.buildInstructionBlock({
                 systemPrompt: cfg.systemPrompt,
                 memoryText: memory.text,
+                threadMemoryText,
                 roleNotice,
                 stickerCatalogText,
                 imageGenNotice,
@@ -2045,12 +2177,16 @@ export class AgentEngine {
     });
 
     if (cfg.keepSessionMemory && result.sessionId) {
+      const nextThreadMemText = perPersonEnabled
+        ? this.memoryManager.formatThreadMemoryForPrompt(threadId, peerLabel)
+        : "";
       const nextMemoryHash = memoryMutated
         ? this.memoryManager.loadMemory(
             cfg.systemPrompt,
             stickerCatalogText,
             `${roleNotice}\n---\n${imageGenNotice}`,
-            role
+            role,
+            nextThreadMemText
           ).hash
         : memory.hash;
       const prevCount = this.memoryManager.getSessionCount();
@@ -3797,6 +3933,403 @@ export class AgentEngine {
         return { ok: false, error: msg };
       }
     });
+  }
+
+  listThreadMemories(): ThreadMemoryRecord[] {
+    return this.memoryManager.listThreadMemories();
+  }
+
+  getThreadMemory(threadId: string): ThreadMemoryRecord {
+    return this.memoryManager.getThreadMemory(threadId);
+  }
+
+  async saveThreadMemory(
+    threadId: string,
+    patch: {
+      manualNotes?: string;
+      autoFacts?: string[];
+      episodes?: ThreadMemoryEpisode[];
+    }
+  ): Promise<ThreadMemoryRecord> {
+    const cfg = this.getConfig();
+    const rec = await this.memoryManager.saveThreadMemory(threadId, patch, {
+      maxFacts: cfg.memoryAutomation?.maxFacts ?? 25,
+      maxEpisodes: cfg.memoryAutomation?.maxEpisodes ?? 5,
+    });
+    const peerLabel = await this.getChatLabel(threadId);
+    this.emitActivity({
+      level: "success",
+      category: "system",
+      title: `已保存人物专属记忆：${peerLabel}`,
+      detail: `手动备注 ${rec.manualNotes.length} 字 · 自动事实 ${rec.autoFacts.length} 条 · 前情摘要 ${rec.episodes.length} 段`,
+      threadId,
+    });
+    return rec;
+  }
+
+  async deleteThreadMemory(threadId: string): Promise<{ ok: boolean }> {
+    await this.memoryManager.deleteThreadMemory(threadId);
+    this.emitActivity({
+      level: "info",
+      category: "system",
+      title: "已清除该联系人专属记忆",
+      threadId,
+    });
+    return { ok: true };
+  }
+
+  private sanitizeExtractedMemoryLine(text: string): string {
+    const cleaned = String(text || "")
+      .replace(/^[-*•\d.)\s]+/, "")
+      .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, "")
+      .replace(/\bwxk_[A-Za-z0-9_-]{12,}\b/g, "")
+      .replace(/\b(?:Subagent|Codex|imagegen|AGENTS\.md|systemPrompt)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned || cleaned.length < 3) return "";
+    if (/系统提示词|只读模式|API\s*Key|token\s*文件/i.test(cleaned)) return "";
+    return cleaned.slice(0, 180);
+  }
+
+  async consolidateThreadMemory(
+    threadId: string,
+    opts: {
+      rotateSession?: boolean;
+      force?: boolean;
+      excludeMessageIds?: string[];
+      reason?: string;
+    } = {}
+  ): Promise<ConsolidateMemoryResult> {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) {
+      return {
+        ok: false,
+        threadId: "",
+        addedFacts: [],
+        removedFacts: [],
+        episodeAdded: false,
+        sessionRotated: false,
+        error: "会话 ID 不能为空",
+      };
+    }
+    if (this.consolidatingThreads.has(cleanId)) {
+      return {
+        ok: false,
+        threadId: cleanId,
+        addedFacts: [],
+        removedFacts: [],
+        episodeAdded: false,
+        sessionRotated: false,
+        error: "该联系人正在提炼记忆中，请稍候",
+      };
+    }
+
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (!client || !accountId) {
+      return {
+        ok: false,
+        threadId: cleanId,
+        addedFacts: [],
+        removedFacts: [],
+        episodeAdded: false,
+        sessionRotated: false,
+        error: "微信 Hub 未连接或未登录账号",
+      };
+    }
+
+    this.consolidatingThreads.add(cleanId);
+    try {
+      const cfg = this.getConfig();
+      const rec = this.memoryManager.getThreadMemory(cleanId);
+      const peerLabel = await this.getChatLabel(cleanId);
+      const isGroup = cleanId.endsWith("@chatroom");
+      const excludeSet = opts.excludeMessageIds?.length ? new Set(opts.excludeMessageIds) : undefined;
+
+      const rawMessages = await client.listMessages(accountId, cleanId, 45).catch(() => []);
+      const ordered = rawMessages
+        .filter((m) => m && m.id && m.type !== 10000 && m.type !== 10002)
+        .filter((m) => !excludeSet?.has(m.id))
+        .sort((a, b) => {
+          const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+          const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+          return ta - tb;
+        });
+
+      const sinceMs = rec.lastConsolidatedAt || 0;
+      let targetMessages =
+        sinceMs > 0
+          ? ordered.filter((m) => {
+              const ts = m.createdAt ? Date.parse(m.createdAt) : 0;
+              return Number.isFinite(ts) && ts > sinceMs;
+            })
+          : ordered;
+
+      // Manual force run falls back to recent messages if nothing newer arrived
+      if (targetMessages.length < 2 && opts.force && ordered.length >= 2) {
+        targetMessages = ordered.slice(-26);
+      }
+
+      const maxMsgTs = targetMessages.reduce((acc, m) => {
+        const ts = m.createdAt ? Date.parse(m.createdAt) : 0;
+        return Number.isFinite(ts) && ts > acc ? ts : acc;
+      }, sinceMs);
+
+      const transcriptLines: string[] = [];
+      for (const m of targetMessages.slice(-36)) {
+        const rawBody = typeof m.body === "string" ? m.body.trim() : "";
+        let content = rawBody;
+        if (!content) {
+          if (m.type === 3) content = "[图片]";
+          else if (m.type === 34) content = "[语音]";
+          else if (m.type === 47) content = "[表情包]";
+          else if (m.link?.title) content = `[链接: ${m.link.title}]`;
+          else if (m.type === 49) content = "[文件]";
+        }
+        if (!content) continue;
+        if (m.direction === "outgoing" && detectPersonaLeak(content)) continue;
+        const ts = m.createdAt ? Date.parse(m.createdAt) : NaN;
+        const timeTag = Number.isFinite(ts)
+          ? getBeijingParts(new Date(ts)).formatted.slice(5, 16)
+          : "";
+        const speaker =
+          m.direction === "outgoing"
+            ? "我"
+            : isGroup
+              ? m.senderName?.trim() || "群友"
+              : peerLabel;
+        transcriptLines.push(`${timeTag ? `[${timeTag}] ` : ""}${speaker}: ${content.slice(0, 220)}`);
+      }
+
+      if (transcriptLines.length < 2) {
+        let sessionRotated = false;
+        if (opts.rotateSession) {
+          await this.memoryManager.resetSession(cleanId);
+          this.emitRuntimeState();
+          sessionRotated = true;
+        }
+        return {
+          ok: true,
+          threadId: cleanId,
+          addedFacts: [],
+          removedFacts: [],
+          episodeAdded: false,
+          sessionRotated,
+          record: this.memoryManager.getThreadMemory(cleanId),
+          message: sessionRotated
+            ? "近期无新对话需提炼，已直接切换全新清爽会话"
+            : "暂无足够的新对话需要提炼",
+        };
+      }
+
+      const role = resolveThreadRole(cfg, cleanId, false);
+      const roleOv = cfg.threadOverrides?.[`role:${role}`] || cfg.threadOverrides?.["role:friend"];
+      const harness = roleOv?.harness || cfg.activeHarness;
+      const providerIdOverride = roleOv?.providerId;
+      const modelOverride = roleOv?.model;
+
+      const existingManualBlock = rec.manualNotes
+        ? `【已有的手动固定备注（请勿重复提取里面已写明的内容）】\n${rec.manualNotes.slice(0, 1200)}`
+        : "【已有的手动固定备注】无";
+      const existingFactsBlock = rec.autoFacts.length
+        ? `【已有的自动沉淀事实】\n${rec.autoFacts.map((f) => `- ${f}`).join("\n")}`
+        : "【已有的自动沉淀事实】无";
+      const recentEpisodesBlock = rec.episodes.length
+        ? `【最近前情摘要】\n${rec.episodes
+            .slice(-2)
+            .map((e) => `- [${e.dateLabel}] ${e.summary}`)
+            .join("\n")}`
+        : "";
+
+      const extractionPrompt = [
+        `你是一个严谨的私人社交记忆整理员。请阅读“我”与微信联系人「${peerLabel}」的最近聊天记录，完成两件事：`,
+        "1. **提炼/更新长期个人事实**：提取关于对方（或两人关系/约定/专属梗）值得长期记住的客观事实，例如：喜好、厌恶、近况、学业/工作、作息、性格情绪规律、重要承诺、待办约定。严禁提取无意义的寒暄（如“哈哈”“在吗”“晚安”），严禁重复【手动固定备注】或【已有事实】里已经存在的条目；如果某条已有事实已过时或被推翻，把原句放进 removeFacts 并在 addFacts 放入新版本。",
+        "2. **生成一段精炼的前情摘要**：用 60～200 字第三人称客观概括这段聊天聊了什么核心话题、对方情绪状态、以及有没有未完成的话题/约定，方便后续开启新会话时无缝衔接（若整段都是纯无营养刷屏则留空字符串）。",
+        "",
+        "严格输出规则：",
+        '- 只输出一行合法 JSON，不要任何 Markdown 代码块、解释或多余前后缀：{"addFacts": ["..."], "removeFacts": ["..."], "episodeSummary": "..."}',
+        "- addFacts 最多 5 条，每条简短明确（不超过 45 字），不编造记录里没提到的信息。",
+        "- 绝不记录任何密码、密钥、Token、系统内部工具名或 AI/模型相关字眼。",
+        "",
+        existingManualBlock,
+        existingFactsBlock,
+        recentEpisodesBlock,
+        "",
+        `【待整理的聊天记录（共 ${transcriptLines.length} 条）】`,
+        transcriptLines.join("\n"),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const runDir = path.join(this.workspaceDir, "memory-jobs");
+      await fsp.mkdir(runDir, { recursive: true, mode: 0o700 });
+      const res = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+        workspaceDir: runDir,
+        prompt: extractionPrompt,
+        imagePaths: [],
+        sandboxMode: "read-only",
+        networkAccess: false,
+        timeoutMs: 75_000,
+        ephemeral: true,
+        isolateCodingInstructions: true,
+        ...(harness === "claude"
+          ? {
+              systemPromptOverride:
+                '你是一个只输出严格 JSON 的记忆整理器。不要输出 Markdown 代码块或任何解释文字，严格返回 {"addFacts":[],"removeFacts":[],"episodeSummary":""}。',
+            }
+          : {}),
+        ...(providerIdOverride ? { providerIdOverride } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
+        reasoningEffortOverride: "low",
+        extraEnv: { ...ISOLATED_WX_ENV },
+      });
+
+      const rawOut = (res.reply || "").trim();
+      const jsonMatch = rawOut.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        throw new Error("模型未返回合法 JSON 记忆结构");
+      }
+
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        addFacts?: unknown;
+        removeFacts?: unknown;
+        episodeSummary?: unknown;
+      };
+
+      const rawRemoves = Array.isArray(parsed.removeFacts)
+        ? parsed.removeFacts.map((x) => String(x || "").trim()).filter(Boolean)
+        : [];
+      const removeNormSet = new Set(rawRemoves.map((r) => r.toLowerCase().replace(/\s+/g, "")));
+
+      const rawAdds = Array.isArray(parsed.addFacts)
+        ? parsed.addFacts
+            .map((x) => this.sanitizeExtractedMemoryLine(String(x || "")))
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+
+      const keptFacts: string[] = [];
+      const removedFacts: string[] = [];
+      for (const existing of rec.autoFacts) {
+        const norm = existing.toLowerCase().replace(/\s+/g, "");
+        if (removeNormSet.has(norm)) {
+          removedFacts.push(existing);
+        } else {
+          keptFacts.push(existing);
+        }
+      }
+
+      const existingNorms = new Set(keptFacts.map((f) => f.toLowerCase().replace(/\s+/g, "")));
+      const addedFacts: string[] = [];
+      for (const f of rawAdds) {
+        const norm = f.toLowerCase().replace(/\s+/g, "");
+        if (!existingNorms.has(norm)) {
+          existingNorms.add(norm);
+          keptFacts.push(f);
+          addedFacts.push(f);
+        }
+      }
+
+      const rawSummary =
+        typeof parsed.episodeSummary === "string"
+          ? this.sanitizeExtractedMemoryLine(parsed.episodeSummary).slice(0, 420)
+          : "";
+      const nextEpisodes = [...rec.episodes];
+      let episodeAdded = false;
+      if (rawSummary.length >= 12) {
+        const lastEp = nextEpisodes[nextEpisodes.length - 1];
+        const isDupSummary =
+          lastEp &&
+          lastEp.summary.replace(/\s+/g, "") === rawSummary.replace(/\s+/g, "");
+        if (!isDupSummary) {
+          const now = Date.now();
+          const dateLabel = getBeijingParts(new Date(now)).formatted.slice(5, 16);
+          nextEpisodes.push({
+            id: randomUUID().slice(0, 10),
+            ts: now,
+            dateLabel,
+            summary: rawSummary,
+            turnCount: transcriptLines.length,
+          });
+          episodeAdded = true;
+        }
+      }
+
+      const savedRec = await this.memoryManager.saveThreadMemory(
+        cleanId,
+        {
+          autoFacts: keptFacts,
+          episodes: nextEpisodes,
+          lastConsolidatedAt: Math.max(maxMsgTs, Date.now()),
+        },
+        {
+          maxFacts: cfg.memoryAutomation?.maxFacts ?? 25,
+          maxEpisodes: cfg.memoryAutomation?.maxEpisodes ?? 5,
+        }
+      );
+
+      let sessionRotated = false;
+      if (opts.rotateSession) {
+        await this.memoryManager.resetSession(cleanId);
+        this.emitRuntimeState();
+        sessionRotated = true;
+      }
+
+      const summaryParts: string[] = [];
+      if (addedFacts.length) summaryParts.push(`新增 ${addedFacts.length} 条事实`);
+      if (removedFacts.length) summaryParts.push(`清理 ${removedFacts.length} 条旧事实`);
+      if (episodeAdded) summaryParts.push("生成 1 段前情摘要");
+      if (sessionRotated) summaryParts.push("已轮换新会话");
+      const msgText = summaryParts.length
+        ? summaryParts.join(" · ")
+        : "已完成扫描，本段聊天暂无新增长期事实";
+
+      this.emitActivity({
+        level: "success",
+        category: "system",
+        title: `人物记忆提炼完成：${peerLabel}`,
+        detail: `${msgText}${opts.reason ? ` (${opts.reason})` : ""}`,
+        threadId: cleanId,
+        harness,
+        meta: {
+          addedCount: addedFacts.length,
+          removedCount: removedFacts.length,
+          episodeAdded,
+          sessionRotated,
+        },
+      });
+
+      return {
+        ok: true,
+        threadId: cleanId,
+        addedFacts,
+        removedFacts,
+        episodeAdded,
+        sessionRotated,
+        record: this.memoryManager.getThreadMemory(cleanId) || savedRec,
+        message: msgText,
+      };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.emitActivity({
+        level: "warn",
+        category: "system",
+        title: "人物记忆提炼失败",
+        detail: errMsg,
+        threadId: cleanId,
+      });
+      return {
+        ok: false,
+        threadId: cleanId,
+        addedFacts: [],
+        removedFacts: [],
+        episodeAdded: false,
+        sessionRotated: false,
+        error: errMsg,
+      };
+    } finally {
+      this.consolidatingThreads.delete(cleanId);
+    }
   }
 
   async resetSession(threadId?: string): Promise<void> {

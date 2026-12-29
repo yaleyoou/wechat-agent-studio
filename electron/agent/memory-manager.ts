@@ -3,7 +3,14 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { ActivityEvent, AgentConfig, HarnessId, ThreadRole } from "../../shared/types.js";
+import type {
+  ActivityEvent,
+  AgentConfig,
+  HarnessId,
+  ThreadMemoryEpisode,
+  ThreadMemoryRecord,
+  ThreadRole,
+} from "../../shared/types.js";
 
 export const ISOLATED_WX_ENV: Readonly<Record<string, string>> = Object.freeze({
   AGENT_WECHAT_CONFIG: "/dev/null",
@@ -249,6 +256,8 @@ export interface ThreadSessionEntry {
   memoryHash: string | null;
   sandboxMode: "workspace-write" | "read-only";
   role?: ThreadRole;
+  turnCount?: number;
+  createdAt?: number;
   updatedAt?: number;
 }
 
@@ -274,6 +283,7 @@ export interface SessionCompatibilityResult {
 export interface InstructionBlockOptions {
   systemPrompt: string;
   memoryText: string;
+  threadMemoryText?: string;
   roleNotice?: string;
   stickerCatalogText?: string;
   imageGenNotice?: string;
@@ -288,8 +298,10 @@ export interface MemoryManagerOptions {
 export class MemoryManager {
   private readonly storeDir: string;
   private readonly memoryPath: string;
+  private readonly threadMemoryDir: string;
   private readonly sessionsFile: string;
   private sessions: Record<string, ThreadSessionEntry>;
+  private readonly threadMemoryCache = new Map<string, ThreadMemoryRecord>();
 
   constructor(opts: MemoryManagerOptions | string) {
     if (typeof opts === "string") {
@@ -303,6 +315,7 @@ export class MemoryManager {
           : path.join(opts.storeDir, opts.memoryFilePath)
         : path.join(opts.storeDir, "memory.md");
     }
+    this.threadMemoryDir = path.join(this.storeDir, "memories", "threads");
     this.sessionsFile = path.join(this.storeDir, "state", "sessions.json");
     this.sessions = this.loadSessionsFromDisk();
   }
@@ -336,6 +349,11 @@ export class MemoryManager {
         memoryHash: typeof obj.memoryHash === "string" ? obj.memoryHash : null,
         sandboxMode,
         ...(role ? { role } : {}),
+        turnCount:
+          typeof obj.turnCount === "number" && Number.isFinite(obj.turnCount) && obj.turnCount >= 0
+            ? Math.floor(obj.turnCount)
+            : 1,
+        createdAt: typeof obj.createdAt === "number" ? obj.createdAt : undefined,
         updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : undefined,
       };
     }
@@ -453,14 +471,274 @@ export class MemoryManager {
     return { ok: true };
   }
 
+  // --- Per-Person Isolated Thread Memory ---
+
+  private getThreadMemoryFilePath(threadId: string): string {
+    return path.join(this.threadMemoryDir, `${safeId(threadId)}.json`);
+  }
+
+  private normalizeThreadMemoryRecord(threadId: string, raw: unknown): ThreadMemoryRecord {
+    const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const manualNotes = typeof obj.manualNotes === "string" ? obj.manualNotes.trim() : "";
+    const autoFacts = Array.isArray(obj.autoFacts)
+      ? Array.from(
+          new Set(
+            obj.autoFacts
+              .map((x) => (typeof x === "string" ? x.trim() : ""))
+              .filter(Boolean)
+              .map((x) => x.slice(0, 180))
+          )
+        )
+      : [];
+    const episodes: ThreadMemoryEpisode[] = Array.isArray(obj.episodes)
+      ? obj.episodes
+          .filter((ep): ep is Record<string, unknown> => Boolean(ep && typeof ep === "object"))
+          .map((ep) => ({
+            id: typeof ep.id === "string" && ep.id.trim() ? ep.id.trim() : randomUUID().slice(0, 10),
+            ts: typeof ep.ts === "number" && Number.isFinite(ep.ts) ? ep.ts : Date.now(),
+            dateLabel: typeof ep.dateLabel === "string" && ep.dateLabel.trim() ? ep.dateLabel.trim() : "",
+            summary: typeof ep.summary === "string" ? ep.summary.trim().slice(0, 500) : "",
+            turnCount:
+              typeof ep.turnCount === "number" && Number.isFinite(ep.turnCount)
+                ? Math.max(0, Math.floor(ep.turnCount))
+                : 0,
+          }))
+          .filter((ep) => Boolean(ep.summary))
+      : [];
+
+    const lastConsolidatedAt =
+      typeof obj.lastConsolidatedAt === "number" && Number.isFinite(obj.lastConsolidatedAt)
+        ? obj.lastConsolidatedAt
+        : 0;
+    const updatedAt =
+      typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0;
+
+    return {
+      threadId: typeof obj.threadId === "string" && obj.threadId.trim() ? obj.threadId.trim() : threadId,
+      manualNotes,
+      autoFacts,
+      episodes,
+      lastConsolidatedAt,
+      updatedAt,
+    };
+  }
+
+  private withSessionMeta(rec: ThreadMemoryRecord): ThreadMemoryRecord {
+    const sess = this.sessions[rec.threadId];
+    return {
+      ...rec,
+      autoFacts: [...rec.autoFacts],
+      episodes: rec.episodes.map((e) => ({ ...e })),
+      sessionTurns: sess?.turnCount ?? 0,
+      sessionUpdatedAt: sess?.updatedAt ?? null,
+    };
+  }
+
+  getThreadMemory(threadId: string): ThreadMemoryRecord {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) {
+      return {
+        threadId: "",
+        manualNotes: "",
+        autoFacts: [],
+        episodes: [],
+        lastConsolidatedAt: 0,
+        updatedAt: 0,
+        sessionTurns: 0,
+        sessionUpdatedAt: null,
+      };
+    }
+    const cached = this.threadMemoryCache.get(cleanId);
+    if (cached) {
+      return this.withSessionMeta(cached);
+    }
+    const filePath = this.getThreadMemoryFilePath(cleanId);
+    if (fs.existsSync(filePath)) {
+      const parsed = loadJsonFile<unknown>(filePath, null);
+      const normalized = this.normalizeThreadMemoryRecord(cleanId, parsed);
+      this.threadMemoryCache.set(cleanId, normalized);
+      return this.withSessionMeta(normalized);
+    }
+    return this.withSessionMeta({
+      threadId: cleanId,
+      manualNotes: "",
+      autoFacts: [],
+      episodes: [],
+      lastConsolidatedAt: 0,
+      updatedAt: 0,
+    });
+  }
+
+  listThreadMemories(): ThreadMemoryRecord[] {
+    const map = new Map<string, ThreadMemoryRecord>();
+    try {
+      if (fs.existsSync(this.threadMemoryDir)) {
+        const files = fs.readdirSync(this.threadMemoryDir).filter((f) => f.endsWith(".json"));
+        for (const f of files) {
+          const full = path.join(this.threadMemoryDir, f);
+          const parsed = loadJsonFile<Record<string, unknown> | null>(full, null);
+          if (!parsed || typeof parsed !== "object") continue;
+          const tid =
+            typeof parsed.threadId === "string" && parsed.threadId.trim()
+              ? parsed.threadId.trim()
+              : f.replace(/\.json$/, "");
+          const rec = this.normalizeThreadMemoryRecord(tid, parsed);
+          this.threadMemoryCache.set(tid, rec);
+          map.set(tid, this.withSessionMeta(rec));
+        }
+      }
+    } catch {
+      // Best-effort directory scan
+    }
+
+    for (const tid of Object.keys(this.sessions)) {
+      if (!map.has(tid)) {
+        map.set(tid, this.getThreadMemory(tid));
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      const scoreA =
+        (a.manualNotes ? 1 : 0) + a.autoFacts.length + a.episodes.length + (a.sessionTurns || 0) * 0.01;
+      const scoreB =
+        (b.manualNotes ? 1 : 0) + b.autoFacts.length + b.episodes.length + (b.sessionTurns || 0) * 0.01;
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+      return scoreB - scoreA;
+    });
+  }
+
+  async saveThreadMemory(
+    threadId: string,
+    patch: {
+      manualNotes?: string;
+      autoFacts?: string[];
+      episodes?: ThreadMemoryEpisode[];
+      lastConsolidatedAt?: number;
+    },
+    limits?: { maxFacts?: number; maxEpisodes?: number }
+  ): Promise<ThreadMemoryRecord> {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) {
+      throw new Error("threadId is required");
+    }
+    const existing = this.getThreadMemory(cleanId);
+    const maxFacts = Math.max(5, Math.min(60, limits?.maxFacts ?? 25));
+    const maxEpisodes = Math.max(1, Math.min(12, limits?.maxEpisodes ?? 5));
+
+    const manualNotes =
+      patch.manualNotes !== undefined ? patch.manualNotes.trim() : existing.manualNotes;
+    const rawFacts = patch.autoFacts !== undefined ? patch.autoFacts : existing.autoFacts;
+    const dedupFacts: string[] = [];
+    const seenFactKeys = new Set<string>();
+    for (const item of rawFacts) {
+      const clean = String(item || "").trim().slice(0, 180);
+      if (!clean) continue;
+      const key = clean.toLowerCase().replace(/\s+/g, "");
+      if (seenFactKeys.has(key)) continue;
+      seenFactKeys.add(key);
+      dedupFacts.push(clean);
+    }
+    const autoFacts =
+      dedupFacts.length > maxFacts ? dedupFacts.slice(dedupFacts.length - maxFacts) : dedupFacts;
+
+    const rawEpisodes = patch.episodes !== undefined ? patch.episodes : existing.episodes;
+    const cleanedEpisodes = rawEpisodes
+      .filter((ep) => ep && typeof ep.summary === "string" && ep.summary.trim().length > 0)
+      .map((ep) => ({
+        id: ep.id || randomUUID().slice(0, 10),
+        ts: Number.isFinite(ep.ts) ? ep.ts : Date.now(),
+        dateLabel: ep.dateLabel || getBeijingParts(new Date(ep.ts || Date.now())).formatted.slice(5, 16),
+        summary: ep.summary.trim().slice(0, 500),
+        turnCount: Number.isFinite(ep.turnCount) ? Math.max(0, Math.floor(ep.turnCount)) : 0,
+      }));
+    const episodes =
+      cleanedEpisodes.length > maxEpisodes
+        ? cleanedEpisodes.slice(cleanedEpisodes.length - maxEpisodes)
+        : cleanedEpisodes;
+
+    const next: ThreadMemoryRecord = {
+      threadId: cleanId,
+      manualNotes,
+      autoFacts,
+      episodes,
+      lastConsolidatedAt:
+        typeof patch.lastConsolidatedAt === "number" && Number.isFinite(patch.lastConsolidatedAt)
+          ? patch.lastConsolidatedAt
+          : existing.lastConsolidatedAt,
+      updatedAt: Date.now(),
+    };
+
+    this.threadMemoryCache.set(cleanId, next);
+    await saveJsonAtomic(this.getThreadMemoryFilePath(cleanId), next);
+    return this.withSessionMeta(next);
+  }
+
+  async deleteThreadMemory(threadId: string): Promise<void> {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) return;
+    this.threadMemoryCache.delete(cleanId);
+    try {
+      await fsp.unlink(this.getThreadMemoryFilePath(cleanId));
+    } catch {
+      // Ignore if file doesn't exist
+    }
+  }
+
+  formatThreadMemoryForPrompt(threadId: string, peerLabel?: string): string {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) return "";
+    const rec = this.getThreadMemory(cleanId);
+    const hasManual = Boolean(rec.manualNotes.trim());
+    const hasFacts = rec.autoFacts.length > 0;
+    const hasEpisodes = rec.episodes.length > 0;
+    if (!hasManual && !hasFacts && !hasEpisodes) return "";
+
+    const who = (peerLabel || cleanId).trim();
+    const lines: string[] = [
+      `=== 仅属于当前联系人「${who}」的专属记忆（严格隔离，仅用于本会话） ===`,
+      "（使用原则：以下信息是你早就了解的关于 TA 的背景、近期动态和前情记忆；聊到相关话题自然懂 TA 即可，绝不要生硬复述、一条条背出来，或说“我记得档案里写着……”）",
+    ];
+
+    if (hasManual) {
+      lines.push("【固定备注与画像】");
+      lines.push(rec.manualNotes.slice(0, 1200));
+    }
+
+    if (hasFacts) {
+      lines.push("【长期沉淀的个人细节】");
+      for (const fact of rec.autoFacts.slice(-20)) {
+        lines.push(`- ${fact}`);
+      }
+    }
+
+    if (hasEpisodes) {
+      lines.push("【近期聊天前情摘要（按时间从早到晚）】");
+      for (const ep of rec.episodes.slice(-5)) {
+        const tag = ep.dateLabel ? `[${ep.dateLabel}] ` : "";
+        lines.push(`- ${tag}${ep.summary}`);
+      }
+    }
+
+    lines.push("=== 当前联系人专属记忆结束 ===");
+    const text = lines.join("\n");
+    return text.length > 2600 ? `${text.slice(0, 2590)}\n=== 当前联系人专属记忆结束 ===` : text;
+  }
+
   loadMemory(
     systemPrompt: string,
     stickerCatalogText = "",
     extraContext = "",
-    role: ThreadRole = "owner"
+    role: ThreadRole = "owner",
+    threadMemoryText = ""
   ): LoadedMemory {
     const text = this.readMemoryForRole(role).trim();
-    const combined = [systemPrompt || "", text, stickerCatalogText || "", extraContext || ""].join("\n---\n");
+    const combined = [
+      systemPrompt || "",
+      text,
+      threadMemoryText || "",
+      stickerCatalogText || "",
+      extraContext || "",
+    ].join("\n---\n");
     const hash = createHash("sha256").update(combined).digest("hex").slice(0, 16);
     return { memoryPath: this.memoryPath, text, hash };
   }
@@ -471,7 +749,7 @@ export class MemoryManager {
 
     if (opts.isUpdate) {
       parts.push("<全局记忆或设定已更新>");
-      parts.push("[系统通知：全局记忆、表情包库或工具能力设定已更新，以下为最新完整要求，请立即按此执行]");
+      parts.push("[系统通知：全局记忆、人物专属记忆、表情包库或工具能力设定已更新，以下为最新完整要求，请立即按此执行]");
       parts.push(basePrompt);
     } else {
       parts.push(basePrompt);
@@ -479,6 +757,10 @@ export class MemoryManager {
 
     if (opts.memoryText) {
       parts.push(`=== 全局记忆（长期有效、跨会话共享） ===\n${opts.memoryText}\n=== 全局记忆结束 ===`);
+    }
+
+    if (opts.threadMemoryText) {
+      parts.push(opts.threadMemoryText);
     }
 
     if (opts.roleNotice) {
@@ -504,6 +786,13 @@ export class MemoryManager {
 
   getSession(threadId: string): ThreadSessionEntry | null {
     return this.sessions[threadId] ?? null;
+  }
+
+  listSessionEntries(): Array<{ threadId: string; entry: ThreadSessionEntry }> {
+    return Object.entries(this.sessions).map(([threadId, entry]) => ({
+      threadId,
+      entry: { ...entry },
+    }));
   }
 
   getCompatibleSession(
@@ -541,9 +830,19 @@ export class MemoryManager {
   }
 
   async setSession(threadId: string, entry: ThreadSessionEntry): Promise<void> {
+    const prev = this.sessions[threadId];
+    const sameSession = prev && prev.sessionId === entry.sessionId;
+    const now = Date.now();
     this.sessions[threadId] = {
       ...entry,
-      updatedAt: entry.updatedAt ?? Date.now(),
+      turnCount:
+        entry.turnCount !== undefined
+          ? entry.turnCount
+          : sameSession
+            ? (prev.turnCount ?? 1) + 1
+            : 1,
+      createdAt: entry.createdAt ?? (sameSession ? prev.createdAt ?? now : now),
+      updatedAt: entry.updatedAt ?? now,
     };
     await saveJsonAtomic(this.sessionsFile, this.sessions);
   }

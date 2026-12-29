@@ -4,6 +4,7 @@ import {
   Ban,
   Bell,
   BellOff,
+  BookOpenText,
   Check,
   ChevronDown,
   ChevronUp,
@@ -146,6 +147,7 @@ interface ChatWorkbenchProps {
   providers?: ProviderProfile[];
   externalSelect?: { threadId: string; seq: number } | null;
   onActiveThreadChange?: (threadId: string | null) => void;
+  onOpenPersonMemory?: (threadId: string) => void;
   onRefreshChats: () => Promise<void>;
   onMarkChatRead: (threadId: string) => Promise<void>;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
@@ -447,6 +449,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   providers = [],
   externalSelect = null,
   onActiveThreadChange,
+  onOpenPersonMemory,
   onRefreshChats,
   onMarkChatRead,
   onUpdateAgentConfig,
@@ -3528,6 +3531,20 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 )}
               </button>
             </div>
+
+            {onOpenPersonMemory && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenu(null);
+                  onOpenPersonMemory(selectedChat.id);
+                }}
+                className="w-full px-2.5 py-2 rounded-xl text-left text-[13px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2.5"
+              >
+                <BookOpenText className="w-4 h-4 text-accent shrink-0" />
+                <span>人物专属记忆</span>
+              </button>
+            )}
 
             <button
               type="button"

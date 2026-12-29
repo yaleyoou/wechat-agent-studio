@@ -27,6 +27,7 @@ import type {
   MessageFileActionResult,
   MessageFileInfoResult,
   ProviderProfile,
+  ThreadMemoryEpisode,
   WeChatAccount,
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
@@ -1491,6 +1492,39 @@ function registerIpcHandlers(): void {
     emitState({ memoryText: store.getMemory() });
     return { ok: true };
   });
+
+  ipcMain.handle("studio:listThreadMemories", async () => agentEngine.listThreadMemories());
+
+  ipcMain.handle("studio:getThreadMemory", async (_e, threadId: string) =>
+    agentEngine.getThreadMemory(threadId)
+  );
+
+  ipcMain.handle(
+    "studio:saveThreadMemory",
+    async (
+      _e,
+      threadId: string,
+      patch: {
+        manualNotes?: string;
+        autoFacts?: string[];
+        episodes?: ThreadMemoryEpisode[];
+      }
+    ) => agentEngine.saveThreadMemory(threadId, patch)
+  );
+
+  ipcMain.handle(
+    "studio:consolidateThreadMemory",
+    async (_e, threadId: string, opts?: { rotateSession?: boolean }) =>
+      agentEngine.consolidateThreadMemory(threadId, {
+        rotateSession: Boolean(opts?.rotateSession),
+        force: true,
+        reason: "manual_ui",
+      })
+  );
+
+  ipcMain.handle("studio:deleteThreadMemory", async (_e, threadId: string) =>
+    agentEngine.deleteThreadMemory(threadId)
+  );
 
   ipcMain.handle("studio:resetSession", async (_e, threadId?: string) => {
     await agentEngine.resetSession(threadId);

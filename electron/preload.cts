@@ -9,6 +9,7 @@ import type {
   IncomingNotificationPayload,
   ProviderProfile,
   StudioApi,
+  ThreadMemoryEpisode,
 } from "../shared/types.js";
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -112,6 +113,19 @@ const api: StudioApi = {
   toggleAgentRunning: (running: boolean) => ipcRenderer.invoke("studio:toggleAgentRunning", running),
   getMemory: () => ipcRenderer.invoke("studio:getMemory"),
   saveMemory: (content: string) => ipcRenderer.invoke("studio:saveMemory", content),
+  listThreadMemories: () => ipcRenderer.invoke("studio:listThreadMemories"),
+  getThreadMemory: (threadId: string) => ipcRenderer.invoke("studio:getThreadMemory", threadId),
+  saveThreadMemory: (
+    threadId: string,
+    patch: {
+      manualNotes?: string;
+      autoFacts?: string[];
+      episodes?: ThreadMemoryEpisode[];
+    }
+  ) => ipcRenderer.invoke("studio:saveThreadMemory", threadId, patch),
+  consolidateThreadMemory: (threadId: string, opts?: { rotateSession?: boolean }) =>
+    ipcRenderer.invoke("studio:consolidateThreadMemory", threadId, opts),
+  deleteThreadMemory: (threadId: string) => ipcRenderer.invoke("studio:deleteThreadMemory", threadId),
   resetSession: (threadId?: string) => ipcRenderer.invoke("studio:resetSession", threadId),
   triggerProactiveNow: (threadId: string, dryRun?: boolean) =>
     ipcRenderer.invoke("studio:triggerProactiveNow", threadId, dryRun),

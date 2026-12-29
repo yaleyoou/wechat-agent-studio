@@ -6,6 +6,7 @@ import type {
   HarnessId,
   HubConfig,
   ImageGenConfig,
+  MemoryAutomationConfig,
   MomentsConfig,
   ProactiveConfig,
   ProviderProfile,
@@ -329,6 +330,15 @@ export function createDefaultAgentConfig(): AgentConfig {
     defaultQuality: "medium",
   };
 
+  const memoryAutomation: MemoryAutomationConfig = {
+    enabled: true,
+    autoExtract: true,
+    maxSessionTurns: 28,
+    rotateIdleHours: 12,
+    maxEpisodes: 5,
+    maxFacts: 25,
+  };
+
   return {
     autoReplyEnabled: false,
     dryRun: false,
@@ -377,6 +387,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     moments,
     stickers,
     imageGen,
+    memoryAutomation,
   };
 }
 
@@ -718,6 +729,36 @@ export class AppStore {
           patch.imageGen?.defaultQuality === "high"
             ? patch.imageGen.defaultQuality
             : base.imageGen.defaultQuality,
+      },
+      memoryAutomation: {
+        enabled:
+          typeof patch.memoryAutomation?.enabled === "boolean"
+            ? patch.memoryAutomation.enabled
+            : (base.memoryAutomation?.enabled ?? true),
+        autoExtract:
+          typeof patch.memoryAutomation?.autoExtract === "boolean"
+            ? patch.memoryAutomation.autoExtract
+            : (base.memoryAutomation?.autoExtract ?? true),
+        maxSessionTurns:
+          typeof patch.memoryAutomation?.maxSessionTurns === "number" &&
+          Number.isFinite(patch.memoryAutomation.maxSessionTurns)
+            ? Math.max(8, Math.min(120, Math.floor(patch.memoryAutomation.maxSessionTurns)))
+            : (base.memoryAutomation?.maxSessionTurns ?? 28),
+        rotateIdleHours:
+          typeof patch.memoryAutomation?.rotateIdleHours === "number" &&
+          Number.isFinite(patch.memoryAutomation.rotateIdleHours)
+            ? Math.max(1, Math.min(168, Math.floor(patch.memoryAutomation.rotateIdleHours)))
+            : (base.memoryAutomation?.rotateIdleHours ?? 12),
+        maxEpisodes:
+          typeof patch.memoryAutomation?.maxEpisodes === "number" &&
+          Number.isFinite(patch.memoryAutomation.maxEpisodes)
+            ? Math.max(1, Math.min(12, Math.floor(patch.memoryAutomation.maxEpisodes)))
+            : (base.memoryAutomation?.maxEpisodes ?? 5),
+        maxFacts:
+          typeof patch.memoryAutomation?.maxFacts === "number" &&
+          Number.isFinite(patch.memoryAutomation.maxFacts)
+            ? Math.max(5, Math.min(60, Math.floor(patch.memoryAutomation.maxFacts)))
+            : (base.memoryAutomation?.maxFacts ?? 25),
       },
     };
   }

@@ -127,6 +127,14 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       defaultSize: "1024x1024",
       defaultQuality: "high",
     },
+    memoryAutomation: {
+      enabled: true,
+      autoExtract: true,
+      maxSessionTurns: 28,
+      rotateIdleHours: 12,
+      maxEpisodes: 5,
+      maxFacts: 25,
+    },
   },
   agentState: {
     running: false,
@@ -208,6 +216,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>("chat");
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [pendingMemoryThreadId, setPendingMemoryThreadId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<AppSnapshot>(DEFAULT_SNAPSHOT);
   const [booting, setBooting] = useState(hasStudioApi);
@@ -662,6 +671,13 @@ export default function App() {
     ).length;
   }, [activeTab, snapshot.recentLogs, errorLogsSeenAt]);
 
+  const handleOpenPersonMemory = useCallback((threadId: string) => {
+    const clean = (threadId || "").trim();
+    if (!clean) return;
+    setPendingMemoryThreadId(clean);
+    setActiveTab("memory");
+  }, []);
+
   const handleClearLogView = useCallback(() => {
     let maxTs = Date.now();
     for (const l of snapshot.recentLogs) {
@@ -736,6 +752,7 @@ export default function App() {
                   providers={snapshot.providers}
                   externalSelect={externalSelect}
                   onActiveThreadChange={setActiveThreadId}
+                  onOpenPersonMemory={handleOpenPersonMemory}
                   onRefreshChats={refreshChats}
                   onMarkChatRead={handleMarkChatRead}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
@@ -759,6 +776,9 @@ export default function App() {
                 <MemoryPersonaPanel
                   memoryText={snapshot.memoryText}
                   agentConfig={snapshot.agentConfig}
+                  chats={chats}
+                  initialPersonThreadId={pendingMemoryThreadId}
+                  onClearInitialPersonThread={() => setPendingMemoryThreadId(null)}
                   onDirtyChange={setMemoryDirty}
                   onSaveMemory={handleSaveMemory}
                   onUpdateAgentConfig={handleUpdateAgentConfig}

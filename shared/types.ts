@@ -249,6 +249,46 @@ export interface ThreadModelOverride {
   reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "";
 }
 
+export interface ThreadMemoryEpisode {
+  id: string;
+  ts: number;
+  dateLabel: string;
+  summary: string;
+  turnCount: number;
+}
+
+export interface ThreadMemoryRecord {
+  threadId: string;
+  manualNotes: string;
+  autoFacts: string[];
+  episodes: ThreadMemoryEpisode[];
+  lastConsolidatedAt: number;
+  updatedAt: number;
+  sessionTurns?: number;
+  sessionUpdatedAt?: number | null;
+}
+
+export interface MemoryAutomationConfig {
+  enabled: boolean;
+  autoExtract: boolean;
+  maxSessionTurns: number;
+  rotateIdleHours: number;
+  maxEpisodes: number;
+  maxFacts: number;
+}
+
+export interface ConsolidateMemoryResult {
+  ok: boolean;
+  threadId: string;
+  addedFacts: string[];
+  removedFacts: string[];
+  episodeAdded: boolean;
+  sessionRotated: boolean;
+  record?: ThreadMemoryRecord;
+  message?: string;
+  error?: string;
+}
+
 export interface AgentConfig {
   autoReplyEnabled: boolean;
   dryRun: boolean;
@@ -293,6 +333,7 @@ export interface AgentConfig {
   moments: MomentsConfig;
   stickers: StickersConfig;
   imageGen: ImageGenConfig;
+  memoryAutomation?: MemoryAutomationConfig;
 }
 
 export interface ActivityEvent {
@@ -460,6 +501,21 @@ export interface StudioApi {
   toggleAgentRunning: (running: boolean) => Promise<AgentRuntimeState>;
   getMemory: () => Promise<string>;
   saveMemory: (content: string) => Promise<{ ok: boolean }>;
+  listThreadMemories: () => Promise<ThreadMemoryRecord[]>;
+  getThreadMemory: (threadId: string) => Promise<ThreadMemoryRecord>;
+  saveThreadMemory: (
+    threadId: string,
+    patch: {
+      manualNotes?: string;
+      autoFacts?: string[];
+      episodes?: ThreadMemoryEpisode[];
+    }
+  ) => Promise<ThreadMemoryRecord>;
+  consolidateThreadMemory: (
+    threadId: string,
+    opts?: { rotateSession?: boolean }
+  ) => Promise<ConsolidateMemoryResult>;
+  deleteThreadMemory: (threadId: string) => Promise<{ ok: boolean }>;
   resetSession: (threadId?: string) => Promise<void>;
   triggerProactiveNow: (threadId: string, dryRun?: boolean) => Promise<{ ok: boolean; preview?: string; error?: string }>;
   checkMomentsNow: (dryRun?: boolean) => Promise<{ ok: boolean; summary: string }>;

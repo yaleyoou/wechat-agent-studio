@@ -227,6 +227,11 @@ export class MomentsEngine {
   ): Promise<MomentDecision | null> {
     await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
     const memoryText = this.memoryManager.readMemoryForRole("friend").trim();
+    const authorLabel = cfg.threadAliases?.[post.author] || post.authorName || post.author;
+    const authorThreadMemory =
+      cfg.memoryAutomation?.enabled !== false && post.author
+        ? this.memoryManager.formatThreadMemoryForPrompt(post.author, authorLabel)
+        : "";
 
     const existingComments = (post.comments || [])
       .slice(-5)
@@ -245,6 +250,7 @@ export class MomentsEngine {
       '4. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"like": true, "comment": "..."}',
       "",
       memoryText ? `=== 全局记忆 ===\n${memoryText}\n=== 全局记忆结束 ===` : "",
+      authorThreadMemory,
       "",
       `[当前时间: ${formatBeijingNow()}]`,
       `[发动态的好友]: ${post.authorName || post.author} (${post.author})`,
@@ -350,6 +356,17 @@ export class MomentsEngine {
         ? "我自己"
         : cfg.threadAliases?.[post.author] || post.authorName || post.author;
 
+    const personMemoryId =
+      targetComment.author && targetComment.author !== myWxid
+        ? targetComment.author
+        : post.author && post.author !== myWxid
+          ? post.author
+          : "";
+    const personThreadMemory =
+      cfg.memoryAutomation?.enabled !== false && personMemoryId
+        ? this.memoryManager.formatThreadMemoryForPrompt(personMemoryId, replierLabel)
+        : "";
+
     const prompt = [
       "你就是全局记忆里的真人本人，正在看微信朋友圈评论区。有好友在朋友圈回复了你的评论（或在你的动态下留言），请像真人一样酌情决定要不要再回复这一条。",
       "要求：",
@@ -359,6 +376,7 @@ export class MomentsEngine {
       '4. 严格只输出一行合法 JSON，不要任何 Markdown 代码块或多余文字：{"reply": "..."}（决定不回则输出 {"reply": ""}）',
       "",
       memoryText ? `=== 全局记忆 ===\n${memoryText}\n=== 全局记忆结束 ===` : "",
+      personThreadMemory,
       "",
       `[当前时间: ${formatBeijingNow()}]`,
       `[动态作者]: ${postAuthorLabel}`,
