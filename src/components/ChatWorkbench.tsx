@@ -129,6 +129,41 @@ interface ChatWorkbenchProps {
 
 type ChatFilterTab = "all" | "direct" | "group";
 
+function parseMessageTimeMs(ts?: string | null): number {
+  if (!ts) return 0;
+  const parsed = Date.parse(ts);
+  if (Number.isFinite(parsed)) return parsed;
+  const num = Number(ts);
+  if (Number.isFinite(num) && num > 0) {
+    return num < 1e12 ? num * 1000 : num;
+  }
+  return 0;
+}
+
+function extractLocalId(id?: string | null): number | null {
+  if (!id || !id.startsWith("msg_")) return null;
+  try {
+    const decoded = atob(id.slice(4));
+    const parsed = JSON.parse(decoded) as { localId?: string | number };
+    const n = Number(parsed?.localId);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function sortMessagesChronological(list: WeChatMessage[]): WeChatMessage[] {
+  return list.slice().sort((a, b) => {
+    const ta = parseMessageTimeMs(a.createdAt);
+    const tb = parseMessageTimeMs(b.createdAt);
+    if (ta !== tb) return ta - tb;
+    const la = extractLocalId(a.id);
+    const lb = extractLocalId(b.id);
+    if (la !== null && lb !== null && la !== lb) return la - lb;
+    return 0;
+  });
+}
+
 function formatShortTime(ts?: string | null): string {
   if (!ts) return "";
   const d = new Date(ts);
@@ -277,6 +312,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   } | null>(null);
 
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledThreadRef = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const activeAccount =
@@ -387,7 +423,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       if (!silent) setLoadingMessages(true);
       try {
         const list = await window.studio.listMessages(threadId, 60);
-        setMessages(Array.isArray(list) ? list : []);
+        setMessages(Array.isArray(list) ? sortMessagesChronological(list) : []);
       } catch (err) {
         if (!silent) {
           onNotify("error", `拉取消息失败：${err instanceof Error ? err.message : String(err)}`);
@@ -416,7 +452,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   }, [lastCommitted, selectedThreadId, loadMessages]);
 
   useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (!selectedThreadId || messages.length === 0) return;
+    const isThreadSwitch = lastScrolledThreadRef.current !== selectedThreadId;
+    lastScrolledThreadRef.current = selectedThreadId;
+    timelineEndRef.current?.scrollIntoView({
+      behavior: isThreadSwitch ? "auto" : "smooth",
+    });
   }, [messages.length, selectedThreadId]);
 
   const handleSetThreadRole = async (chat: WeChatChat, nextRole: RbacRoleState) => {

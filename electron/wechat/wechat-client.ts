@@ -254,6 +254,29 @@ function mapMoment(raw: Record<string, unknown>): WeChatMoment {
   };
 }
 
+function parseMessageTimestampMs(ts?: string | null): number {
+  if (!ts) return 0;
+  const parsed = Date.parse(ts);
+  if (Number.isFinite(parsed)) return parsed;
+  const num = Number(ts);
+  if (Number.isFinite(num) && num > 0) {
+    return num < 1e12 ? num * 1000 : num;
+  }
+  return 0;
+}
+
+function extractMessageLocalId(id?: string | null): number | null {
+  if (!id || !id.startsWith("msg_")) return null;
+  try {
+    const raw = Buffer.from(id.slice(4), "base64").toString("utf8");
+    const parsed = JSON.parse(raw) as { localId?: string | number };
+    const n = Number(parsed?.localId);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 export class WeChatClient implements IWeChatClient {
   private readonly baseUrl: string;
   private readonly token: string;
@@ -622,7 +645,9 @@ export class WeChatClient implements IWeChatClient {
       `/v1/accounts/${enc(accountId)}/threads/${enc(threadId)}/messages?limit=${lim}`
     );
     const items = Array.isArray(res.items) ? res.items : [];
-    return items
+    // Hub returns newest-first (DESC); reverse first to preserve same-second localId order,
+    // then stably sort ascending so callers always receive chronological oldest -> newest order.
+    const mapped = items
       .filter(
         (item): item is Record<string, unknown> =>
           Boolean(
@@ -634,7 +659,18 @@ export class WeChatClient implements IWeChatClient {
               "type" in item
           )
       )
-      .map(mapMessage);
+      .map(mapMessage)
+      .reverse();
+
+    return mapped.sort((a, b) => {
+      const ta = parseMessageTimestampMs(a.createdAt);
+      const tb = parseMessageTimestampMs(b.createdAt);
+      if (ta !== tb) return ta - tb;
+      const la = extractMessageLocalId(a.id);
+      const lb = extractMessageLocalId(b.id);
+      if (la !== null && lb !== null && la !== lb) return la - lb;
+      return 0;
+    });
   }
 
   async getMessage(accountId: string, messageId: string): Promise<WeChatMessage> {
