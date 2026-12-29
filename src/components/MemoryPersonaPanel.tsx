@@ -43,9 +43,9 @@ type DocTab = "memory" | "people" | "prompt";
 const DEFAULT_MEM_AUTO: MemoryAutomationConfig = {
   enabled: true,
   autoExtract: true,
-  contextTokenBudget: 64000,
-  maxSessionTurns: 200,
-  rotateIdleHours: 168,
+  contextTokenBudget: 160000,
+  maxSessionTurns: 500,
+  rotateIdleHours: 336,
   maxEpisodes: 5,
   maxFacts: 25,
 };
@@ -936,7 +936,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                   </div>
 
                   {(() => {
-                    const budget = Math.max(16000, memAuto.contextTokenBudget || 64000);
+                    const budget = Math.max(16000, memAuto.contextTokenBudget || 160000);
                     const used = selectedPerson.sessionTokens || 0;
                     const pct = Math.min(100, Math.round((used / budget) * 100));
                     const barColor =
@@ -1153,7 +1153,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     </div>
                   ) : (
                     <div className="px-3.5 py-4 rounded-xl bg-surface-2/40 border border-dashed border-hairline text-[12.5px] text-faint text-center">
-                      暂无前情摘要 — 真实上下文达到 {formatTokenCount(memAuto.contextTokenBudget)} tokens 或闲置 {Math.round((memAuto.rotateIdleHours || 168) / 24)} 天后会自动递进压缩归档。
+                      暂无前情摘要 — 真实上下文达到 {formatTokenCount(memAuto.contextTokenBudget)} tokens 或闲置 {Math.round((memAuto.rotateIdleHours || 336) / 24)} 天后会自动递进压缩归档。
                     </div>
                   )}
                 </section>
@@ -1178,7 +1178,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     </div>
                     <span className="text-[12px] text-muted font-mono tabular-nums">
                       {memAuto.enabled
-                        ? `水位 ${formatTokenCount(memAuto.contextTokenBudget)} tokens · 闲置 ${Math.max(1, Math.round((memAuto.rotateIdleHours || 168) / 24))} 天轮换`
+                        ? `水位 ${formatTokenCount(memAuto.contextTokenBudget)} tokens · 闲置 ${Math.max(1, Math.round((memAuto.rotateIdleHours || 336) / 24))} 天轮换`
                         : "已关闭"}
                     </span>
                   </button>
@@ -1247,13 +1247,13 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                           <input
                             type="number"
                             min={16}
-                            max={400}
-                            step={8}
-                            value={Math.round((memAuto.contextTokenBudget || 64000) / 1000)}
+                            max={900}
+                            step={16}
+                            value={Math.round((memAuto.contextTokenBudget || 160000) / 1000)}
                             onChange={(e) => {
                               const k = Math.max(
                                 16,
-                                Math.min(400, Math.floor(Number(e.target.value) || 64)),
+                                Math.min(900, Math.floor(Number(e.target.value) || 160)),
                               );
                               void handleUpdateMemAuto({ contextTokenBudget: k * 1000 });
                             }}
@@ -1265,12 +1265,12 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                           <input
                             type="number"
                             min={1}
-                            max={30}
-                            value={Math.max(1, Math.round((memAuto.rotateIdleHours || 168) / 24))}
+                            max={60}
+                            value={Math.max(1, Math.round((memAuto.rotateIdleHours || 336) / 24))}
                             onChange={(e) => {
                               const days = Math.max(
                                 1,
-                                Math.min(30, Math.floor(Number(e.target.value) || 7)),
+                                Math.min(60, Math.floor(Number(e.target.value) || 14)),
                               );
                               void handleUpdateMemAuto({ rotateIdleHours: days * 24 });
                             }}
@@ -1282,13 +1282,13 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                           <input
                             type="number"
                             min={30}
-                            max={1000}
-                            step={10}
+                            max={2000}
+                            step={50}
                             value={memAuto.maxSessionTurns}
                             onChange={(e) => {
                               const v = Math.max(
                                 30,
-                                Math.min(1000, Math.floor(Number(e.target.value) || 200)),
+                                Math.min(2000, Math.floor(Number(e.target.value) || 500)),
                               );
                               void handleUpdateMemAuto({ maxSessionTurns: v });
                             }}
@@ -1300,10 +1300,10 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[12px] text-faint mr-1">推荐水位：</span>
                         {[
-                          { label: "32K（极速省额）", val: 32000 },
-                          { label: "64K（推荐甜区）", val: 64000 },
-                          { label: "100K（长窗续航）", val: 100000 },
-                          { label: "128K（超大窗）", val: 128000 },
+                          { label: "64K（省额）", val: 64000 },
+                          { label: "160K（1M 推荐）", val: 160000 },
+                          { label: "300K（长续航）", val: 300000 },
+                          { label: "600K（极限长窗）", val: 600000 },
                         ].map((preset) => {
                           const active = memAuto.contextTokenBudget === preset.val;
                           return (

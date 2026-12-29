@@ -333,9 +333,9 @@ export function createDefaultAgentConfig(): AgentConfig {
   const memoryAutomation: MemoryAutomationConfig = {
     enabled: true,
     autoExtract: true,
-    contextTokenBudget: 64000,
-    maxSessionTurns: 200,
-    rotateIdleHours: 168,
+    contextTokenBudget: 160000,
+    maxSessionTurns: 500,
+    rotateIdleHours: 336,
     maxEpisodes: 5,
     maxFacts: 25,
   };
@@ -734,9 +734,12 @@ export class AppStore {
       memoryAutomation: (() => {
         const legacyTightDefaults =
           patch.memoryAutomation &&
-          patch.memoryAutomation.contextTokenBudget === undefined &&
-          patch.memoryAutomation.maxSessionTurns === 28 &&
-          patch.memoryAutomation.rotateIdleHours === 12;
+          ((patch.memoryAutomation.contextTokenBudget === undefined &&
+            patch.memoryAutomation.maxSessionTurns === 28 &&
+            patch.memoryAutomation.rotateIdleHours === 12) ||
+            (patch.memoryAutomation.contextTokenBudget === 64000 &&
+              patch.memoryAutomation.maxSessionTurns === 200 &&
+              patch.memoryAutomation.rotateIdleHours === 168));
         return {
           enabled:
             typeof patch.memoryAutomation?.enabled === "boolean"
@@ -746,26 +749,27 @@ export class AppStore {
             typeof patch.memoryAutomation?.autoExtract === "boolean"
               ? patch.memoryAutomation.autoExtract
               : (base.memoryAutomation?.autoExtract ?? true),
-          contextTokenBudget:
-            typeof patch.memoryAutomation?.contextTokenBudget === "number" &&
-            Number.isFinite(patch.memoryAutomation.contextTokenBudget)
+          contextTokenBudget: legacyTightDefaults
+            ? 160000
+            : typeof patch.memoryAutomation?.contextTokenBudget === "number" &&
+                Number.isFinite(patch.memoryAutomation.contextTokenBudget)
               ? Math.max(
                   16000,
-                  Math.min(400000, Math.floor(patch.memoryAutomation.contextTokenBudget))
+                  Math.min(900000, Math.floor(patch.memoryAutomation.contextTokenBudget))
                 )
-              : (base.memoryAutomation?.contextTokenBudget ?? 64000),
+              : (base.memoryAutomation?.contextTokenBudget ?? 160000),
           maxSessionTurns: legacyTightDefaults
-            ? 200
+            ? 500
             : typeof patch.memoryAutomation?.maxSessionTurns === "number" &&
                 Number.isFinite(patch.memoryAutomation.maxSessionTurns)
-              ? Math.max(30, Math.min(1000, Math.floor(patch.memoryAutomation.maxSessionTurns)))
-              : (base.memoryAutomation?.maxSessionTurns ?? 200),
+              ? Math.max(30, Math.min(2000, Math.floor(patch.memoryAutomation.maxSessionTurns)))
+              : (base.memoryAutomation?.maxSessionTurns ?? 500),
           rotateIdleHours: legacyTightDefaults
-            ? 168
+            ? 336
             : typeof patch.memoryAutomation?.rotateIdleHours === "number" &&
                 Number.isFinite(patch.memoryAutomation.rotateIdleHours)
-              ? Math.max(12, Math.min(720, Math.floor(patch.memoryAutomation.rotateIdleHours)))
-              : (base.memoryAutomation?.rotateIdleHours ?? 168),
+              ? Math.max(12, Math.min(1440, Math.floor(patch.memoryAutomation.rotateIdleHours)))
+              : (base.memoryAutomation?.rotateIdleHours ?? 336),
           maxEpisodes:
             typeof patch.memoryAutomation?.maxEpisodes === "number" &&
             Number.isFinite(patch.memoryAutomation.maxEpisodes)

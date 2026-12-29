@@ -274,11 +274,11 @@ export interface ThreadMemoryRecord {
 export interface MemoryAutomationConfig {
   enabled: boolean;
   autoExtract: boolean;
-  /** Primary compaction trigger: real context token watermark (default 64000, Chroma Context Rot sweet spot) */
+  /** Primary compaction trigger: real context token watermark (default 160000, 1M-model sweet spot under 200K tier) */
   contextTokenBudget: number;
-  /** Generous turn safety-net when token usage is unavailable (default 200) */
+  /** Generous turn safety-net when token usage is unavailable (default 500) */
   maxSessionTurns: number;
-  /** Long-idle rotation fallback in hours (default 168 = 7 days) */
+  /** Long-idle rotation fallback in hours (default 336 = 14 days) */
   rotateIdleHours: number;
   maxEpisodes: number;
   maxFacts: number;

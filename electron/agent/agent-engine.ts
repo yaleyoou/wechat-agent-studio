@@ -587,9 +587,9 @@ export class AgentEngine {
     const memCfg = cfg.memoryAutomation;
     if (memCfg?.enabled === false || memCfg?.autoExtract === false) return;
 
-    const tokenBudget = Math.max(16000, Number(memCfg?.contextTokenBudget ?? 64000));
-    const maxTurns = Math.max(30, Number(memCfg?.maxSessionTurns ?? 200));
-    const rotateIdleHours = Math.max(12, Number(memCfg?.rotateIdleHours ?? 168));
+    const tokenBudget = Math.max(16000, Number(memCfg?.contextTokenBudget ?? 160000));
+    const maxTurns = Math.max(30, Number(memCfg?.maxSessionTurns ?? 500));
+    const rotateIdleHours = Math.max(12, Number(memCfg?.rotateIdleHours ?? 336));
     const now = Date.now();
     const sessions = this.memoryManager.listSessionEntries();
 
@@ -1855,9 +1855,9 @@ export class AgentEngine {
 
     // Proactive session rotation driven by real context token watermark (Context Rot sweet spot) + long-idle fallback
     if (compat.session && perPersonEnabled) {
-      const tokenBudget = Math.max(16000, Number(memAutoCfg?.contextTokenBudget ?? 64000));
-      const maxTurns = Math.max(30, Number(memAutoCfg?.maxSessionTurns ?? 200));
-      const rotateIdleHours = Math.max(12, Number(memAutoCfg?.rotateIdleHours ?? 168));
+      const tokenBudget = Math.max(16000, Number(memAutoCfg?.contextTokenBudget ?? 160000));
+      const maxTurns = Math.max(30, Number(memAutoCfg?.maxSessionTurns ?? 500));
+      const rotateIdleHours = Math.max(12, Number(memAutoCfg?.rotateIdleHours ?? 336));
       const curTokens = compat.session.contextTokens ?? 0;
       const curTurns = compat.session.turnCount ?? 1;
       const idleHours = compat.session.updatedAt
