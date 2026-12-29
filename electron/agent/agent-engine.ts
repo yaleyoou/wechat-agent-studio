@@ -2094,4 +2094,8 @@ export class AgentEngine {
     await this.ensureDirectories();
     return this.stickerManager.addLocalImageSticker(filePath);
   }
+
+  async removeSticker(stickerId: string): Promise<StickerEntry[]> {
+    return this.stickerManager.removeSticker(stickerId);
+  }
 }

@@ -104,6 +104,7 @@ const api: StudioApi = {
   updateStickerMeta: (stickerId: string, patch: { meaning?: string; tags?: string[] }) =>
     ipcRenderer.invoke("studio:updateStickerMeta", stickerId, patch),
   importLocalSticker: () => ipcRenderer.invoke("studio:importLocalSticker"),
+  removeSticker: (stickerId: string) => ipcRenderer.invoke("studio:removeSticker", stickerId),
   setOpenAtLogin: (enabled: boolean) => ipcRenderer.invoke("studio:setOpenAtLogin", enabled),
   openLogsDir: () => ipcRenderer.invoke("studio:openLogsDir"),
   exportDiagnostics: () => ipcRenderer.invoke("studio:exportDiagnostics"),

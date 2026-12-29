@@ -72,6 +72,7 @@ export interface IWeChatClient {
   addStickerFromMessage(accountId: string, messageId: string, assetId: string, idempotencyKey: string): Promise<string | null>;
   addStickerFromFile(accountId: string, filePath: string, idempotencyKey: string): Promise<string | null>;
   previewSavedSticker(accountId: string, stickerId: string, outputPng: string): Promise<boolean>;
+  removeSavedSticker(accountId: string, stickerId: string, idempotencyKey: string): Promise<void>;
   sendSticker(accountId: string, threadId: string, stickerId: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
   subscribeEvents(
     accountId: string,

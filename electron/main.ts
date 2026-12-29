@@ -1161,6 +1161,12 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.handle("studio:removeSticker", async (_e, stickerId: string) => {
+    const stickers = await agentEngine.removeSticker(stickerId);
+    emitState({ stickers, agentState: agentEngine.getRuntimeState() });
+    return stickers;
+  });
+
   ipcMain.handle("studio:setOpenAtLogin", async (_e, enabled: boolean) => {
     const flag = Boolean(enabled);
     try {

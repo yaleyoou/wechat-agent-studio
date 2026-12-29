@@ -93,13 +93,24 @@ function extractStickerId(res: Record<string, unknown>): string | null {
   const sticker = res.sticker as Record<string, unknown> | undefined;
   const result = res.result as Record<string, unknown> | undefined;
   const resultSticker = result?.sticker as Record<string, unknown> | undefined;
+  const isUuidLike = (s: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
   const candidates = [
     sticker?.id,
+    sticker?.md5,
     result?.stickerId,
+    result?.savedStickerId,
+    result?.md5,
     resultSticker?.id,
+    resultSticker?.md5,
     res.stickerId,
-    typeof res.id === "string" && !res.id.startsWith("job_") ? res.id : null,
+    res.savedStickerId,
+    res.md5,
+    typeof result?.id === "string" && !result.id.startsWith("job_") && !isUuidLike(result.id)
+      ? result.id
+      : null,
+    typeof res.id === "string" && !res.id.startsWith("job_") && !isUuidLike(res.id) ? res.id : null,
   ];
   for (const candidate of candidates) {
     if (typeof candidate === "string" && candidate.trim()) {
@@ -1115,6 +1126,18 @@ export class WeChatClient implements IWeChatClient {
       }
       return false;
     }
+  }
+
+  async removeSavedSticker(
+    accountId: string,
+    stickerId: string,
+    idempotencyKey: string
+  ): Promise<void> {
+    await this.runWxJson(
+      accountId,
+      ["stickers", "remove", stickerId, "--wait", "30", "--idempotency-key", idempotencyKey],
+      45_000
+    );
   }
 
   async sendSticker(

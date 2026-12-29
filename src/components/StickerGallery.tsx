@@ -10,6 +10,7 @@ import {
   Send,
   Smile,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import type { AgentConfig, StickerEntry, WeChatChat } from "@shared/types";
@@ -44,6 +45,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
   const [importing, setImporting] = useState(false);
   const [targetThreadId, setTargetThreadId] = useState("");
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [sentIds, setSentIds] = useState<Record<string, boolean>>({});
 
   // Edit sticker metadata modal states
@@ -460,6 +462,35 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                           aria-label="编辑标注"
                         >
                           <Pencil className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={deletingId === sticker.id}
+                          onClick={async () => {
+                            if (!window.studio || deletingId) return;
+                            setDeletingId(sticker.id);
+                            try {
+                              await window.studio.removeSticker(sticker.id);
+                              onNotify("info", "已删除该表情包");
+                            } catch (err) {
+                              onNotify(
+                                "error",
+                                `删除失败：${err instanceof Error ? err.message : String(err)}`,
+                              );
+                            } finally {
+                              setDeletingId(null);
+                            }
+                          }}
+                          className="studio-btn studio-btn-ghost p-1.5 text-muted hover:text-rose-400"
+                          title="从收藏表情库删除"
+                          aria-label="删除表情包"
+                        >
+                          {deletingId === sticker.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
                         </button>
 
                         <button

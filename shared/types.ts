@@ -131,6 +131,7 @@ export interface StickerEntry {
   from: string;
   previewPath: string;
   previewDataUrl?: string | null;
+  contentHashes?: string[];
   addedAt: number;
 }
 
@@ -403,6 +404,7 @@ export interface StudioApi {
     canceled?: boolean;
     error?: string;
   }>;
+  removeSticker: (stickerId: string) => Promise<StickerEntry[]>;
   setOpenAtLogin: (enabled: boolean) => Promise<{ ok: boolean; openAtLogin: boolean }>;
   openLogsDir: () => Promise<{ ok: boolean; path: string }>;
   exportDiagnostics: () => Promise<{
