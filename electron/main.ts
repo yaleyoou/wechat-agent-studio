@@ -1077,14 +1077,23 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle("studio:getMessage", async (_e, messageId: string) => {
+    const { client, accountId } = requireClientAndAccount();
+    return client.getMessage(accountId, messageId);
+  });
+
   ipcMain.handle(
     "studio:getMessageMediaPreview",
-    async (_e, threadId: string, messageId: string, kindHint?: "image" | "sticker") => {
+    async (_e, threadId: string, messageId: string, kindHint?: "image" | "sticker", itemId?: string) => {
       try {
         const { client, accountId } = requireClientAndAccount();
         const cacheDir = path.join(store.workspaceDir, "ui-cache", "media");
         fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-        const key = createHash("sha256").update(`${threadId}:${messageId}`).digest("hex").slice(0, 20);
+        const cleanItemId = typeof itemId === "string" ? itemId.trim() : "";
+        const key = createHash("sha256")
+          .update(`${threadId}:${messageId}${cleanItemId ? `:item:${cleanItemId}` : ""}`)
+          .digest("hex")
+          .slice(0, 20);
 
         // Return cached file immediately if present
         for (const ext of [".png", ".jpg", ".gif", ".webp"]) {
@@ -1101,7 +1110,8 @@ function registerIpcHandlers(): void {
           threadId,
           messageId,
           rawTarget,
-          kindHint === "sticker" ? "best" : "best"
+          kindHint === "sticker" ? "best" : "best",
+          cleanItemId || undefined
         );
         if (!dl.filePath || !fs.existsSync(dl.filePath)) {
           return { ok: false, error: dl.errorReason || "媒体下载失败" };

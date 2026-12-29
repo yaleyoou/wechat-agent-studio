@@ -7,6 +7,8 @@ import type {
   SendQuoteTarget,
   WeChatAccount,
   WeChatChat,
+  WeChatChatHistory,
+  WeChatChatHistoryItem,
   WeChatContact,
   WeChatMessage,
   WeChatMoment,
@@ -161,6 +163,53 @@ function mapChat(raw: Record<string, unknown>): WeChatChat {
   };
 }
 
+function mapChatHistoryItem(raw: Record<string, unknown>): WeChatChatHistoryItem {
+  const nestedRaw =
+    raw.chatHistory && typeof raw.chatHistory === "object" && Array.isArray((raw.chatHistory as Record<string, unknown>).items)
+      ? ((raw.chatHistory as Record<string, unknown>).items as unknown[])
+      : Array.isArray(raw.items)
+        ? raw.items
+        : null;
+
+  const nestedItems = nestedRaw
+    ? nestedRaw
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+        .map(mapChatHistoryItem)
+    : undefined;
+
+  return {
+    id: String(raw.id ?? ""),
+    dataType: typeof raw.dataType === "number" ? raw.dataType : null,
+    kind: typeof raw.kind === "string" && raw.kind ? raw.kind : "unknown",
+    senderName: typeof raw.senderName === "string" ? raw.senderName : null,
+    sentAt: typeof raw.sentAt === "string" ? raw.sentAt : null,
+    sentAtText: typeof raw.sentAtText === "string" ? raw.sentAtText : null,
+    text: typeof raw.text === "string" ? raw.text : typeof raw.body === "string" ? raw.body : null,
+    title: typeof raw.title === "string" ? raw.title : null,
+    filename: typeof raw.filename === "string" ? raw.filename : null,
+    fileExtension: typeof raw.fileExtension === "string" ? raw.fileExtension : null,
+    advertisedByteLength:
+      typeof raw.advertisedByteLength === "number" && Number.isFinite(raw.advertisedByteLength)
+        ? raw.advertisedByteLength
+        : null,
+    ...(nestedItems && nestedItems.length > 0 ? { items: nestedItems } : {}),
+  };
+}
+
+function mapChatHistory(raw: unknown): WeChatChatHistory | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const itemsRaw = Array.isArray(rec.items) ? rec.items : [];
+  if (itemsRaw.length === 0 && typeof rec.title !== "string") return null;
+  return {
+    title: typeof rec.title === "string" ? rec.title : null,
+    truncated: Boolean(rec.truncated),
+    items: itemsRaw
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+      .map(mapChatHistoryItem),
+  };
+}
+
 function mapMessage(raw: Record<string, unknown>): WeChatMessage {
   const mentions = raw.mentions && typeof raw.mentions === "object"
     ? (raw.mentions as Record<string, unknown>)
@@ -217,6 +266,7 @@ function mapMessage(raw: Record<string, unknown>): WeChatMessage {
             contentType: typeof m.contentType === "string" ? m.contentType : null,
           }))
       : undefined,
+    chatHistory: mapChatHistory(raw.chatHistory),
   };
 }
 
@@ -1103,7 +1153,8 @@ export class WeChatClient implements IWeChatClient {
     threadId: string,
     messageId: string,
     outputPath: string,
-    quality = "best"
+    quality = "best",
+    itemId?: string
   ): Promise<MediaDownloadResult> {
     const resolvedOut = path.resolve(outputPath);
     fs.mkdirSync(path.dirname(resolvedOut), { recursive: true, mode: 0o700 });
@@ -1112,22 +1163,21 @@ export class WeChatClient implements IWeChatClient {
     }
 
     try {
-      const res = await this.runWxJson(
-        accountId,
-        [
-          "messages",
-          "media",
-          threadId,
-          messageId,
-          "--quality",
-          quality,
-          "--wait",
-          "60",
-          "--output",
-          resolvedOut,
-        ],
-        90_000
-      );
+      const cleanItemId = typeof itemId === "string" ? itemId.trim() : "";
+      const args = [
+        "messages",
+        "media",
+        threadId,
+        messageId,
+        ...(cleanItemId ? ["--item", cleanItemId] : []),
+        "--quality",
+        quality,
+        "--wait",
+        "60",
+        "--output",
+        resolvedOut,
+      ];
+      const res = await this.runWxJson(accountId, args, 90_000);
 
       const filename =
         typeof res.filename === "string" && res.filename.trim() ? res.filename.trim() : null;

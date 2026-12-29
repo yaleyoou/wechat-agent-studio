@@ -94,7 +94,8 @@ export interface IWeChatClient {
     threadId: string,
     messageId: string,
     outputPath: string,
-    quality?: string
+    quality?: string,
+    itemId?: string
   ): Promise<MediaDownloadResult>;
   inspectMessageMedia(
     accountId: string,

@@ -91,6 +91,27 @@ export interface SendQuoteTarget {
   quoteText?: string;
 }
 
+export interface WeChatChatHistoryItem {
+  id: string;
+  dataType?: number | null;
+  kind: string;
+  senderName?: string | null;
+  sentAt?: string | null;
+  sentAtText?: string | null;
+  text?: string | null;
+  title?: string | null;
+  filename?: string | null;
+  fileExtension?: string | null;
+  advertisedByteLength?: number | null;
+  items?: WeChatChatHistoryItem[];
+}
+
+export interface WeChatChatHistory {
+  title?: string | null;
+  truncated?: boolean;
+  items: WeChatChatHistoryItem[];
+}
+
 export interface WeChatMessage {
   id: string;
   threadId: string;
@@ -123,6 +144,7 @@ export interface WeChatMessage {
     filename?: string | null;
     contentType?: string | null;
   }>;
+  chatHistory?: WeChatChatHistory | null;
 }
 
 export interface WeChatMoment {
@@ -469,10 +491,12 @@ export interface StudioApi {
     threadId: string,
     opts?: { limit?: number; cursor?: string | null; search?: string }
   ) => Promise<{ items: WeChatMessage[]; nextCursor: string | null }>;
+  getMessage: (messageId: string) => Promise<WeChatMessage>;
   getMessageMediaPreview: (
     threadId: string,
     messageId: string,
-    kindHint?: "image" | "sticker"
+    kindHint?: "image" | "sticker",
+    itemId?: string
   ) => Promise<{ ok: boolean; dataUrl?: string; filePath?: string; error?: string }>;
   getMessageFileInfo: (threadId: string, messageId: string) => Promise<MessageFileInfoResult>;
   openMessageFile: (

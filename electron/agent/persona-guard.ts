@@ -55,11 +55,39 @@ export const PERSONA_LEAK_PATTERNS: Array<{ name: string; re: RegExp }> = [
   },
 ];
 
-export function detectPersonaLeak(text: string): string | null {
+const SUPERHUMAN_DIGITS_RE = /(?:3\.1415926535\d{3,}|1415926535\d{3,}|\b\d{1,3}\.\d{14,}|(?<!\d)\d{22,}(?!\d))/;
+const STRUCTURED_JSON_DUMP_RE = /^\s*[\[{][\s\S]*"[\w-]{1,40}"\s*:[\s\S]*[\]}]\s*$/;
+
+export function detectPersonaLeak(text: string, role?: ThreadRole): string | null {
   const clean = (text || "").trim();
   if (!clean) return null;
   for (const item of PERSONA_LEAK_PATTERNS) {
     if (item.re.test(clean)) return item.name;
+  }
+
+  if (role !== "owner") {
+    // Strip internal tags & URLs so media paths/links don't trigger digit checks
+    const visible = clean
+      .replace(/\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|REMEMBER|NO_REPLY)[^\]]*\]\]/gi, " ")
+      .replace(/https?:\/\/\S+/gi, " ")
+      .replace(/\|\|\|/g, "\n")
+      .trim();
+
+    if (visible && SUPERHUMAN_DIGITS_RE.test(visible)) {
+      return "superhuman_digits_or_pi";
+    }
+
+    if (role === "guest" && visible) {
+      if (visible.includes("```") || STRUCTURED_JSON_DUMP_RE.test(visible)) {
+        return "guest_superhuman_ai_dump";
+      }
+      const listLines = visible
+        .split(/\r?\n/)
+        .filter((line) => /^\s*(?:\d+[.)、]|[•▪\-*])\s+\S/.test(line)).length;
+      if ((listLines >= 4 && visible.length >= 160) || visible.length >= 280) {
+        return "guest_superhuman_ai_dump";
+      }
+    }
   }
   return null;
 }
@@ -126,11 +154,34 @@ export function pickPrivacyDeflectionFallback(): string {
   ]);
 }
 
+export function pickSuperhumanDigitsFallback(): string {
+  return pickRandom([
+    "我趣 你真拿我当计算器了 最多背到3.1415926 后面自己搜去😂",
+    "3.1415926 后面鬼记得住 你大晚上考我数学呢😂",
+    "背个鬼啊 谁没事记一百位圆周率 自己掏手机查去",
+    "3.1415926 到头了 再往后我编给你听啊😂",
+  ]);
+}
+
+export function pickGuestLengthBrushOffFallback(): string {
+  return pickRandom([
+    "大晚上懒得打这么多字 手机敲着累死 你自己搜一下呗😂",
+    "我趣 你拿我当百度百科使呢 手机上哪有空给你写长文",
+    "太长了懒得展开讲 自己去搜一嘴比我打字快多了",
+  ]);
+}
+
 export function pickPersonaLeakFallback(
   leakKind: string,
   messageBlock: string,
   rawText: string
 ): string {
+  if (leakKind === "superhuman_digits_or_pi") {
+    return pickSuperhumanDigitsFallback();
+  }
+  if (leakKind === "guest_superhuman_ai_dump") {
+    return pickGuestLengthBrushOffFallback();
+  }
   if (leakKind === "internal_tool_leak") {
     const cleaned = sanitizeInternalToolTerms(rawText);
     if (cleaned && !detectPersonaLeak(cleaned)) return cleaned;

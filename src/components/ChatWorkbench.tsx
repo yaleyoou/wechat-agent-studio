@@ -58,6 +58,8 @@ import type {
   ThreadRole,
   WeChatAccount,
   WeChatChat,
+  WeChatChatHistory,
+  WeChatChatHistoryItem,
   WeChatContact,
   WeChatMessage,
 } from "@shared/types";
@@ -480,6 +482,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     >
   >({});
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [chatHistoryModal, setChatHistoryModal] = useState<{
+    threadId: string;
+    messageId: string;
+    history: WeChatChatHistory;
+    loadingFull?: boolean;
+  } | null>(null);
 
   // Composer & media sending
   const [composerText, setComposerText] = useState("");
@@ -683,6 +691,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       }
       if (e.key === "Escape") {
         if (lightboxUrl) setLightboxUrl(null);
+        else if (chatHistoryModal) setChatHistoryModal(null);
         else if (renameTarget) setRenameTarget(null);
         else if (whitelistOpen) setWhitelistOpen(false);
         else if (roleMenu) setRoleMenu(null);
@@ -703,6 +712,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     isVisible,
     selectedThreadId,
     lightboxUrl,
+    chatHistoryModal,
     renameTarget,
     whitelistOpen,
     roleMenu,
@@ -1241,9 +1251,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       messageId: string,
       kindHint: "image" | "sticker",
       force = false,
+      itemId?: string,
     ) => {
       if (!window.studio) return;
-      const key = `${threadId}:${messageId}`;
+      const cleanItem = itemId?.trim() || "";
+      const key = cleanItem ? `${threadId}:${messageId}:item:${cleanItem}` : `${threadId}:${messageId}`;
       if (!force && mediaRequestedRef.current.has(key)) return;
       mediaRequestedRef.current.add(key);
       setMediaPreviews((prev) => ({
@@ -1251,7 +1263,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         [key]: { loading: true },
       }));
       try {
-        const res = await window.studio.getMessageMediaPreview(threadId, messageId, kindHint);
+        const res = await window.studio.getMessageMediaPreview(
+          threadId,
+          messageId,
+          kindHint,
+          cleanItem || undefined,
+        );
         if (res.ok && res.dataUrl) {
           setMediaPreviews((prev) => ({
             ...prev,
@@ -1274,6 +1291,99 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       }
     },
     [],
+  );
+
+  const openChatHistoryModal = useCallback(
+    (threadId: string, msg: WeChatMessage) => {
+      const initialHistory: WeChatChatHistory =
+        msg.chatHistory && msg.chatHistory.items.length > 0
+          ? msg.chatHistory
+          : {
+              title:
+                (msg.body || "")
+                  .split(/\r?\n/)[0]
+                  ?.replace(/^\[Chat History\]\s*/i, "")
+                  .trim() || "聊天记录",
+              truncated: true,
+              items: (msg.body || "")
+                .split(/\r?\n/)
+                .slice(1)
+                .filter(Boolean)
+                .map((line, i) => {
+                  const sep = line.indexOf(": ");
+                  return {
+                    id: String(i),
+                    kind: line.endsWith("[Image]") ? "image" : "text",
+                    senderName: sep > 0 ? line.slice(0, sep) : null,
+                    text: sep > 0 ? line.slice(sep + 2) : line,
+                  };
+                }),
+            };
+
+      const collectImageIds = (items: WeChatChatHistoryItem[]): string[] => {
+        const ids: string[] = [];
+        const walk = (list: WeChatChatHistoryItem[]) => {
+          for (const it of list) {
+            if ((it.kind === "image" || it.dataType === 2) && it.id) {
+              ids.push(it.id);
+            }
+            if (it.items?.length) walk(it.items);
+          }
+        };
+        walk(items);
+        return ids;
+      };
+
+      const preloadImages = (history: WeChatChatHistory) => {
+        const ids = collectImageIds(history.items);
+        if (ids.length === 0) return;
+        void (async () => {
+          let i = 0;
+          const worker = async () => {
+            while (i < ids.length) {
+              const itemId = ids[i++];
+              await loadMediaPreview(threadId, msg.id, "image", false, itemId);
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(3, ids.length) }, worker));
+        })();
+      };
+
+      const canFetchFull = typeof window.studio?.getMessage === "function";
+      const needFullFetch = Boolean(
+        canFetchFull && (initialHistory.truncated || initialHistory.items.length === 0),
+      );
+      setChatHistoryModal({
+        threadId,
+        messageId: msg.id,
+        history: initialHistory,
+        loadingFull: needFullFetch,
+      });
+      preloadImages(initialHistory);
+
+      if (needFullFetch && canFetchFull) {
+        void window.studio
+          .getMessage(msg.id)
+          .then((fullMsg) => {
+            const fullHistory =
+              fullMsg?.chatHistory && fullMsg.chatHistory.items.length > 0
+                ? fullMsg.chatHistory
+                : initialHistory;
+            setChatHistoryModal((prev) =>
+              prev && prev.messageId === msg.id
+                ? { ...prev, history: fullHistory, loadingFull: false }
+                : prev,
+            );
+            preloadImages(fullHistory);
+          })
+          .catch(() => {
+            setChatHistoryModal((prev) =>
+              prev && prev.messageId === msg.id ? { ...prev, loadingFull: false } : prev,
+            );
+          });
+      }
+    },
+    [loadMediaPreview],
   );
 
   // Auto-load previews for the latest 10 image/sticker messages in the active thread
@@ -2738,7 +2848,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 if (el.clientHeight === 0) return;
                 isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
               }}
-              className="flex-1 overflow-y-auto px-6 py-5"
+              className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-5"
             >
               {nextCursor && !loadingMessages && (
                 <div className="flex justify-center pb-4">
@@ -2779,7 +2889,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   {visibleMessages.map((msg, idx) => {
                     const highlightQuery = threadSearchOpen ? threadSearchQuery.trim() : "";
                     const isActiveSearchMatch = activeMatchId === msg.id;
@@ -2890,7 +3000,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           ref={(el) => {
                             messageRefs.current[msg.id] = el;
                           }}
-                          className={`group/msg flex flex-col animate-fade-up ${
+                          className={`group/msg flex flex-col min-w-0 w-full animate-fade-up ${
                             outgoing ? "items-end" : "items-start"
                           } ${sameSenderAsPrev ? "mt-1" : idx > 0 && !showTimeDivider ? "mt-4" : ""}`}
                         >
@@ -2910,12 +3020,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           )}
 
                           <div
-                            className={`flex items-end gap-2 max-w-[78%] ${
+                            className={`flex items-end gap-2 max-w-[78%] min-w-0 ${
                               outgoing ? "flex-row-reverse" : "flex-row"
                             }`}
                           >
                             <div
-                              className={`rounded-2xl px-4 py-2.5 text-[14px] leading-[1.6] space-y-2 border transition-shadow ${
+                              className={`min-w-0 max-w-full overflow-hidden rounded-2xl px-4 py-2.5 text-[14px] leading-[1.6] space-y-2 border transition-shadow ${
                                 outgoing
                                   ? "rounded-tr-[6px] bg-[var(--bubble-out-bg)] border-[var(--bubble-out-border)] text-primary"
                                   : "rounded-tl-[6px] bg-[var(--bubble-in-bg)] border-[var(--bubble-in-border)] text-primary"
@@ -2928,13 +3038,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                               }`}
                             >
                               {msg.quote && quoteText && (
-                                <div className="pl-3 py-1.5 border-l-2 border-[var(--accent)]/50 bg-black/[0.035] dark:bg-white/[0.04] rounded-r-lg text-[12.5px] text-muted leading-snug">
+                                <div className="pl-3 py-1.5 border-l-2 border-[var(--accent)]/50 bg-black/[0.035] dark:bg-white/[0.04] rounded-r-lg text-[12.5px] text-muted leading-snug min-w-0">
                                   {msg.quote.senderName && (
                                     <span className="font-medium text-secondary mr-1.5">
                                       {msg.quote.senderName}
                                     </span>
                                   )}
-                                  <span className="line-clamp-2">
+                                  <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">
                                     {renderHighlightedText(quoteText, highlightQuery)}
                                   </span>
                                 </div>
@@ -2966,7 +3076,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                       </span>
                                     </div>
                                   ) : (
-                                    <div className="space-y-1">
+                                    <div className="space-y-1 min-w-0">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -3030,7 +3140,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                     </button>
                                   </div>
                                   {voiceState?.text && (
-                                    <div className="px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] text-[13px] text-primary whitespace-pre-wrap leading-relaxed">
+                                    <div className="px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] text-[13px] text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
                                       {renderHighlightedText(voiceState.text, highlightQuery)}
                                     </div>
                                   )}
@@ -3192,17 +3302,109 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                 </div>
                               )}
 
-                              {msg.body && (
-                                <div className="whitespace-pre-wrap break-words">
-                                  {renderHighlightedText(msg.body, highlightQuery)}
-                                </div>
+                              {(msg.chatHistory?.items?.length || msg.appMessageType === 19) ? (() => {
+                                const hist = msg.chatHistory;
+                                const items = hist?.items || [];
+                                const title =
+                                  hist?.title ||
+                                  (msg.body || "")
+                                    .split(/\r?\n/)[0]
+                                    ?.replace(/^\[Chat History\]\s*/i, "")
+                                    .trim() ||
+                                  "合并转发的聊天记录";
+                                const imgCount = items.filter(
+                                  (it) => it.kind === "image" || it.dataType === 2,
+                                ).length;
+                                const previewItems = items.slice(0, 5);
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => openChatHistoryModal(selectedChat.id, msg)}
+                                    className="w-full min-w-[260px] max-w-[420px] text-left rounded-xl bg-black/[0.04] dark:bg-white/[0.04] hover:bg-black/[0.07] dark:hover:bg-white/[0.07] border border-hairline overflow-hidden transition-colors"
+                                  >
+                                    <div className="px-3.5 py-2.5 border-b border-hairline flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <MessageSquare className="w-3.5 h-3.5 text-accent shrink-0" />
+                                        <span className="text-[13.5px] font-medium text-primary truncate">
+                                          {renderHighlightedText(title, highlightQuery)}
+                                        </span>
+                                      </div>
+                                      <span className="text-[11.5px] text-faint shrink-0 tabular-nums">
+                                        {items.length > 0 ? `${items.length} 条` : "聊天记录"}
+                                        {imgCount > 0 ? ` · ${imgCount} 图` : ""}
+                                      </span>
+                                    </div>
+
+                                    <div className="px-3.5 py-2.5 space-y-1.5 text-[12.5px] text-secondary">
+                                      {previewItems.length > 0 ? (
+                                        previewItems.map((it) => {
+                                          const isImg = it.kind === "image" || it.dataType === 2;
+                                          const sizeStr = formatByteSize(it.advertisedByteLength);
+                                          return (
+                                            <div
+                                              key={it.id}
+                                              className="leading-snug line-clamp-2 break-words [overflow-wrap:anywhere]"
+                                            >
+                                              {it.senderName && (
+                                                <span className="text-muted font-medium mr-1">
+                                                  {it.senderName}:
+                                                </span>
+                                              )}
+                                              {isImg ? (
+                                                <span className="text-accent">
+                                                  [图片{sizeStr ? ` · ${sizeStr}` : ""}]
+                                                </span>
+                                              ) : (
+                                                <span>
+                                                  {renderHighlightedText(
+                                                    it.text || it.title || it.filename || `[${it.kind}]`,
+                                                    highlightQuery,
+                                                  )}
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })
+                                      ) : (
+                                        <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] line-clamp-4">
+                                          {renderHighlightedText(msg.body || "点击查看完整转发内容", highlightQuery)}
+                                        </div>
+                                      )}
+                                      {items.length > previewItems.length && (
+                                        <div className="text-[12px] text-faint pt-0.5">
+                                          还有 {items.length - previewItems.length} 条消息…
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="px-3.5 py-2 border-t border-hairline bg-black/[0.02] dark:bg-white/[0.02] flex items-center justify-between text-[12px] text-accent font-medium">
+                                      <span>
+                                        {imgCount > 0 ? "查看完整聊天记录与图片" : "查看完整聊天记录"}
+                                      </span>
+                                      <ArrowUpRight className="w-3.5 h-3.5" />
+                                    </div>
+                                  </button>
+                                );
+                              })() : (
+                                msg.body && (
+                                  <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                    {renderHighlightedText(msg.body, highlightQuery)}
+                                  </div>
+                                )
                               )}
 
-                              {!msg.body && !mediaNode && !previewKind && !voiceMsg && !fileMsg && !msg.link && (
-                                <span className="text-[12.5px] text-muted font-mono">
-                                  [消息 type={msg.type}]
-                                </span>
-                              )}
+                              {!msg.body &&
+                                !msg.chatHistory?.items?.length &&
+                                msg.appMessageType !== 19 &&
+                                !mediaNode &&
+                                !previewKind &&
+                                !voiceMsg &&
+                                !fileMsg &&
+                                !msg.link && (
+                                  <span className="text-[12.5px] text-muted font-mono">
+                                    [消息 type={msg.type}]
+                                  </span>
+                                )}
                             </div>
 
                             <button
@@ -4091,10 +4293,136 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         </>
       )}
 
+      {/* Forwarded Chat History Full Viewer Modal */}
+      {chatHistoryModal && (() => {
+        const renderHistoryItems = (items: WeChatChatHistoryItem[], depth = 0): React.ReactNode =>
+          items.map((it) => {
+            const isImg = it.kind === "image" || it.dataType === 2;
+            const imgKey = `${chatHistoryModal.threadId}:${chatHistoryModal.messageId}:item:${it.id}`;
+            const imgPreview = isImg ? mediaPreviews[imgKey] : undefined;
+            const sizeStr = formatByteSize(it.advertisedByteLength);
+            return (
+              <div
+                key={`${depth}-${it.id}`}
+                className={`p-3.5 rounded-xl bg-surface-2/55 border border-hairline space-y-2 ${
+                  depth > 0 ? "ml-4 border-l-2 border-l-[var(--accent)]/40" : ""
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[12px]">
+                  <span className="font-medium text-primary truncate">
+                    {it.senderName || "群成员"}
+                  </span>
+                  {it.sentAtText && (
+                    <span className="text-faint tabular-nums shrink-0">{it.sentAtText}</span>
+                  )}
+                </div>
+
+                {isImg ? (
+                  <div className="space-y-1.5">
+                    {imgPreview?.dataUrl ? (
+                      <img
+                        src={imgPreview.dataUrl}
+                        alt={`转发图片 #${it.id}`}
+                        onClick={() => setLightboxUrl(imgPreview.dataUrl!)}
+                        className="max-w-full max-h-[320px] rounded-xl object-contain bg-black/5 dark:bg-white/5 cursor-zoom-in hover:brightness-95 transition"
+                      />
+                    ) : imgPreview?.loading ? (
+                      <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-surface text-[12.5px] text-muted">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                        <span>正在加载转发图片{sizeStr ? ` (${sizeStr})` : ""}…</span>
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void loadMediaPreview(
+                              chatHistoryModal.threadId,
+                              chatHistoryModal.messageId,
+                              "image",
+                              true,
+                              it.id,
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface hover:bg-surface-3 text-[12.5px] text-secondary transition-colors border border-hairline"
+                        >
+                          <ImageIcon className="w-4 h-4 text-accent" />
+                          <span>
+                            {imgPreview?.error ? "重新加载图片" : "加载图片"}
+                            {sizeStr ? ` (${sizeStr})` : ""}
+                          </span>
+                        </button>
+                        {imgPreview?.error && (
+                          <div className="text-[12px] text-rose-tone break-words">
+                            {imgPreview.error}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-[13.5px] text-primary leading-[1.65] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                    {it.text || it.title || it.filename || `[${it.kind || "消息"}]`}
+                  </div>
+                )}
+
+                {it.items && it.items.length > 0 && (
+                  <div className="pt-1 space-y-2">{renderHistoryItems(it.items, depth + 1)}</div>
+                )}
+              </div>
+            );
+          });
+
+        return (
+          <div
+            className="fixed inset-0 z-[65] bg-black/60 backdrop-blur-sm flex items-center justify-center p-5 animate-fade-up"
+            onClick={() => setChatHistoryModal(null)}
+          >
+            <div
+              className="w-full max-w-[660px] max-h-[82vh] flex flex-col rounded-2xl bg-surface border border-strong overflow-hidden"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="w-4 h-4 text-accent shrink-0" />
+                    <h3 className="text-[14.5px] font-semibold text-primary truncate">
+                      {chatHistoryModal.history.title || "合并转发的聊天记录"}
+                    </h3>
+                    <span className="text-[12px] text-faint shrink-0 tabular-nums">
+                      共 {chatHistoryModal.history.items.length} 条
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChatHistoryModal(null)}
+                  className="studio-btn studio-btn-ghost w-8 h-8 p-0 shrink-0"
+                  aria-label="关闭聊天记录"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2.5">
+                {chatHistoryModal.loadingFull && (
+                  <div className="flex items-center gap-2 text-[12.5px] text-muted pb-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                    <span>正在获取完整转发记录…</span>
+                  </div>
+                )}
+                {renderHistoryItems(chatHistoryModal.history.items)}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Fullscreen Media Lightbox */}
       {lightboxUrl && (
         <div
-          className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-6 animate-fade-up cursor-zoom-out"
+          className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-sm flex items-center justify-center p-6 animate-fade-up cursor-zoom-out"
           onClick={() => setLightboxUrl(null)}
         >
           <button

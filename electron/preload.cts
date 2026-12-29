@@ -59,11 +59,13 @@ const api: StudioApi = {
     threadId: string,
     opts?: { limit?: number; cursor?: string | null; search?: string }
   ) => ipcRenderer.invoke("studio:listMessagesPage", threadId, opts),
+  getMessage: (messageId: string) => ipcRenderer.invoke("studio:getMessage", messageId),
   getMessageMediaPreview: (
     threadId: string,
     messageId: string,
-    kindHint?: "image" | "sticker"
-  ) => ipcRenderer.invoke("studio:getMessageMediaPreview", threadId, messageId, kindHint),
+    kindHint?: "image" | "sticker",
+    itemId?: string
+  ) => ipcRenderer.invoke("studio:getMessageMediaPreview", threadId, messageId, kindHint, itemId),
   getMessageFileInfo: (threadId: string, messageId: string) =>
     ipcRenderer.invoke("studio:getMessageFileInfo", threadId, messageId),
   openMessageFile: (threadId: string, messageId: string, mode?: "open" | "reveal" | "saveAs") =>
