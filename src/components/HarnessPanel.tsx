@@ -707,10 +707,12 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
         out.push(s);
       }
     };
-    for (const m of fetchedModels) add(m);
-    for (const m of draft.availableModels || []) add(m);
+    const fetchedPool = fetchedModels.length > 0 ? fetchedModels : draft.availableModels || [];
+    for (const m of fetchedPool) add(m);
     add(draft.model);
-    for (const m of HARNESS_META[draft.harness].modelSuggestions) add(m);
+    if (fetchedPool.length === 0 && !draft.model.trim()) {
+      for (const m of HARNESS_META[draft.harness].modelSuggestions) add(m);
+    }
     const q = modelSearch.trim().toLowerCase();
     return q ? out.filter((m) => m.toLowerCase().includes(q)) : out;
   }, [fetchedModels, draft.availableModels, draft.model, draft.harness, modelSearch]);
@@ -1070,12 +1072,25 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
 
                           {/* Direct Model Picker right on Provider Card */}
                           {(() => {
+                            const fetchedList = (provider.availableModels || [])
+                              .map((x) => x.trim())
+                              .filter(Boolean);
+                            const fallbackList =
+                              fetchedList.length > 0
+                                ? fetchedList
+                                : provider.model?.trim()
+                                  ? [
+                                      provider.model.trim(),
+                                      provider.extraModels?.opus || "",
+                                      provider.extraModels?.sonnet || "",
+                                      provider.extraModels?.haiku || "",
+                                    ]
+                                  : HARNESS_META[provider.harness].modelSuggestions;
                             const modelChoices = Array.from(
                               new Set(
                                 [
+                                  ...fallbackList,
                                   provider.model,
-                                  ...(provider.availableModels || []),
-                                  ...HARNESS_META[provider.harness].modelSuggestions,
                                 ].filter((x): x is string => Boolean(x && x.trim())),
                               ),
                             );
