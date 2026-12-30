@@ -432,10 +432,15 @@ export class StickerManager {
     const cfg = this.getConfig();
     const limit = Math.max(0, Number(maxItems ?? cfg.stickers?.maxCatalogInPrompt ?? 35));
     if (!limit) return "";
-    const entries = Object.values(this.catalog)
-      .filter((s) => Boolean(s?.id))
-      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+    // Stable ordering (oldest first, tie-break by id) preserves prompt prefix cache when new stickers are stolen
+    const allEntries = Object.values(this.catalog).filter((s) => Boolean(s?.id));
+    const latestSlice = allEntries
+      .slice()
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0) || a.id.localeCompare(b.id))
       .slice(0, limit);
+    const entries = latestSlice.sort(
+      (a, b) => (a.addedAt || 0) - (b.addedAt || 0) || a.id.localeCompare(b.id)
+    );
     if (!entries.length) return "";
     return entries
       .map((s) => {

@@ -184,6 +184,9 @@ function extractClaudeUsage(obj: Record<string, unknown>): HarnessTokenUsage | u
   let cacheRead = 0;
   let cacheCreate = 0;
   let output = 0;
+  let hasCacheReadField = false;
+  let hasCacheCreateField = false;
+  let hasOutputField = false;
   let contextWindow: number | undefined;
 
   const u =
@@ -192,9 +195,27 @@ function extractClaudeUsage(obj: Record<string, unknown>): HarnessTokenUsage | u
       : null;
   if (u) {
     input = Number(u.input_tokens ?? 0) || 0;
-    cacheRead = Number(u.cache_read_input_tokens ?? 0) || 0;
-    cacheCreate = Number(u.cache_creation_input_tokens ?? 0) || 0;
-    output = Number(u.output_tokens ?? 0) || 0;
+    if (u.cache_read_input_tokens !== undefined) {
+      const cr = Number(u.cache_read_input_tokens);
+      if (Number.isFinite(cr) && cr >= 0) {
+        cacheRead = cr;
+        hasCacheReadField = true;
+      }
+    }
+    if (u.cache_creation_input_tokens !== undefined) {
+      const cc = Number(u.cache_creation_input_tokens);
+      if (Number.isFinite(cc) && cc >= 0) {
+        cacheCreate = cc;
+        hasCacheCreateField = true;
+      }
+    }
+    if (u.output_tokens !== undefined) {
+      const out = Number(u.output_tokens);
+      if (Number.isFinite(out) && out >= 0) {
+        output = out;
+        hasOutputField = true;
+      }
+    }
   }
 
   // Also inspect modelUsage for contextWindow (Claude Code JSON format)
@@ -212,9 +233,27 @@ function extractClaudeUsage(obj: Record<string, unknown>): HarnessTokenUsage | u
       }
       if (input + cacheRead + cacheCreate === 0) {
         input = Number(m.inputTokens ?? m.input_tokens ?? 0) || 0;
-        cacheRead = Number(m.cacheReadInputTokens ?? m.cache_read_input_tokens ?? 0) || 0;
-        cacheCreate = Number(m.cacheCreationInputTokens ?? m.cache_creation_input_tokens ?? 0) || 0;
-        output = Number(m.outputTokens ?? m.output_tokens ?? 0) || 0;
+        if (m.cacheReadInputTokens !== undefined || m.cache_read_input_tokens !== undefined) {
+          const cr = Number(m.cacheReadInputTokens ?? m.cache_read_input_tokens);
+          if (Number.isFinite(cr) && cr >= 0) {
+            cacheRead = cr;
+            hasCacheReadField = true;
+          }
+        }
+        if (m.cacheCreationInputTokens !== undefined || m.cache_creation_input_tokens !== undefined) {
+          const cc = Number(m.cacheCreationInputTokens ?? m.cache_creation_input_tokens);
+          if (Number.isFinite(cc) && cc >= 0) {
+            cacheCreate = cc;
+            hasCacheCreateField = true;
+          }
+        }
+        if (m.outputTokens !== undefined || m.output_tokens !== undefined) {
+          const out = Number(m.outputTokens ?? m.output_tokens);
+          if (Number.isFinite(out) && out >= 0) {
+            output = out;
+            hasOutputField = true;
+          }
+        }
       }
     }
   }
@@ -223,9 +262,16 @@ function extractClaudeUsage(obj: Record<string, unknown>): HarnessTokenUsage | u
   if (totalContext <= 0) return undefined;
   return {
     contextTokens: totalContext,
-    ...(cacheRead > 0 ? { cachedTokens: Math.floor(cacheRead) } : {}),
-    ...(output > 0 ? { outputTokens: Math.floor(output) } : {}),
+    ...(hasCacheReadField
+      ? {
+          cachedTokens: Math.floor(cacheRead),
+          nonCachedInputTokens: Math.max(0, Math.floor(input + cacheCreate)),
+        }
+      : {}),
+    ...(hasCacheCreateField ? { cacheCreationTokens: Math.floor(cacheCreate) } : {}),
+    ...(hasOutputField ? { outputTokens: Math.floor(output) } : {}),
     ...(contextWindow ? { contextWindow } : {}),
+    reported: true,
   };
 }
 
@@ -611,10 +657,14 @@ export class ClaudeRunner implements IHarnessRunner {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("超时") || msg.includes("ABORTED_BY_USER")) {
+        if (
+          req.allowInternalResumeFallback === false ||
+          msg.includes("超时") ||
+          msg.includes("ABORTED_BY_USER")
+        ) {
           throw err;
         }
-        // Automatically retry once as a fresh session on resume failure
+        // Automatically retry once as a fresh session on resume failure when caller allows it
       }
     }
 

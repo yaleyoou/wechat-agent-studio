@@ -10,16 +10,27 @@ export {
   type InstructionBlockOptions,
   type LoadedMemory,
   type MemoryManagerOptions,
+  type MemorySyncSnapshot,
   type SessionCompatibilityResult,
   type ThreadSessionEntry,
   ISOLATED_WX_ENV,
+  computeMemoryDeltaBlock,
   createActivityEvent,
   formatBeijingNow,
   getBeijingParts,
+  hashShort,
   idempotencyKeyFor,
   isWithinActiveHours,
+  pruneExpiredTempStates,
   resolveThreadRole,
 } from "./memory-manager.js";
+
+export {
+  ContextTelemetryStore,
+  makeInjectedBlock,
+  type PersistedSubagentRun,
+  type PersistedThreadTelemetry,
+} from "./context-telemetry.js";
 
 export {
   MomentsEngine,

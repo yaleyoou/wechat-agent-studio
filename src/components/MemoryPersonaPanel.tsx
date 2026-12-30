@@ -29,6 +29,7 @@ import type {
   WeChatChat,
 } from "@shared/types";
 import { ContactAvatar } from "./ContactAvatar";
+import { ContextMonitorTab } from "./ContextMonitorTab";
 import { NumericInput } from "./NumericInput";
 import { StyleDistillerModal } from "./StyleDistillerModal";
 
@@ -45,7 +46,7 @@ interface MemoryPersonaPanelProps {
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
-type DocTab = "memory" | "people" | "prompt";
+type DocTab = "memory" | "people" | "prompt" | "monitor";
 
 const DEFAULT_MEM_AUTO: MemoryAutomationConfig = {
   enabled: true,
@@ -761,13 +762,17 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
       ? isMemoryDirty
       : activeDoc === "people"
         ? isPersonDirty
-        : isPromptDirty;
+        : activeDoc === "prompt"
+          ? isPromptDirty
+          : false;
   const activeSaving =
     activeDoc === "memory"
       ? savingMemory
       : activeDoc === "people"
         ? savingPerson
-        : savingPrompt;
+        : activeDoc === "prompt"
+          ? savingPrompt
+          : false;
 
   const handlePrimarySave = () => {
     if (activeDoc === "memory") void handleSaveMemoryClick();
@@ -833,6 +838,14 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                   title="有未保存更改"
                 />
               )}
+            </button>
+            <button
+              type="button"
+              data-active={activeDoc === "monitor"}
+              onClick={() => setActiveDoc("monitor")}
+              className="studio-segment-item !py-1 !px-3 !text-[13px]"
+            >
+              <span>上下文监控</span>
             </button>
           </div>
         </div>
@@ -961,7 +974,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             </>
           )}
 
-          {activeDirty && (
+          {activeDoc !== "monitor" && activeDirty && (
             <button
               type="button"
               onClick={handleRevertActive}
@@ -972,20 +985,22 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handlePrimarySave}
-            disabled={activeSaving || !activeDirty}
-            className="studio-btn studio-btn-primary h-8 px-3.5 text-[12.5px]"
-          >
-            {activeSaving ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Save className="w-3.5 h-3.5" />
-            )}
-            <span>保存</span>
-            <kbd className="ml-0.5 text-[12px] font-mono opacity-80">⌘S</kbd>
-          </button>
+          {activeDoc !== "monitor" && (
+            <button
+              type="button"
+              onClick={handlePrimarySave}
+              disabled={activeSaving || !activeDirty}
+              className="studio-btn studio-btn-primary h-8 px-3.5 text-[12.5px]"
+            >
+              {activeSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              <span>保存</span>
+              <kbd className="ml-0.5 text-[12px] font-mono opacity-80">⌘S</kbd>
+            </button>
+          )}
         </div>
       </header>
 
@@ -1516,6 +1531,15 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* Tab 4: Owner Context & Cache Telemetry Monitor */}
+      {activeDoc === "monitor" && (
+        <ContextMonitorTab
+          chats={chats}
+          onJumpToThread={onJumpToThread}
+          onNotify={onNotify}
+        />
       )}
 
       {/* Global Shared Memory & Compaction Strategy Modal */}

@@ -19,6 +19,11 @@ export interface HarnessRunRequest {
   networkAccess: boolean;
   timeoutMs: number;
   ephemeral?: boolean;
+  /**
+   * When false, resume failure throws to caller instead of silently retrying
+   * a fresh CLI session with the bare resumed prompt (prevents persona-less amnesia).
+   */
+  allowInternalResumeFallback?: boolean;
   isolateCodingInstructions?: boolean;
   systemPromptOverride?: string;
   extraEnv?: Record<string, string>;
@@ -33,9 +38,15 @@ export interface HarnessRunRequest {
 export interface HarnessTokenUsage {
   /** Total prompt/context tokens seen on this turn (including cached prefix tokens) */
   contextTokens: number;
+  /** Explicitly reported cache-read tokens (0 preserved when reported; undefined if unreported) */
   cachedTokens?: number;
+  /** Explicitly reported cache-creation tokens (e.g. Claude cache_creation_input_tokens) */
+  cacheCreationTokens?: number;
+  /** Explicitly computed non-cached input tokens (undefined if cache reporting unavailable) */
+  nonCachedInputTokens?: number;
   outputTokens?: number;
   contextWindow?: number;
+  reported?: boolean;
 }
 
 export interface HarnessRunResult {

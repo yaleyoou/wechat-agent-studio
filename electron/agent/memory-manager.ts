@@ -9,9 +9,11 @@ import {
   type AgentConfig,
   type HarnessId,
   type SandboxMode,
+  type SessionHandoff,
   type ThreadMemoryEpisode,
   type ThreadMemoryRecord,
   type ThreadRole,
+  type ThreadTempState,
 } from "../../shared/types.js";
 
 export const ISOLATED_WX_ENV: Readonly<Record<string, string>> = Object.freeze({
@@ -272,9 +274,20 @@ export function execFileAsync(
 
 export interface ThreadSessionEntry {
   sessionId: string;
+  accountId?: string | null;
   harness: HarnessId;
   providerId: string;
   memoryHash: string | null;
+  staticHash?: string | null;
+  globalMemoryHash?: string | null;
+  threadMemoryRevision?: number;
+  lastSyncedGlobalMemory?: string;
+  lastSyncedManualNotes?: string;
+  lastSyncedFacts?: string[];
+  lastSyncedTempStates?: string[];
+  lastSyncedTimeBucket?: string;
+  lastSeenMessageIds?: string[];
+  lastSeenMessageTs?: number;
   sandboxMode: SandboxMode;
   role?: ThreadRole;
   turnCount?: number;
@@ -283,6 +296,126 @@ export interface ThreadSessionEntry {
   tokenSource?: "exact" | "estimated";
   createdAt?: number;
   updatedAt?: number;
+}
+
+export function hashShort(text: string): string {
+  return createHash("sha256").update(text || "").digest("hex").slice(0, 16);
+}
+
+export function pruneExpiredTempStates(
+  states: ThreadTempState[] | undefined | null,
+  nowMs = Date.now()
+): ThreadTempState[] {
+  if (!Array.isArray(states) || !states.length) return [];
+  const out: ThreadTempState[] = [];
+  const seen = new Set<string>();
+  for (const raw of states) {
+    if (!raw || typeof raw !== "object") continue;
+    const text = String(raw.text || "").trim().slice(0, 160);
+    const expiresAt = Number(raw.expiresAt || 0);
+    if (!text || !Number.isFinite(expiresAt) || expiresAt <= nowMs) continue;
+    const norm = text.toLowerCase().replace(/\s+/g, "");
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push({
+      id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : randomUUID().slice(0, 8),
+      text,
+      createdAt:
+        typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt)
+          ? raw.createdAt
+          : nowMs,
+      expiresAt,
+    });
+  }
+  return out.slice(-15);
+}
+
+export interface MemorySyncSnapshot {
+  globalMemory: string;
+  manualNotes: string;
+  facts: string[];
+  tempStates: string[];
+}
+
+function diffLinesCompact(prevText: string, nextText: string, maxItems = 12): {
+  added: string[];
+  removed: string[];
+} {
+  const toLines = (t: string) =>
+    t
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+  const prevLines = toLines(prevText);
+  const nextLines = toLines(nextText);
+  const prevSet = new Set(prevLines);
+  const nextSet = new Set(nextLines);
+  const added = nextLines.filter((l) => !prevSet.has(l)).slice(0, maxItems);
+  const removed = prevLines.filter((l) => !nextSet.has(l)).slice(0, maxItems);
+  return { added, removed };
+}
+
+export function computeMemoryDeltaBlock(
+  prev: Partial<MemorySyncSnapshot> | null | undefined,
+  next: MemorySyncSnapshot
+): string {
+  const sections: string[] = [];
+
+  if (prev?.globalMemory !== undefined && prev.globalMemory !== next.globalMemory) {
+    const { added, removed } = diffLinesCompact(prev.globalMemory, next.globalMemory, 10);
+    if (added.length || removed.length) {
+      const lines = ["【全局记忆变更】"];
+      for (const line of added) lines.push(`+ ${line.slice(0, 160)}`);
+      for (const line of removed) lines.push(`- 已删除/作废：${line.slice(0, 160)}`);
+      sections.push(lines.join("\n"));
+    }
+  }
+
+  if (prev?.manualNotes !== undefined && prev.manualNotes !== next.manualNotes) {
+    const { added, removed } = diffLinesCompact(prev.manualNotes, next.manualNotes, 8);
+    if (added.length || removed.length) {
+      const lines = ["【当前联系人备注变更】"];
+      for (const line of added) lines.push(`+ ${line.slice(0, 160)}`);
+      for (const line of removed) lines.push(`- 已删除/作废：${line.slice(0, 160)}`);
+      sections.push(lines.join("\n"));
+    }
+  }
+
+  if (Array.isArray(prev?.facts)) {
+    const prevSet = new Set(prev.facts);
+    const nextSet = new Set(next.facts);
+    const added = next.facts.filter((f) => !prevSet.has(f)).slice(0, 10);
+    const removed = prev.facts.filter((f) => !nextSet.has(f)).slice(0, 10);
+    if (added.length || removed.length) {
+      const lines = ["【当前联系人记忆变更】"];
+      for (const f of added) lines.push(`+ ${f.slice(0, 160)}`);
+      for (const f of removed) lines.push(`- 已删除/纠错作废：${f.slice(0, 160)}`);
+      sections.push(lines.join("\n"));
+    }
+  }
+
+  if (Array.isArray(prev?.tempStates)) {
+    const prevSet = new Set(prev.tempStates);
+    const nextSet = new Set(next.tempStates);
+    const added = next.tempStates.filter((s) => !prevSet.has(s)).slice(0, 6);
+    const removed = prev.tempStates.filter((s) => !nextSet.has(s)).slice(0, 6);
+    if (added.length || removed.length) {
+      const lines = ["【当前联系人临时状态变更】"];
+      for (const s of added) lines.push(`+ ${s.slice(0, 160)}`);
+      for (const s of removed) lines.push(`- 已结束/作废：${s.slice(0, 160)}`);
+      sections.push(lines.join("\n"));
+    }
+  }
+
+  if (!sections.length) return "";
+  const body = sections.join("\n");
+  const clipped = body.length > 1400 ? `${body.slice(0, 1399)}…` : body;
+  return [
+    "<增量记忆同步>",
+    "[系统提示：仅同步最新新增/纠错/删除的记忆条款；标有「已删除/作废」的条目请以最新为准、不再沿用]",
+    clipped,
+    "</增量记忆同步>",
+  ].join("\n");
 }
 
 export interface LoadedMemory {
@@ -296,6 +429,7 @@ export interface SessionCompatibilityResult {
   memoryChanged: boolean;
   resetReason:
     | "missing"
+    | "account_changed"
     | "harness_changed"
     | "provider_changed"
     | "sandbox_changed"
@@ -324,7 +458,9 @@ export class MemoryManager {
   private readonly memoryPath: string;
   private readonly threadMemoryDir: string;
   private readonly sessionsFile: string;
+  private readonly floorsFile: string;
   private sessions: Record<string, ThreadSessionEntry>;
+  private threadFloors: Record<string, { floorTs: number; reason?: string }>;
   private readonly threadMemoryCache = new Map<string, ThreadMemoryRecord>();
 
   constructor(opts: MemoryManagerOptions | string) {
@@ -341,7 +477,61 @@ export class MemoryManager {
     }
     this.threadMemoryDir = path.join(this.storeDir, "memories", "threads");
     this.sessionsFile = path.join(this.storeDir, "state", "sessions.json");
+    this.floorsFile = path.join(this.storeDir, "state", "thread-floors.json");
     this.sessions = this.loadSessionsFromDisk();
+    this.threadFloors = this.loadFloorsFromDisk();
+  }
+
+  private loadFloorsFromDisk(): Record<string, { floorTs: number; reason?: string }> {
+    const raw = loadJsonFile<Record<string, unknown>>(this.floorsFile, {});
+    const out: Record<string, { floorTs: number; reason?: string }> = {};
+    if (raw && typeof raw === "object") {
+      for (const [k, v] of Object.entries(raw)) {
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          const rec = v as Record<string, unknown>;
+          if (typeof rec.floorTs === "number" && Number.isFinite(rec.floorTs) && rec.floorTs > 0) {
+            out[k] = {
+              floorTs: Math.floor(rec.floorTs),
+              ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
+            };
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  private floorKey(threadId: string, accountId?: string | null): string {
+    const acc = typeof accountId === "string" && accountId.trim() ? accountId.trim() : "";
+    return acc ? `${acc}::${threadId}` : threadId;
+  }
+
+  async setHistoryFloor(
+    threadId: string,
+    floorTs: number,
+    accountId?: string | null,
+    reason?: string
+  ): Promise<void> {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId || !Number.isFinite(floorTs) || floorTs <= 0) return;
+    const val = { floorTs: Math.floor(floorTs), ...(reason ? { reason } : {}) };
+    this.threadFloors[this.floorKey(cleanId, accountId)] = val;
+    if (accountId) {
+      // Also record unscoped floor if newer so legacy callers respect it
+      const existing = this.threadFloors[cleanId];
+      if (!existing || existing.floorTs < val.floorTs) {
+        this.threadFloors[cleanId] = val;
+      }
+    }
+    await saveJsonAtomic(this.floorsFile, this.threadFloors);
+  }
+
+  getHistoryFloor(threadId: string, accountId?: string | null): number {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) return 0;
+    const scoped = accountId ? this.threadFloors[this.floorKey(cleanId, accountId)]?.floorTs || 0 : 0;
+    const unscoped = this.threadFloors[cleanId]?.floorTs || 0;
+    return Math.max(scoped, unscoped);
   }
 
   private normalizeSessionEntry(raw: unknown): ThreadSessionEntry | null {
@@ -372,9 +562,49 @@ export class MemoryManager {
         roleRaw === "owner" || roleRaw === "friend" || roleRaw === "guest" ? roleRaw : undefined;
       return {
         sessionId: obj.sessionId.trim(),
+        ...(typeof obj.accountId === "string" && obj.accountId.trim()
+          ? { accountId: obj.accountId.trim() }
+          : {}),
         harness,
         providerId: typeof obj.providerId === "string" ? obj.providerId : "",
         memoryHash: typeof obj.memoryHash === "string" ? obj.memoryHash : null,
+        ...(typeof obj.staticHash === "string" ? { staticHash: obj.staticHash } : {}),
+        ...(typeof obj.globalMemoryHash === "string"
+          ? { globalMemoryHash: obj.globalMemoryHash }
+          : {}),
+        ...(typeof obj.threadMemoryRevision === "number" && Number.isFinite(obj.threadMemoryRevision)
+          ? { threadMemoryRevision: Math.floor(obj.threadMemoryRevision) }
+          : {}),
+        ...(typeof obj.lastSyncedGlobalMemory === "string"
+          ? { lastSyncedGlobalMemory: obj.lastSyncedGlobalMemory }
+          : {}),
+        ...(typeof obj.lastSyncedManualNotes === "string"
+          ? { lastSyncedManualNotes: obj.lastSyncedManualNotes }
+          : {}),
+        ...(Array.isArray(obj.lastSyncedFacts)
+          ? { lastSyncedFacts: obj.lastSyncedFacts.map((x) => String(x || "")).filter(Boolean) }
+          : {}),
+        ...(Array.isArray(obj.lastSyncedTempStates)
+          ? {
+              lastSyncedTempStates: obj.lastSyncedTempStates
+                .map((x) => String(x || ""))
+                .filter(Boolean),
+            }
+          : {}),
+        ...(typeof obj.lastSyncedTimeBucket === "string"
+          ? { lastSyncedTimeBucket: obj.lastSyncedTimeBucket }
+          : {}),
+        ...(Array.isArray(obj.lastSeenMessageIds)
+          ? {
+              lastSeenMessageIds: obj.lastSeenMessageIds
+                .map((x) => String(x || "").trim())
+                .filter(Boolean)
+                .slice(-60),
+            }
+          : {}),
+        ...(typeof obj.lastSeenMessageTs === "number" && Number.isFinite(obj.lastSeenMessageTs)
+          ? { lastSeenMessageTs: Math.floor(obj.lastSeenMessageTs) }
+          : {}),
         sandboxMode,
         ...(role ? { role } : {}),
         turnCount:
@@ -565,30 +795,100 @@ export class MemoryManager {
       typeof obj.lastConsolidatedAt === "number" && Number.isFinite(obj.lastConsolidatedAt)
         ? obj.lastConsolidatedAt
         : 0;
+    const lastConsolidatedMessageId =
+      typeof obj.lastConsolidatedMessageId === "string" && obj.lastConsolidatedMessageId.trim()
+        ? obj.lastConsolidatedMessageId.trim()
+        : null;
+    const lastConsolidatedTurnCount =
+      typeof obj.lastConsolidatedTurnCount === "number" && Number.isFinite(obj.lastConsolidatedTurnCount)
+        ? Math.max(0, Math.floor(obj.lastConsolidatedTurnCount))
+        : 0;
+    const contentRevision =
+      typeof obj.contentRevision === "number" && Number.isFinite(obj.contentRevision)
+        ? Math.max(0, Math.floor(obj.contentRevision))
+        : 0;
+    const lastWriteSource =
+      obj.lastWriteSource === "auto" || obj.lastWriteSource === "manual" || obj.lastWriteSource === "explicit"
+        ? obj.lastWriteSource
+        : undefined;
+    const lastWriteSessionId =
+      typeof obj.lastWriteSessionId === "string" && obj.lastWriteSessionId.trim()
+        ? obj.lastWriteSessionId.trim()
+        : null;
+    const accountId =
+      typeof obj.accountId === "string" && obj.accountId.trim() ? obj.accountId.trim() : null;
+    const tempStates = pruneExpiredTempStates(obj.tempStates as ThreadTempState[] | undefined, 0);
+    let handoff: SessionHandoff | null = null;
+    if (obj.handoff && typeof obj.handoff === "object" && !Array.isArray(obj.handoff)) {
+      const h = obj.handoff as Record<string, unknown>;
+      const strArr = (v: unknown) =>
+        Array.isArray(v)
+          ? v
+              .map((x) => String(x || "").trim().slice(0, 180))
+              .filter(Boolean)
+              .slice(0, 8)
+          : [];
+      const openTasks = strArr(h.openTasks);
+      const keyDecisions = strArr(h.keyDecisions);
+      const constraints = strArr(h.constraints);
+      const keyDetails = strArr(h.keyDetails);
+      if (openTasks.length || keyDecisions.length || constraints.length || keyDetails.length) {
+        handoff = {
+          openTasks,
+          keyDecisions,
+          constraints,
+          keyDetails,
+          createdAt: typeof h.createdAt === "number" && Number.isFinite(h.createdAt) ? h.createdAt : Date.now(),
+          reason: typeof h.reason === "string" ? h.reason.slice(0, 80) : "rotate",
+          sourceSessionId: typeof h.sourceSessionId === "string" ? h.sourceSessionId : null,
+        };
+      }
+    }
     const updatedAt =
       typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0;
 
     return {
       threadId: typeof obj.threadId === "string" && obj.threadId.trim() ? obj.threadId.trim() : threadId,
+      ...(accountId ? { accountId } : {}),
       manualNotes,
       autoFacts,
       pinnedFacts,
+      tempStates,
       episodes,
+      ...(handoff ? { handoff } : {}),
       lastConsolidatedAt,
+      ...(lastConsolidatedMessageId ? { lastConsolidatedMessageId } : {}),
+      lastConsolidatedTurnCount,
+      contentRevision,
+      ...(lastWriteSource ? { lastWriteSource } : {}),
+      ...(lastWriteSessionId ? { lastWriteSessionId } : {}),
       updatedAt,
     };
   }
 
   private withSessionMeta(rec: ThreadMemoryRecord): ThreadMemoryRecord {
     const sess = this.sessions[rec.threadId];
+    const activeTempStates = pruneExpiredTempStates(rec.tempStates, Date.now());
     return {
       ...rec,
       autoFacts: [...rec.autoFacts],
       pinnedFacts: [...(rec.pinnedFacts || [])],
+      tempStates: activeTempStates.map((t) => ({ ...t })),
       episodes: rec.episodes.map((e) => ({ ...e })),
+      ...(rec.handoff
+        ? {
+            handoff: {
+              ...rec.handoff,
+              openTasks: [...rec.handoff.openTasks],
+              keyDecisions: [...rec.handoff.keyDecisions],
+              constraints: [...rec.handoff.constraints],
+              keyDetails: [...rec.handoff.keyDetails],
+            },
+          }
+        : {}),
       sessionTurns: sess?.turnCount ?? 0,
       sessionContextTokens: sess?.contextTokens ?? 0,
-      sessionCachedTokens: sess?.cachedTokens ?? 0,
+      sessionCachedTokens: sess?.cachedTokens,
       sessionTokenSource: sess?.tokenSource ?? "estimated",
       sessionUpdatedAt: sess?.updatedAt ?? null,
     };
@@ -672,13 +972,24 @@ export class MemoryManager {
   async saveThreadMemory(
     threadId: string,
     patch: {
+      accountId?: string | null;
       manualNotes?: string;
       autoFacts?: string[];
       pinnedFacts?: string[];
+      tempStates?: ThreadTempState[];
       episodes?: ThreadMemoryEpisode[];
+      handoff?: SessionHandoff | null;
       lastConsolidatedAt?: number;
+      lastConsolidatedMessageId?: string | null;
+      lastConsolidatedTurnCount?: number;
     },
-    limits?: { maxFacts?: number; maxEpisodes?: number }
+    limits?: {
+      maxFacts?: number;
+      maxEpisodes?: number;
+      source?: "auto" | "manual" | "explicit";
+      sourceSessionId?: string | null;
+      bumpContentRevision?: boolean;
+    }
   ): Promise<ThreadMemoryRecord> {
     const cleanId = (threadId || "").trim();
     if (!cleanId) {
@@ -734,6 +1045,11 @@ export class MemoryManager {
       pinnedKeySet.has(f.toLowerCase().replace(/\s+/g, ""))
     );
 
+    const tempStates = pruneExpiredTempStates(
+      patch.tempStates !== undefined ? patch.tempStates : existing.tempStates,
+      Date.now()
+    );
+
     const rawEpisodes = patch.episodes !== undefined ? patch.episodes : existing.episodes;
     const cleanedEpisodes = rawEpisodes
       .filter((ep) => ep && typeof ep.summary === "string" && ep.summary.trim().length > 0)
@@ -749,22 +1065,107 @@ export class MemoryManager {
         ? cleanedEpisodes.slice(cleanedEpisodes.length - maxEpisodes)
         : cleanedEpisodes;
 
+    const handoff = patch.handoff !== undefined ? patch.handoff : (existing.handoff ?? null);
+    const contentChanged =
+      manualNotes !== existing.manualNotes ||
+      JSON.stringify(autoFacts) !== JSON.stringify(existing.autoFacts) ||
+      JSON.stringify(pinnedFacts) !== JSON.stringify(existing.pinnedFacts || []) ||
+      JSON.stringify(tempStates.map((t) => t.text)) !==
+        JSON.stringify((existing.tempStates || []).map((t) => t.text)) ||
+      JSON.stringify(episodes.map((e) => e.summary)) !==
+        JSON.stringify(existing.episodes.map((e) => e.summary)) ||
+      JSON.stringify(handoff || null) !== JSON.stringify(existing.handoff || null);
+
+    const shouldBump =
+      limits?.bumpContentRevision !== undefined ? limits.bumpContentRevision : contentChanged;
+    const nextRevision = shouldBump
+      ? (existing.contentRevision || 0) + 1
+      : existing.contentRevision || 0;
+    const writeSource = shouldBump ? (limits?.source ?? "manual") : existing.lastWriteSource;
+    const writeSessionId = shouldBump
+      ? (limits?.sourceSessionId ?? null)
+      : (existing.lastWriteSessionId ?? null);
+
     const next: ThreadMemoryRecord = {
       threadId: cleanId,
+      ...(patch.accountId !== undefined
+        ? patch.accountId
+          ? { accountId: patch.accountId }
+          : {}
+        : existing.accountId
+          ? { accountId: existing.accountId }
+          : {}),
       manualNotes,
       autoFacts,
       pinnedFacts,
+      tempStates,
       episodes,
+      ...(handoff ? { handoff } : {}),
       lastConsolidatedAt:
         typeof patch.lastConsolidatedAt === "number" && Number.isFinite(patch.lastConsolidatedAt)
           ? patch.lastConsolidatedAt
           : existing.lastConsolidatedAt,
-      updatedAt: Date.now(),
+      ...(patch.lastConsolidatedMessageId !== undefined
+        ? patch.lastConsolidatedMessageId
+          ? { lastConsolidatedMessageId: patch.lastConsolidatedMessageId }
+          : {}
+        : existing.lastConsolidatedMessageId
+          ? { lastConsolidatedMessageId: existing.lastConsolidatedMessageId }
+          : {}),
+      lastConsolidatedTurnCount:
+        typeof patch.lastConsolidatedTurnCount === "number" &&
+        Number.isFinite(patch.lastConsolidatedTurnCount)
+          ? Math.max(0, Math.floor(patch.lastConsolidatedTurnCount))
+          : existing.lastConsolidatedTurnCount ?? 0,
+      contentRevision: nextRevision,
+      ...(writeSource ? { lastWriteSource: writeSource } : {}),
+      ...(writeSessionId ? { lastWriteSessionId: writeSessionId } : {}),
+      updatedAt: shouldBump ? Date.now() : existing.updatedAt || Date.now(),
     };
 
     this.threadMemoryCache.set(cleanId, next);
     await saveJsonAtomic(this.getThreadMemoryFilePath(cleanId), next);
     return this.withSessionMeta(next);
+  }
+
+  async clearThreadHandoff(threadId: string): Promise<void> {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) return;
+    const rec = this.getThreadMemory(cleanId);
+    if (!rec.handoff) return;
+    await this.saveThreadMemory(
+      cleanId,
+      { handoff: null },
+      { bumpContentRevision: false }
+    );
+  }
+
+  formatSessionHandoffForPrompt(threadId: string, peerLabel?: string): string {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) return "";
+    const rec = this.getThreadMemory(cleanId);
+    const h = rec.handoff;
+    if (!h) return "";
+    const lines: string[] = [];
+    if (h.openTasks.length) {
+      lines.push(`- 未完成事项：${h.openTasks.join("；")}`);
+    }
+    if (h.keyDecisions.length) {
+      lines.push(`- 关键决定：${h.keyDecisions.join("；")}`);
+    }
+    if (h.constraints.length) {
+      lines.push(`- 约束与避坑：${h.constraints.join("；")}`);
+    }
+    if (h.keyDetails.length) {
+      lines.push(`- 关键细节：${h.keyDetails.join("；")}`);
+    }
+    if (!lines.length) return "";
+    const who = (peerLabel || cleanId).trim();
+    return [
+      `=== 上次与「${who}」的会话交接摘要（轮换前保留，请无缝衔接未完事项） ===`,
+      ...lines,
+      "=== 会话交接摘要结束 ===",
+    ].join("\n");
   }
 
   async deleteThreadMemory(threadId: string): Promise<void> {
@@ -778,14 +1179,20 @@ export class MemoryManager {
     }
   }
 
-  formatThreadMemoryForPrompt(threadId: string, peerLabel?: string): string {
+  formatThreadMemoryForPrompt(
+    threadId: string,
+    peerLabel?: string,
+    opts?: { nowMs?: number }
+  ): string {
     const cleanId = (threadId || "").trim();
     if (!cleanId) return "";
     const rec = this.getThreadMemory(cleanId);
+    const activeTempStates = pruneExpiredTempStates(rec.tempStates, opts?.nowMs ?? Date.now());
     const hasManual = Boolean(rec.manualNotes.trim());
     const hasFacts = rec.autoFacts.length > 0;
+    const hasTemp = activeTempStates.length > 0;
     const hasEpisodes = rec.episodes.length > 0;
-    if (!hasManual && !hasFacts && !hasEpisodes) return "";
+    if (!hasManual && !hasFacts && !hasTemp && !hasEpisodes) return "";
 
     const who = (peerLabel || cleanId).trim();
     const header = [
@@ -794,14 +1201,33 @@ export class MemoryManager {
     ].join("\n");
     const footer = "=== 当前联系人专属记忆结束 ===";
 
-    // Priority budgeting (4800 chars max for 1M-context era): preserve newest episodes first, then pinned + recent facts, then manualNotes
-    const MAX_BUDGET = 4800;
-    let remaining = MAX_BUDGET - header.length - footer.length - 6;
+    // Priority budgeting (5000 chars max): preserve newest episodes & active temp states first, then pinned + recent facts, then manualNotes
+    const MAX_BUDGET = 5000;
+    let remaining = MAX_BUDGET - header.length - footer.length - 8;
+
+    let tempBlock = "";
+    if (hasTemp && remaining > 60) {
+      const tempHeader = "【近期临时状态（过期自动失效）】";
+      const tempCap = Math.min(remaining, 700);
+      const lines: string[] = [];
+      let used = tempHeader.length;
+      for (const st of [...activeTempStates].reverse()) {
+        const line = `- ${st.text}`;
+        if (used + 1 + line.length <= tempCap || lines.length === 0) {
+          lines.unshift(line);
+          used += 1 + line.length;
+        }
+      }
+      if (lines.length > 0) {
+        tempBlock = [tempHeader, ...lines].join("\n");
+        remaining -= tempBlock.length + 1;
+      }
+    }
 
     let episodesBlock = "";
     if (hasEpisodes && remaining > 80) {
       const epHeader = "【近期聊天前情摘要（按时间从早到晚）】";
-      const epCap = Math.min(remaining, 1600);
+      const epCap = Math.min(remaining, 1550);
       const selected: string[] = [];
       let used = epHeader.length;
       for (const ep of rec.episodes.slice(-8).reverse()) {
@@ -823,7 +1249,7 @@ export class MemoryManager {
     let factsBlock = "";
     if (hasFacts && remaining > 60) {
       const factHeader = "【长期沉淀的个人细节】";
-      const factCap = Math.min(remaining, hasManual ? 1850 : remaining);
+      const factCap = Math.min(remaining, hasManual ? 1800 : remaining);
       const pinnedKeySet = new Set(
         (rec.pinnedFacts || []).map((p) => p.toLowerCase().replace(/\s+/g, ""))
       );
@@ -863,7 +1289,7 @@ export class MemoryManager {
     let manualBlock = "";
     if (hasManual && remaining > 40) {
       const manualHeader = "【固定备注与画像】";
-      const noteCap = Math.min(1500, Math.max(30, remaining - manualHeader.length - 2));
+      const noteCap = Math.min(1450, Math.max(30, remaining - manualHeader.length - 2));
       const trimmedManual = rec.manualNotes.trim();
       const body =
         trimmedManual.length > noteCap
@@ -872,7 +1298,9 @@ export class MemoryManager {
       manualBlock = `${manualHeader}\n${body}`;
     }
 
-    return [header, manualBlock, factsBlock, episodesBlock, footer].filter(Boolean).join("\n");
+    return [header, manualBlock, factsBlock, tempBlock, episodesBlock, footer]
+      .filter(Boolean)
+      .join("\n");
   }
 
   loadMemory(
@@ -949,16 +1377,23 @@ export class MemoryManager {
   getCompatibleSession(
     threadId: string,
     current: {
+      accountId?: string | null;
       harness: HarnessId;
       providerId: string;
       sandboxMode: SandboxMode;
       role: ThreadRole;
       memoryHash: string;
+      staticHash?: string | null;
     }
   ): SessionCompatibilityResult {
     const existing = this.sessions[threadId] ?? null;
     if (!existing) {
       return { session: null, memoryChanged: false, resetReason: "missing", previous: null };
+    }
+    const existingAcc = (existing.accountId || "").trim();
+    const currentAcc = (current.accountId || "").trim();
+    if (existingAcc && currentAcc && existingAcc !== currentAcc) {
+      return { session: null, memoryChanged: false, resetReason: "account_changed", previous: existing };
     }
     if (existing.harness !== current.harness) {
       return { session: null, memoryChanged: false, resetReason: "harness_changed", previous: existing };
@@ -972,9 +1407,12 @@ export class MemoryManager {
     if (existing.role !== current.role) {
       return { session: null, memoryChanged: false, resetReason: "role_changed", previous: existing };
     }
+    const memoryChanged = current.staticHash
+      ? Boolean(existing.staticHash && existing.staticHash !== current.staticHash)
+      : existing.memoryHash !== current.memoryHash;
     return {
       session: existing,
-      memoryChanged: existing.memoryHash !== current.memoryHash,
+      memoryChanged,
       resetReason: null,
       previous: existing,
     };
@@ -982,10 +1420,31 @@ export class MemoryManager {
 
   async setSession(threadId: string, entry: ThreadSessionEntry): Promise<void> {
     const prev = this.sessions[threadId];
-    const sameSession = prev && prev.sessionId === entry.sessionId;
+    const sameSession = Boolean(prev && prev.sessionId === entry.sessionId);
     const now = Date.now();
+    // Merge rolling lastSeenMessageIds (max 60) across turns of the same session
+    const mergedSeenIds = Array.from(
+      new Set([
+        ...(sameSession && Array.isArray(prev?.lastSeenMessageIds) ? prev.lastSeenMessageIds : []),
+        ...(Array.isArray(entry.lastSeenMessageIds) ? entry.lastSeenMessageIds : []),
+      ])
+    ).slice(-60);
+    const nextTokenSource = entry.tokenSource ?? (sameSession ? prev?.tokenSource : undefined);
+    // CRITICAL: Never silently carry over stale cachedTokens when this turn did not report exact usage
+    const nextCachedTokens =
+      entry.cachedTokens !== undefined
+        ? entry.cachedTokens
+        : entry.tokenSource === "exact"
+          ? undefined
+          : undefined;
     this.sessions[threadId] = {
+      ...(sameSession ? prev : {}),
       ...entry,
+      ...(mergedSeenIds.length ? { lastSeenMessageIds: mergedSeenIds } : {}),
+      lastSeenMessageTs: Math.max(
+        sameSession ? (prev?.lastSeenMessageTs || 0) : 0,
+        entry.lastSeenMessageTs || 0
+      ) || undefined,
       turnCount:
         entry.turnCount !== undefined
           ? entry.turnCount
@@ -998,14 +1457,8 @@ export class MemoryManager {
           : sameSession
             ? prev.contextTokens
             : undefined,
-      cachedTokens:
-        entry.cachedTokens !== undefined
-          ? entry.cachedTokens
-          : sameSession
-            ? prev.cachedTokens
-            : undefined,
-      tokenSource:
-        entry.tokenSource ?? (sameSession ? prev.tokenSource : undefined),
+      cachedTokens: nextCachedTokens,
+      tokenSource: nextTokenSource,
       createdAt: entry.createdAt ?? (sameSession ? prev.createdAt ?? now : now),
       updatedAt: entry.updatedAt ?? now,
     };

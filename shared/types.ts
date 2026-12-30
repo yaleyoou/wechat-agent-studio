@@ -352,20 +352,149 @@ export interface ThreadMemoryEpisode {
   turnCount: number;
 }
 
+export interface ThreadTempState {
+  id: string;
+  text: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface SessionHandoff {
+  openTasks: string[];
+  keyDecisions: string[];
+  constraints: string[];
+  keyDetails: string[];
+  createdAt: number;
+  reason: string;
+  sourceSessionId?: string | null;
+}
+
 export interface ThreadMemoryRecord {
   threadId: string;
+  accountId?: string | null;
   manualNotes: string;
   autoFacts: string[];
   /** Subset of autoFacts marked as core/pinned — never evicted by compaction or caps */
   pinnedFacts?: string[];
+  /** Short-term temporary states with deterministic TTL expiry (e.g. sick today, exam tomorrow) */
+  tempStates?: ThreadTempState[];
   episodes: ThreadMemoryEpisode[];
+  /** Structured rotation / fallback handoff (open tasks, decisions, constraints, key details) */
+  handoff?: SessionHandoff | null;
   lastConsolidatedAt: number;
+  lastConsolidatedMessageId?: string | null;
+  lastConsolidatedTurnCount?: number;
+  /** Monotonic counter bumped only when memory content changes (not on no-op cursor updates) */
+  contentRevision?: number;
+  lastWriteSource?: "auto" | "manual" | "explicit";
+  lastWriteSessionId?: string | null;
   updatedAt: number;
   sessionTurns?: number;
   sessionContextTokens?: number;
   sessionCachedTokens?: number;
   sessionTokenSource?: "exact" | "estimated";
   sessionUpdatedAt?: number | null;
+}
+
+export type ContextInjectedBlockSource =
+  | "system"
+  | "global_memory"
+  | "thread_memory"
+  | "handoff"
+  | "history_fresh"
+  | "history_delta"
+  | "memory_delta"
+  | "subagent"
+  | "schedule"
+  | "sticker"
+  | "life_state"
+  | "search_history"
+  | "lookup_subagent"
+  | "artifact";
+
+export interface ContextInjectedBlock {
+  source: ContextInjectedBlockSource;
+  label: string;
+  chars: number;
+  itemCount?: number;
+  preview: string;
+  content?: string;
+}
+
+export interface ContextTelemetryTurn {
+  id: string;
+  ts: number;
+  accountId: string;
+  threadId: string;
+  sessionId: string | null;
+  turnIndex: number;
+  mode: "fresh" | "resume" | "resume_fallback";
+  harness: HarnessId;
+  model?: string;
+  latencyMs: number;
+  promptChars: number;
+  /** Null when provider did not report exact usage; never guessed */
+  inputTokens: number | null;
+  /** Null when provider did not report cache read tokens; 0 when explicitly reported as 0 */
+  cachedTokens: number | null;
+  cacheCreationTokens: number | null;
+  nonCachedInputTokens: number | null;
+  outputTokens: number | null;
+  /** 0..1 ratio computed only when inputTokens > 0 && cachedTokens !== null */
+  cacheHitRate: number | null;
+  tokenSource: "exact" | "estimated" | "unknown";
+  memorySyncKind: "full_fresh" | "none" | "incremental" | "static_refresh";
+  injectedBlocks: ContextInjectedBlock[];
+}
+
+export type ContextTelemetryEventKind =
+  | "extract"
+  | "compact"
+  | "pre_compact"
+  | "rotate"
+  | "reset_manual"
+  | "reset_role"
+  | "resume_fallback"
+  | "account_changed"
+  | "thread_mem_op";
+
+export interface ContextTelemetryEvent {
+  id: string;
+  ts: number;
+  accountId: string;
+  threadId: string;
+  kind: ContextTelemetryEventKind;
+  reason: string;
+  beforeTokens?: number | null;
+  beforeTurns?: number | null;
+  fromSessionId?: string | null;
+  toSessionId?: string | null;
+  summary: string;
+}
+
+export interface ContextTelemetrySummary {
+  accountId: string;
+  threadId: string;
+  peerLabel?: string;
+  role?: ThreadRole;
+  turnCount: number;
+  latestTs: number | null;
+  latestInputTokens: number | null;
+  latestCachedTokens: number | null;
+  latestCacheHitRate: number | null;
+  avgNonCachedInputTokens: number | null;
+  avgLatencyMs: number | null;
+  recentEventCount: number;
+  latestEvent?: ContextTelemetryEvent | null;
+  hasHandoff: boolean;
+  activeTempStates: number;
+  historyFloorTs?: number | null;
+}
+
+export interface ContextTelemetryDetail {
+  summary: ContextTelemetrySummary;
+  turns: ContextTelemetryTurn[];
+  events: ContextTelemetryEvent[];
 }
 
 export interface MemoryAutomationConfig {
@@ -1125,6 +1254,10 @@ export interface StudioApi {
     canceled?: boolean;
     error?: string;
   }>;
+
+  // Owner-only Context & Memory Telemetry Inspector
+  listContextTelemetry: () => Promise<ContextTelemetrySummary[]>;
+  getContextTelemetry: (threadId: string) => Promise<ContextTelemetryDetail>;
 
   // Push subscriptions from Electron main -> renderer
   onActivity: (cb: (event: ActivityEvent) => void) => () => void;

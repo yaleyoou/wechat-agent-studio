@@ -154,6 +154,9 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:consolidateThreadMemory", threadId, opts),
   compactThreadMemory: (threadId: string) =>
     ipcRenderer.invoke("studio:compactThreadMemory", threadId),
+  listContextTelemetry: () => ipcRenderer.invoke("studio:listContextTelemetry"),
+  getContextTelemetry: (threadId: string) =>
+    ipcRenderer.invoke("studio:getContextTelemetry", threadId),
   deleteThreadMemory: (threadId: string) => ipcRenderer.invoke("studio:deleteThreadMemory", threadId),
   resetSession: (threadId?: string) => ipcRenderer.invoke("studio:resetSession", threadId),
   listScheduledTasks: () => ipcRenderer.invoke("studio:listScheduledTasks"),

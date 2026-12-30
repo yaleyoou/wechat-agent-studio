@@ -188,13 +188,34 @@ function extractAgyUsage(obj: Record<string, unknown>): HarnessTokenUsage | unde
   const input = Number(
     u.input_tokens ?? u.inputTokens ?? u.prompt_tokens ?? u.promptTokens ?? u.context_tokens ?? 0
   );
-  const cached = Number(u.cached_input_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens ?? 0);
-  const output = Number(u.output_tokens ?? u.outputTokens ?? u.completion_tokens ?? 0);
+  const hasCachedField =
+    u.cached_input_tokens !== undefined ||
+    u.cached_tokens !== undefined ||
+    u.cache_read_input_tokens !== undefined;
+  const cachedRaw = hasCachedField
+    ? Number(u.cached_input_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens)
+    : NaN;
+  const hasOutputField =
+    u.output_tokens !== undefined || u.outputTokens !== undefined || u.completion_tokens !== undefined;
+  const outputRaw = hasOutputField
+    ? Number(u.output_tokens ?? u.outputTokens ?? u.completion_tokens)
+    : NaN;
   if (!Number.isFinite(input) || input <= 0) return undefined;
+  const totalInput = Math.floor(input);
+  const cached =
+    hasCachedField && Number.isFinite(cachedRaw) && cachedRaw >= 0 ? Math.floor(cachedRaw) : undefined;
+  const output =
+    hasOutputField && Number.isFinite(outputRaw) && outputRaw >= 0 ? Math.floor(outputRaw) : undefined;
   return {
-    contextTokens: Math.floor(input),
-    ...(Number.isFinite(cached) && cached > 0 ? { cachedTokens: Math.floor(cached) } : {}),
-    ...(Number.isFinite(output) && output > 0 ? { outputTokens: Math.floor(output) } : {}),
+    contextTokens: totalInput,
+    ...(cached !== undefined
+      ? {
+          cachedTokens: cached,
+          nonCachedInputTokens: Math.max(0, totalInput - cached),
+        }
+      : {}),
+    ...(output !== undefined ? { outputTokens: output } : {}),
+    reported: true,
   };
 }
 
@@ -520,10 +541,14 @@ export class AgyRunner implements IHarnessRunner {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("超时") || msg.includes("ABORTED_BY_USER")) {
+        if (
+          req.allowInternalResumeFallback === false ||
+          msg.includes("超时") ||
+          msg.includes("ABORTED_BY_USER")
+        ) {
           throw err;
         }
-        // Automatically retry once as a fresh session on resume failure
+        // Automatically retry once as a fresh session on resume failure when caller allows it
       }
     }
 

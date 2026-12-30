@@ -2163,6 +2163,14 @@ function registerIpcHandlers(): void {
     agentEngine.compactThreadMemory(threadId)
   );
 
+  ipcMain.handle("studio:listContextTelemetry", async () =>
+    agentEngine.listContextTelemetry()
+  );
+
+  ipcMain.handle("studio:getContextTelemetry", async (_e, threadId: string) =>
+    agentEngine.getContextTelemetry(threadId)
+  );
+
   ipcMain.handle("studio:deleteThreadMemory", async (_e, threadId: string) =>
     agentEngine.deleteThreadMemory(threadId)
   );
