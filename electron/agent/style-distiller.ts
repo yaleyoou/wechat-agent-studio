@@ -33,7 +33,7 @@ export function redactSensitiveChatText(raw: string): { text: string; count: num
   let out = raw;
   out = sub(out, /\bsk-[A-Za-z0-9_-]{12,}\b/g, "[密钥]");
   out = sub(out, /\bwxk_[A-Za-z0-9_-]{12,}\b/g, "[令牌]");
-  out = sub(out, /([验证码|校验码|动态码|取件码|密码][：:\s是为其为]{0,4})\d{4,8}\b/gi, "$1[已脱敏]");
+  out = sub(out, /((?:验证码|校验码|动态码|取件码|密码)[：:\s是为其为]{0,4})\d{4,8}\b/gi, "$1[已脱敏]");
   out = sub(out, /(?<!\d)1[3-9]\d{9}(?!\d)/g, "[手机号]");
   out = sub(out, /(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/g, "[身份证号]");
   out = sub(out, /(?<!\d)\d{16,19}(?!\d)/g, "[卡号]");
@@ -49,13 +49,7 @@ function isSelfSender(sender: string, selfNameSet: Set<string>): boolean {
   const clean = normalizeSender(sender).toLowerCase();
   if (!clean) return false;
   if (clean === "我" || clean === "me" || clean === "self" || clean === "本人") return true;
-  if (selfNameSet.has(clean)) return true;
-  for (const target of selfNameSet) {
-    if (target.length >= 2 && (clean === target || clean.includes(target))) {
-      return true;
-    }
-  }
-  return false;
+  return selfNameSet.has(clean);
 }
 
 function cleanMessageBody(raw: string): string {
@@ -114,14 +108,17 @@ function tryParseJsonExport(rawText: string, selfNameSet: Set<string>): ParsedCh
   }
 }
 
-function parseCsvLine(line: string): string[] {
-  const out: string[] = [];
+function parseCsvRows(rawText: string): string[][] {
+  const text = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const rows: string[][] = [];
+  let row: string[] = [];
   let cur = "";
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') {
+      if (ch === '"' && text[i + 1] === '"') {
         cur += '"';
         i++;
       } else if (ch === '"') {
@@ -132,20 +129,30 @@ function parseCsvLine(line: string): string[] {
     } else if (ch === '"') {
       inQuotes = true;
     } else if (ch === ",") {
-      out.push(cur.trim());
+      row.push(cur.trim());
+      cur = "";
+    } else if (ch === "\n") {
+      row.push(cur.trim());
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
       cur = "";
     } else {
       cur += ch;
     }
   }
-  out.push(cur.trim());
-  return out;
+  row.push(cur.trim());
+  if (row.some((cell) => cell.length > 0)) {
+    rows.push(row);
+  }
+  return rows;
 }
 
 function tryParseCsvExport(rawText: string, selfNameSet: Set<string>): ParsedChatTurn[] | null {
-  const lines = rawText.replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim());
-  if (lines.length < 2) return null;
-  const header = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+  const rows = parseCsvRows(rawText);
+  if (rows.length < 2) return null;
+  const header = rows[0].map((h) => h.toLowerCase());
   const contentIdx = header.findIndex((h) =>
     ["strcontent", "content", "text", "message", "msg", "body", "内容"].includes(h)
   );
@@ -158,8 +165,7 @@ function tryParseCsvExport(rawText: string, selfNameSet: Set<string>): ParsedCha
   );
 
   const turns: ParsedChatTurn[] = [];
-  for (const line of lines.slice(1)) {
-    const cols = parseCsvLine(line);
+  for (const cols of rows.slice(1)) {
     const text = cleanMessageBody(cols[contentIdx] || "");
     if (!text || NOISE_ONLY_RE.test(text)) continue;
     const sender = senderIdx >= 0 ? normalizeSender(cols[senderIdx] || "") : "";
@@ -438,15 +444,29 @@ export function mergeStyleSectionIntoMemory(existingMemory: string, distilledMar
   if (!cleanDistilled) return existingMemory;
 
   const block = `${STYLE_DISTILL_START}\n${cleanDistilled}\n${STYLE_DISTILL_END}`;
-  const startIdx = existingMemory.indexOf(STYLE_DISTILL_START);
-  const endIdx = existingMemory.indexOf(STYLE_DISTILL_END);
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pairRe = new RegExp(
+    `${escapeRe(STYLE_DISTILL_START)}[\\s\\S]*?${escapeRe(STYLE_DISTILL_END)}`,
+    "g"
+  );
+  const strayRe = new RegExp(
+    `(?:${escapeRe(STYLE_DISTILL_START)}|${escapeRe(STYLE_DISTILL_END)})`,
+    "g"
+  );
 
-  if (startIdx >= 0 && endIdx > startIdx) {
-    const before = existingMemory.slice(0, startIdx).trimEnd();
-    const after = existingMemory.slice(endIdx + STYLE_DISTILL_END.length).trimStart();
+  // Strip any duplicate blocks or malformed/reversed stray markers, preserving user content before/after the first valid block
+  const firstStart = existingMemory.indexOf(STYLE_DISTILL_START);
+  const firstEnd = firstStart >= 0 ? existingMemory.indexOf(STYLE_DISTILL_END, firstStart) : -1;
+  if (firstStart >= 0 && firstEnd > firstStart) {
+    const before = existingMemory.slice(0, firstStart).replace(strayRe, "").trimEnd();
+    const after = existingMemory
+      .slice(firstEnd + STYLE_DISTILL_END.length)
+      .replace(pairRe, "")
+      .replace(strayRe, "")
+      .trimStart();
     return [before, block, after].filter(Boolean).join("\n\n") + "\n";
   }
 
-  const base = existingMemory.trimEnd();
+  const base = existingMemory.replace(pairRe, "").replace(strayRe, "").trimEnd();
   return base ? `${base}\n\n${block}\n` : `${block}\n`;
 }

@@ -344,6 +344,7 @@ export class AgentEngine {
   private momentsTimer: NodeJS.Timeout | null = null;
   private memoryTimer: NodeJS.Timeout | null = null;
   private scheduleTimer: NodeJS.Timeout | null = null;
+  private scheduleTimerEpoch = 0;
 
   constructor(opts: AgentEngineOptions) {
     this.hubManager = opts.hubManager;
@@ -875,21 +876,24 @@ export class AgentEngine {
   }
 
   private rearmScheduleTimer(signal: AbortSignal): void {
-    if (this.scheduleTimer) {
-      clearTimeout(this.scheduleTimer);
-      this.scheduleTimer = null;
-    }
     this.scheduleNextTaskTick(signal);
   }
 
   private scheduleNextTaskTick(signal: AbortSignal, overrideDelayMs?: number): void {
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
+    this.scheduleTimerEpoch += 1;
+    const myEpoch = this.scheduleTimerEpoch;
     if (signal.aborted || !this.running) return;
     const delayMs =
       typeof overrideDelayMs === "number"
         ? Math.max(500, overrideDelayMs)
         : this.scheduledTaskManager.getNextTickDelayMs();
     this.scheduleTimer = setTimeout(async () => {
-      if (signal.aborted || !this.running) return;
+      if (this.scheduleTimerEpoch !== myEpoch || signal.aborted || !this.running) return;
+      this.scheduleTimer = null;
       try {
         await this.scheduledTaskManager.tick();
       } catch (err) {
@@ -900,7 +904,9 @@ export class AgentEngine {
           detail: err instanceof Error ? err.message : String(err),
         });
       } finally {
-        this.scheduleNextTaskTick(signal);
+        if (this.scheduleTimerEpoch === myEpoch && !signal.aborted && this.running) {
+          this.scheduleNextTaskTick(signal);
+        }
       }
     }, delayMs);
   }
@@ -2466,15 +2472,19 @@ export class AgentEngine {
     rawReply: string,
     context: { threadId: string; role: ThreadRole }
   ): Promise<string> {
-    const createMatches = Array.from(rawReply.matchAll(SCHEDULE_TAG_REGEX));
-    const cancelMatches = Array.from(rawReply.matchAll(CANCEL_SCHEDULE_TAG_REGEX));
+    const allDirectives = scanControlDirectives(rawReply);
+    const createMatches = allDirectives.filter((d) => d.tag === "SCHEDULE");
+    const cancelMatches = allDirectives.filter(
+      (d) => d.tag === "CANCEL_SCHEDULE" || d.tag === "SCHEDULE_CANCEL"
+    );
     if (createMatches.length === 0 && cancelMatches.length === 0) {
       return rawReply;
     }
 
-    const cleaned = rawReply
-      .replace(SCHEDULE_TAG_REGEX, "")
-      .replace(CANCEL_SCHEDULE_TAG_REGEX, "")
+    const cleaned = stripControlDirectives(
+      rawReply,
+      new Set(["SCHEDULE", "CANCEL_SCHEDULE", "SCHEDULE_CANCEL"])
+    )
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
@@ -2511,7 +2521,7 @@ export class AgentEngine {
 
     // Handle cancellations first
     for (const m of cancelMatches) {
-      const q = (m[1] || "").trim();
+      const q = (m.body || "").trim();
       if (!q) continue;
       this.scheduledTaskManager.cancelByQuery(
         q,
@@ -2526,13 +2536,13 @@ export class AgentEngine {
       Number(cfg.scheduledTasks?.maxFriendRemindersPerThread ?? 5)
     );
     for (const m of createMatches) {
-      const parsed = parseScheduleDirectiveSpec(m[1] || "", m[2] || "", now);
+      const parsed = parseScheduleDirectiveSpec(m.spec || "", m.body || "", now);
       if (!parsed) {
         this.emitActivity({
           level: "warn",
           category: "schedule",
           title: "无法解析对话中的定时任务参数",
-          detail: (m[0] || "").slice(0, 140),
+          detail: (m.raw || "").slice(0, 140),
           threadId: context.threadId,
         });
         continue;
@@ -3299,7 +3309,9 @@ export class AgentEngine {
               imagePaths: [],
               sandboxMode: ctx.sandboxMode,
               networkAccess: false,
-              timeoutMs: Math.min(cfg.turnTimeoutMs || 120000, 90000),
+              timeoutMs: callOpts?.timeoutMs
+                ? Math.min(callOpts.timeoutMs, 45_000)
+                : Math.min(cfg.turnTimeoutMs || 120000, 90000),
               isolateCodingInstructions,
               ...(claudeSystemPromptOverride
                 ? { systemPromptOverride: claudeSystemPromptOverride }
@@ -3318,6 +3330,9 @@ export class AgentEngine {
               rawText = rewritten;
               if (retry.sessionId) {
                 result = retry;
+              } else {
+                await this.memoryManager.resetSession(threadId).catch(() => {});
+                result = { ...retry, sessionId: null };
               }
             } else {
               rawText = pickPersonaLeakFallback(remainingLeak, messageBlock, rawText);
@@ -3482,9 +3497,10 @@ export class AgentEngine {
     blockedReason?: "concurrency" | "daily";
   }> {
     const parsedTasks: ParsedDelegateTask[] = [];
-    for (const match of rawReply.matchAll(DELEGATE_TAG_REGEX)) {
-      const spec = parseDelegateSpec(match[1]);
-      const task = (match[2] || "").trim();
+    for (const dir of scanControlDirectives(rawReply)) {
+      if (dir.tag !== "DELEGATE") continue;
+      const spec = parseDelegateSpec(dir.spec);
+      const task = (dir.body || "").trim();
       if (task) {
         parsedTasks.push({
           task,
@@ -3497,8 +3513,7 @@ export class AgentEngine {
       return { cleanedReply: rawReply.trim(), dispatchedTasks: [] };
     }
 
-    const cleanedReply = rawReply
-      .replace(DELEGATE_TAG_REGEX, "")
+    const cleanedReply = stripControlDirectives(rawReply, new Set(["DELEGATE"]))
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
@@ -5867,9 +5882,11 @@ export class AgentEngine {
             .slice(0, 6)
         : [];
 
+      // Re-read latest persisted record after slow LLM call so concurrent manual UI edits are never clobbered
+      const latestRec = this.memoryManager.getThreadMemory(cleanId);
       const keptFacts: string[] = [];
       const removedFacts: string[] = [];
-      for (const existing of rec.autoFacts) {
+      for (const existing of latestRec.autoFacts) {
         const norm = existing.toLowerCase().replace(/\s+/g, "");
         if (removeNormSet.has(norm)) {
           removedFacts.push(existing);
@@ -5893,7 +5910,7 @@ export class AgentEngine {
         !extractFactsOnly && typeof parsed.episodeSummary === "string"
           ? this.sanitizeExtractedMemoryLine(parsed.episodeSummary, 420)
           : "";
-      const nextEpisodes = [...rec.episodes];
+      const nextEpisodes = [...latestRec.episodes];
       let episodeAdded = false;
       if (rawSummary.length >= 12) {
         const lastEp = nextEpisodes[nextEpisodes.length - 1];

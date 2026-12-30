@@ -5,7 +5,19 @@ import path from "node:path";
 import test from "node:test";
 
 import { AppStore } from "../dist-electron/electron/store/app-store.js";
-import { ScheduledTaskManager } from "../dist-electron/electron/agent/scheduled-task-manager.js";
+import {
+  ScheduledTaskManager,
+  computeNextRunAt,
+  parseBeijingDateTime,
+  parseDurationToMs,
+  parseScheduleDirectiveSpec,
+  toBeijingComponents,
+} from "../dist-electron/electron/agent/scheduled-task-manager.js";
+import {
+  mergeStyleSectionIntoMemory,
+  parsePastedChatText,
+  redactSensitiveChatText,
+} from "../dist-electron/electron/agent/style-distiller.js";
 import { ProactiveScheduler } from "../dist-electron/electron/agent/proactive-scheduler.js";
 import { MomentsEngine } from "../dist-electron/electron/agent/moments-engine.js";
 import { StickerManager } from "../dist-electron/electron/agent/sticker-manager.js";
@@ -823,6 +835,129 @@ test("StickerManager serializes metadata updates and cleans up unreferenced prev
     assert.equal(afterUpdate[0].meaning, "开心笑哭");
     assert.equal(afterRemove.length, 0);
     assert.equal(fs.existsSync(previewFile), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ScheduledTaskManager Beijing calendar validation, Chinese commas, cancelByQuery safety, and proactive non-owner guard", async () => {
+  // Reject invalid calendar overflow like Feb 30th and trailing junk like "1h30"
+  assert.equal(parseBeijingDateTime("2026-02-30 10:00"), null);
+  assert.equal(parseDurationToMs("1h30"), null);
+  assert.equal(parseDurationToMs("1h 30m"), 90 * 60_000);
+
+  // Chinese comma separator in directive spec + year rollover on daily schedule
+  const parsedCn = parseScheduleDirectiveSpec(
+    "every=daily@08:30，title=早安提醒",
+    "早上好记得吃早饭",
+    Date.parse("2026-12-31T15:55:00Z") // 2026-12-31 23:55 Beijing
+  );
+  assert.ok(parsedCn);
+  assert.equal(parsedCn.title, "早安提醒");
+  const nextDaily = computeNextRunAt(parsedCn.schedule, Date.parse("2026-12-31T15:55:00Z"));
+  const nextParts = toBeijingComponents(nextDaily);
+  assert.equal(nextParts.year, 2027);
+  assert.equal(nextParts.month, 1);
+  assert.equal(nextParts.day, 1);
+  assert.equal(nextParts.hour, 8);
+  assert.equal(nextParts.minute, 30);
+
+  const dir = makeTempDir("sched-r5");
+  try {
+    const sent = [];
+    const mgr = new ScheduledTaskManager({
+      storeDir: dir,
+      hubManager: { getClient: () => ({}), getActiveAccountId: () => "acc-1" },
+      getConfig: () => ({
+        dryRun: false,
+        threadRoles: { wxid_friend: "friend" },
+        scheduledTasks: {
+          enabled: true,
+          allowFriendReminders: true,
+          maxFriendRemindersPerThread: 5,
+          missedGraceMinutes: 15,
+        },
+      }),
+      getChatLabel: async () => "板栗饼",
+      enqueueThread: async (_tid, fn) => fn(),
+      callHarnessForThread: async () => {
+        throw new Error("timeout");
+      },
+      parseOutgoingActions: (text) => [{ kind: "text", text }],
+      sendActions: async (_tid, _seed, actions) => sent.push(...actions),
+      dispatchSubagent: async () => ({ ok: true, summary: "ok" }),
+    });
+
+    const t1 = await mgr.upsertTask({
+      title: "提醒面试",
+      content: "对方提到下午两点去腾讯面试",
+      mode: "remind",
+      origin: "proactive",
+      polishWithAi: true,
+      targetThreadId: "wxid_friend",
+      createdByRole: "friend",
+      schedule: { kind: "once", runAt: Date.now() + 60_000 },
+    });
+    // Single-character query & scoped "all" must NOT accidentally wipe tasks
+    assert.equal(mgr.cancelByQuery("面", "wxid_friend").length, 0);
+    assert.equal(mgr.cancelByQuery("all", "wxid_friend").length, 0);
+
+    // Proactive reminder targeting non-owner must skip safely on polish failure (never leak third-person notes!)
+    const res = await mgr.runTaskNow(t1.id);
+    assert.equal(res.ok, false);
+    assert.equal(sent.length, 0);
+    await new Promise((r) => setTimeout(r, 40));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("StyleDistiller PII redaction, exact self-name matching, multiline CSV, and duplicate marker merge", () => {
+  // Normal Chinese phrases like "活动 2026" must NOT be corrupted while verification codes & phones ARE redacted
+  const red = redactSensitiveChatText("今年活动 2026 挺有意思，验证码：839201，手机13800138000，密码 123456");
+  assert.ok(red.text.includes("活动 2026"));
+  assert.ok(!red.text.includes("839201"));
+  assert.ok(!red.text.includes("13800138000"));
+  assert.ok(!red.text.includes("123456"));
+
+  // Multiline quoted CSV & exact self-name matching ("小李" must NOT claim "小李妈妈")
+  const csv = [
+    "NickName,StrContent",
+    '小李,"第一行\n第二行"',
+    "小李妈妈,早点睡觉",
+  ].join("\n");
+  const turns = parsePastedChatText(csv, ["小李"], false);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[0].isSelf, true);
+  assert.equal(turns[0].text, "第一行 第二行");
+  assert.equal(turns[1].isSelf, false);
+
+  // Duplicate / reversed markers cleaned into one canonical block
+  const messy =
+    "# 记忆\n<!-- STYLE_DISTILL_END -->\n<!-- STYLE_DISTILL_START -->\n旧1\n<!-- STYLE_DISTILL_END -->\n尾巴\n<!-- STYLE_DISTILL_START -->\n旧2\n<!-- STYLE_DISTILL_END -->";
+  const merged = mergeStyleSectionIntoMemory(messy, "## 新风格");
+  assert.equal(merged.match(/STYLE_DISTILL_START/g)?.length, 1);
+  assert.equal(merged.match(/STYLE_DISTILL_END/g)?.length, 1);
+  assert.ok(merged.includes("## 新风格"));
+  assert.ok(merged.includes("尾巴"));
+});
+
+test("MemoryManager prompt budgeting prioritizes newest episodes over long manualNotes", async () => {
+  const dir = makeTempDir("mem-budget");
+  try {
+    const mm = new MemoryManager({ storeDir: dir });
+    await mm.saveThreadMemory("wxid_alice", {
+      manualNotes: "长备注。".repeat(450),
+      autoFacts: ["喜欢喝冰美式", "最近在准备秋招"],
+      episodes: [
+        { id: "ep1", ts: 1000, dateLabel: "12-28 20:00", summary: "聊了上周末去公园散步", turnCount: 10 },
+        { id: "ep2", ts: 2000, dateLabel: "12-30 22:00", summary: "刚刚约好明晚七点一起吃火锅", turnCount: 12 },
+      ],
+    });
+    const promptBlock = mm.formatThreadMemoryForPrompt("wxid_alice", "Alice");
+    assert.ok(promptBlock.length <= 2600);
+    assert.ok(promptBlock.includes("刚刚约好明晚七点一起吃火锅"));
+    assert.ok(promptBlock.includes("=== 当前联系人专属记忆结束 ==="));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

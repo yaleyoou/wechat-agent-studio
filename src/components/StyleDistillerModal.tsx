@@ -221,7 +221,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
   };
 
   const handleApply = async () => {
-    if (!previewMarkdown || applying) return;
+    if (!previewMarkdown?.trim() || applying) return;
     if (!mergedMemory || !mergedMemory.trim()) {
       onNotify("error", "生成结果为空，请重新提炼后再写入");
       return;
@@ -552,9 +552,9 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              disabled={scraping}
+              disabled={isBusy}
               onClick={onClose}
-              className="studio-btn studio-btn-ghost h-8 px-3 text-[12.5px]"
+              className="studio-btn studio-btn-ghost h-8 px-3 text-[12.5px] disabled:opacity-40"
             >
               取消
             </button>
@@ -582,7 +582,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={applying}
+                disabled={applying || !previewMarkdown.trim()}
                 onClick={() => void handleApply()}
                 className="studio-btn studio-btn-primary h-8 px-4 text-[12.5px]"
               >

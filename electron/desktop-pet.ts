@@ -859,19 +859,39 @@ const PET_HTML = `<!doctype html>
     statusPill.addEventListener("mouseenter", () => { overPill = true; syncHitTest(); });
     statusPill.addEventListener("mouseleave", () => { overPill = false; syncHitTest(); });
 
-    // Dragging & Click / Double-Click / Right-Click
-    petWrap.addEventListener("mousedown", (e) => {
+    // Dragging & Click / Double-Click / Right-Click (Pointer Events with capture so rapid drags never stick)
+    let activePointerId = null;
+    petWrap.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       downX = e.screenX;
       downY = e.screenY;
       dragMoved = false;
       if (!locked) {
         dragging = true;
+        activePointerId = e.pointerId;
+        try {
+          petWrap.setPointerCapture(e.pointerId);
+        } catch {}
         window.petBridge && window.petBridge.dragStart(e.screenX, e.screenY);
       }
     });
 
-    window.addEventListener("mousemove", (e) => {
+    const finishDrag = (pointerId) => {
+      if (!dragging) return;
+      dragging = false;
+      if (pointerId != null) {
+        try {
+          if (petWrap.hasPointerCapture && petWrap.hasPointerCapture(pointerId)) {
+            petWrap.releasePointerCapture(pointerId);
+          }
+        } catch {}
+      }
+      activePointerId = null;
+      window.petBridge && window.petBridge.dragEnd();
+      syncHitTest();
+    };
+
+    window.addEventListener("pointermove", (e) => {
       if (!dragging) {
         const el = document.elementFromPoint(e.clientX, e.clientY);
         const nowOverPet = Boolean(el && el.closest("#petWrap"));
@@ -885,6 +905,10 @@ const PET_HTML = `<!doctype html>
         }
         return;
       }
+      if ((e.buttons & 1) === 0) {
+        finishDrag(activePointerId);
+        return;
+      }
       if (Math.abs(e.screenX - downX) > 4 || Math.abs(e.screenY - downY) > 4) {
         dragMoved = true;
       }
@@ -893,18 +917,11 @@ const PET_HTML = `<!doctype html>
       }
     });
 
-    window.addEventListener("mouseup", () => {
-      if (!dragging) return;
-      dragging = false;
-      window.petBridge && window.petBridge.dragEnd();
-      syncHitTest();
-    });
+    window.addEventListener("pointerup", (e) => finishDrag(e.pointerId));
+    window.addEventListener("pointercancel", (e) => finishDrag(e.pointerId));
 
     window.addEventListener("blur", () => {
-      if (dragging) {
-        dragging = false;
-        window.petBridge && window.petBridge.dragEnd();
-      }
+      finishDrag(activePointerId);
       overPet = false;
       overBubble = false;
       overPill = false;
@@ -1690,6 +1707,9 @@ export class DesktopPetManager {
   async syncConfig(nextConfig: DesktopPetConfig, skin?: UiSkinId): Promise<void> {
     if (this.destroyed) return;
     this.config = { ...nextConfig };
+    if (this.config.locked) {
+      this.dragAnchor = null;
+    }
     if (skin) this.uiSkin = skin;
 
     if (!this.config.enabled) {

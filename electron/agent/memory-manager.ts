@@ -164,8 +164,13 @@ export function saveTextAtomic(filePath: string, content: string, mode = 0o600):
     .then(async () => {
       await fsp.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
       const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-      await fsp.writeFile(tmp, content, { encoding: "utf8", mode });
-      await fsp.rename(tmp, filePath);
+      try {
+        await fsp.writeFile(tmp, content, { encoding: "utf8", mode });
+        await fsp.rename(tmp, filePath);
+      } catch (err) {
+        await fsp.unlink(tmp).catch(() => {});
+        throw err;
+      }
     })
     .finally(() => {
       if (atomicWriteQueues.get(filePath) === next) {
@@ -730,34 +735,70 @@ export class MemoryManager {
     if (!hasManual && !hasFacts && !hasEpisodes) return "";
 
     const who = (peerLabel || cleanId).trim();
-    const lines: string[] = [
+    const header = [
       `=== 仅属于当前联系人「${who}」的专属记忆（严格隔离，仅用于本会话） ===`,
       "（使用原则：以下信息是你早就了解的关于 TA 的背景、近期动态和前情记忆；聊到相关话题自然懂 TA 即可，绝不要生硬复述、一条条背出来，或说“我记得档案里写着……”）",
-    ];
+    ].join("\n");
+    const footer = "=== 当前联系人专属记忆结束 ===";
 
-    if (hasManual) {
-      lines.push("【固定备注与画像】");
-      lines.push(rec.manualNotes.slice(0, 1200));
-    }
+    // Priority budgeting (2600 chars max): preserve newest episodes first, then recent facts, then manualNotes
+    const MAX_BUDGET = 2600;
+    let remaining = MAX_BUDGET - header.length - footer.length - 6;
 
-    if (hasFacts) {
-      lines.push("【长期沉淀的个人细节】");
-      for (const fact of rec.autoFacts.slice(-20)) {
-        lines.push(`- ${fact}`);
-      }
-    }
-
-    if (hasEpisodes) {
-      lines.push("【近期聊天前情摘要（按时间从早到晚）】");
-      for (const ep of rec.episodes.slice(-5)) {
+    let episodesBlock = "";
+    if (hasEpisodes && remaining > 80) {
+      const epHeader = "【近期聊天前情摘要（按时间从早到晚）】";
+      const epCap = Math.min(remaining, 1150);
+      const selected: string[] = [];
+      let used = epHeader.length;
+      for (const ep of rec.episodes.slice(-5).reverse()) {
         const tag = ep.dateLabel ? `[${ep.dateLabel}] ` : "";
-        lines.push(`- ${tag}${ep.summary}`);
+        const line = `- ${tag}${ep.summary}`;
+        if (used + 1 + line.length <= epCap || selected.length === 0) {
+          const clipped =
+            selected.length === 0 && used + 1 + line.length > epCap
+              ? line.slice(0, Math.max(40, epCap - used - 2)) + "…"
+              : line;
+          selected.unshift(clipped);
+          used += 1 + clipped.length;
+        }
+      }
+      episodesBlock = [epHeader, ...selected].join("\n");
+      remaining -= episodesBlock.length + 1;
+    }
+
+    let factsBlock = "";
+    if (hasFacts && remaining > 60) {
+      const factHeader = "【长期沉淀的个人细节】";
+      const factCap = Math.min(remaining, hasManual ? 950 : remaining);
+      const selected: string[] = [];
+      let used = factHeader.length;
+      for (const fact of rec.autoFacts.slice(-20).reverse()) {
+        const line = `- ${fact}`;
+        if (used + 1 + line.length <= factCap) {
+          selected.unshift(line);
+          used += 1 + line.length;
+        }
+      }
+      if (selected.length > 0) {
+        factsBlock = [factHeader, ...selected].join("\n");
+        remaining -= factsBlock.length + 1;
       }
     }
 
-    lines.push("=== 当前联系人专属记忆结束 ===");
-    const text = lines.join("\n");
-    return text.length > 2600 ? `${text.slice(0, 2590)}\n=== 当前联系人专属记忆结束 ===` : text;
+    let manualBlock = "";
+    if (hasManual && remaining > 40) {
+      const manualHeader = "【固定备注与画像】";
+      const noteCap = Math.min(1200, Math.max(30, remaining - manualHeader.length - 2));
+      const trimmedManual = rec.manualNotes.trim();
+      const body =
+        trimmedManual.length > noteCap
+          ? trimmedManual.slice(0, noteCap - 1) + "…"
+          : trimmedManual;
+      manualBlock = `${manualHeader}\n${body}`;
+    }
+
+    return [header, manualBlock, factsBlock, episodesBlock, footer].filter(Boolean).join("\n");
   }
 
   loadMemory(

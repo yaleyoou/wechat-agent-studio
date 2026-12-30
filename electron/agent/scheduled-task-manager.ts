@@ -123,7 +123,11 @@ export function parseDurationToMs(raw: string): number | null {
     }
   }
   const strippedSpaces = clean.replace(/\s+/g, "");
-  if (matchedLen === 0 || strippedSpaces.length > matchedLen + 2) return null;
+  const matchedNoSpaceLen = Array.from(clean.matchAll(tokenRegex)).reduce(
+    (sum, m) => sum + m[0].replace(/\s+/g, "").length,
+    0
+  );
+  if (matchedLen === 0 || strippedSpaces.length !== matchedNoSpaceLen) return null;
   return totalMs > 0 ? Math.round(totalMs) : null;
 }
 
@@ -177,7 +181,12 @@ export function parseBeijingDateTime(raw: string, nowMs = Date.now()): number | 
       second >= 0 &&
       second <= 59
     ) {
-      return fromBeijingComponents(year, month, day, hour, minute, second);
+      const candidate = fromBeijingComponents(year, month, day, hour, minute, second);
+      const check = toBeijingComponents(candidate);
+      if (check.year === year && check.month === month && check.day === day) {
+        return candidate;
+      }
+      return null;
     }
   }
 
@@ -386,11 +395,11 @@ export function parseScheduleDirectiveSpec(
   if (!cleanContent) return null;
 
   const kv: Record<string, string> = {};
-  // Split carefully on key=value boundaries so commas inside weekly:1,3,5 don't break parsing!
-  const pairRegex = /([a-zA-Z_]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:(?!,\s*[a-zA-Z_]+\s*=).)+))/g;
+  // Split carefully on key=value boundaries (supporting both ASCII ',' and Chinese '，') so commas inside weekly:1,3,5 don't break parsing!
+  const pairRegex = /([a-zA-Z_]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:(?![,，]\s*[a-zA-Z_]+\s*=).)+))/g;
   for (const m of rawSpec.matchAll(pairRegex)) {
     const key = m[1].trim().toLowerCase();
-    const val = (m[2] ?? m[3] ?? m[4] ?? "").trim().replace(/,+$/, "").trim();
+    const val = (m[2] ?? m[3] ?? m[4] ?? "").trim().replace(/[,，]+$/, "").trim();
     if (key && val) kv[key] = val;
   }
 
@@ -811,8 +820,9 @@ export class ScheduledTaskManager {
     const matches = this.tasks.filter((t) => {
       if (!t.enabled) return false;
       if (scopedThreadId && t.targetThreadId !== scopedThreadId) return false;
-      if (lower === "all") return true;
+      if (lower === "all") return !scopedThreadId;
       if (t.id.toLowerCase() === lower) return true;
+      if (lower.length < 2) return false;
       if (t.title.toLowerCase().includes(lower) || t.content.toLowerCase().includes(lower)) {
         return true;
       }
@@ -964,25 +974,30 @@ export class ScheduledTaskManager {
         if (!dispatchRes.ok) {
           throw new Error(dispatchRes.error || "派发后台 Subagent 失败");
         }
-        if (!opts.manual && task.schedule.kind === "once") {
-          task.enabled = false;
-          task.status = "completed";
-          task.nextRunAt = null;
+        const liveSub = this.getTask(task.id);
+        if (liveSub) {
+          if (!opts.manual && liveSub.schedule.kind === "once") {
+            liveSub.enabled = false;
+            liveSub.status = "completed";
+            liveSub.nextRunAt = null;
+          }
+          liveSub.runCount += 1;
+          liveSub.lastRunAt = runAt;
+          liveSub.lastRunStatus = "ok";
+          liveSub.lastRunSummary = dispatchRes.summary || "已派发后台 Subagent 执行，完成后将自动回传结果";
+          liveSub.updatedAt = Date.now();
+          this.persistAndNotify();
         }
-        task.runCount += 1;
-        task.lastRunAt = runAt;
-        task.lastRunStatus = "ok";
-        task.lastRunSummary = dispatchRes.summary || "已派发后台 Subagent 执行，完成后将自动回传结果";
-        task.updatedAt = Date.now();
-        this.persistAndNotify();
+        const finalSubSummary =
+          dispatchRes.summary || "已派发后台 Subagent 执行，完成后将自动回传结果";
         this.emitActivity({
           level: "success",
           category: "schedule",
           title: `${opts.manual ? "手动触发" : "到点触发"}定时后台任务：${task.title}`,
-          detail: task.lastRunSummary,
+          detail: finalSubSummary,
           threadId: task.targetThreadId,
         });
-        return { ok: true, summary: task.lastRunSummary };
+        return { ok: true, summary: finalSubSummary };
       }
 
       // Reminder mode ("remind")
@@ -1045,16 +1060,30 @@ export class ScheduledTaskManager {
               actions = parsed;
             }
           } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            if (errMsg.includes("ABORTED_BY_USER")) {
+              throw err;
+            }
             this.emitActivity({
               level: "warn",
               category: "schedule",
               title: `定时提醒 AI 润色失败，已回退直发原文：${task.title}`,
-              detail: err instanceof Error ? err.message : String(err),
+              detail: errMsg,
               threadId: task.targetThreadId,
             });
           }
 
           if (actions.length === 0) {
+            // Never dump third-person proactive care notes verbatim to non-owner friends if AI polish fails
+            if (task.origin === "proactive" && targetRole !== "owner") {
+              this.emitActivity({
+                level: "warn",
+                category: "schedule",
+                title: `主动贴心提醒润色失败，已安全跳过以免破坏好友人设：${task.title}`,
+                threadId: task.targetThreadId,
+              });
+              return "";
+            }
             const trimmedContent = task.content.trim();
             const looksConversational =
               /(?:啦|提醒|记得|别忘|快到|该|出发|准备)/.test(trimmedContent);
@@ -1070,6 +1099,7 @@ export class ScheduledTaskManager {
           }
         }
 
+        if (actions.length === 0) return "";
         await this.sendActions(task.targetThreadId, seedId, actions, {
           keyPrefix: "schedule",
           skipFirstDelay: true,
@@ -1077,54 +1107,64 @@ export class ScheduledTaskManager {
         return formatActionsPreview(actions, 140);
       });
 
-      if (!opts.manual && task.schedule.kind === "once") {
-        task.enabled = false;
-        task.status = "completed";
-        task.nextRunAt = null;
+      const live = this.getTask(task.id);
+      if (live) {
+        if (!opts.manual && live.schedule.kind === "once") {
+          live.enabled = false;
+          live.status = "completed";
+          live.nextRunAt = null;
+        }
+        live.runCount += 1;
+        live.lastRunAt = runAt;
+        live.lastRunStatus = summary ? "ok" : "error";
+        live.lastRunSummary = summary
+          ? `${cfg.dryRun ? "[演练] " : ""}${summary}`
+          : "主动贴心提醒润色失败已安全跳过";
+        live.updatedAt = Date.now();
+        this.persistAndNotify();
       }
-      task.runCount += 1;
-      task.lastRunAt = runAt;
-      task.lastRunStatus = "ok";
-      task.lastRunSummary = `${cfg.dryRun ? "[演练] " : ""}${summary}`;
-      task.updatedAt = Date.now();
-      this.persistAndNotify();
 
-      try {
-        this.onTaskTriggered?.({ task: { ...task }, summary });
-      } catch {
-        // non-fatal UI hook
+      if (summary) {
+        try {
+          this.onTaskTriggered?.({ task: { ...(live || task) }, summary });
+        } catch {
+          // non-fatal UI hook
+        }
+
+        this.emitActivity({
+          level: "success",
+          category: "schedule",
+          title: `${opts.manual ? "手动发送" : "已发送"}定时提醒：${task.title}`,
+          detail: `${task.targetLabel || task.targetThreadId} → ${summary}`,
+          threadId: task.targetThreadId,
+        });
       }
-
-      this.emitActivity({
-        level: "success",
-        category: "schedule",
-        title: `${opts.manual ? "手动发送" : "已发送"}定时提醒：${task.title}`,
-        detail: `${task.targetLabel || task.targetThreadId} → ${summary}`,
-        threadId: task.targetThreadId,
-      });
-      return { ok: true, summary };
+      return { ok: Boolean(summary), summary };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const failNow = Date.now();
-      if (!opts.manual && task.schedule.kind === "once") {
-        const graceMs =
-          Math.max(1, Number(this.getConfig().scheduledTasks?.missedGraceMinutes ?? 15)) * 60_000;
-        const origTarget = task.schedule.runAt ?? runAt;
-        if (failNow - origTarget < graceMs) {
-          task.nextRunAt = failNow + 60_000;
-          task.status = "active";
-          task.enabled = true;
-        } else {
-          task.enabled = false;
-          task.status = "missed";
-          task.nextRunAt = null;
+      const liveErr = this.getTask(task.id);
+      if (liveErr) {
+        if (!opts.manual && liveErr.schedule.kind === "once") {
+          const graceMs =
+            Math.max(1, Number(this.getConfig().scheduledTasks?.missedGraceMinutes ?? 15)) * 60_000;
+          const origTarget = liveErr.schedule.runAt ?? runAt;
+          if (failNow - origTarget < graceMs) {
+            liveErr.nextRunAt = failNow + 60_000;
+            liveErr.status = "active";
+            liveErr.enabled = true;
+          } else {
+            liveErr.enabled = false;
+            liveErr.status = "missed";
+            liveErr.nextRunAt = null;
+          }
         }
+        liveErr.lastRunAt = runAt;
+        liveErr.lastRunStatus = "error";
+        liveErr.lastRunSummary = errMsg.slice(0, 180);
+        liveErr.updatedAt = failNow;
+        this.persistAndNotify();
       }
-      task.lastRunAt = runAt;
-      task.lastRunStatus = "error";
-      task.lastRunSummary = errMsg.slice(0, 180);
-      task.updatedAt = failNow;
-      this.persistAndNotify();
       this.emitActivity({
         level: "error",
         category: "schedule",
