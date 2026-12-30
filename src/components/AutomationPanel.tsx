@@ -913,6 +913,8 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   scheduledTasks: {
                     enabled: true,
                     allowFriendReminders: true,
+                    proactiveCaptureOwner: true,
+                    proactiveCaptureFriend: true,
                     maxFriendRemindersPerThread: 5,
                     missedGraceMinutes: 15,
                     ...(draft.scheduledTasks || {}),

@@ -370,6 +370,8 @@ export function createDefaultAgentConfig(): AgentConfig {
   const scheduledTasks: ScheduledTasksConfig = {
     enabled: true,
     allowFriendReminders: true,
+    proactiveCaptureOwner: true,
+    proactiveCaptureFriend: true,
     maxFriendRemindersPerThread: 5,
     missedGraceMinutes: 15,
   };
@@ -896,6 +898,8 @@ export class AppStore {
         const baseSch = base.scheduledTasks ?? {
           enabled: true,
           allowFriendReminders: true,
+          proactiveCaptureOwner: true,
+          proactiveCaptureFriend: true,
           maxFriendRemindersPerThread: 5,
           missedGraceMinutes: 15,
         };
@@ -908,6 +912,14 @@ export class AppStore {
             typeof patch.scheduledTasks?.allowFriendReminders === "boolean"
               ? patch.scheduledTasks.allowFriendReminders
               : baseSch.allowFriendReminders,
+          proactiveCaptureOwner:
+            typeof patch.scheduledTasks?.proactiveCaptureOwner === "boolean"
+              ? patch.scheduledTasks.proactiveCaptureOwner
+              : (baseSch.proactiveCaptureOwner ?? true),
+          proactiveCaptureFriend:
+            typeof patch.scheduledTasks?.proactiveCaptureFriend === "boolean"
+              ? patch.scheduledTasks.proactiveCaptureFriend
+              : (baseSch.proactiveCaptureFriend ?? true),
           maxFriendRemindersPerThread:
             typeof patch.scheduledTasks?.maxFriendRemindersPerThread === "number" &&
             Number.isFinite(patch.scheduledTasks.maxFriendRemindersPerThread)

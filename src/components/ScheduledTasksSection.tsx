@@ -34,6 +34,8 @@ interface ScheduledTasksSectionProps {
 const DEFAULT_SCHEDULED_CFG: ScheduledTasksConfig = {
   enabled: true,
   allowFriendReminders: true,
+  proactiveCaptureOwner: true,
+  proactiveCaptureFriend: true,
   maxFriendRemindersPerThread: 5,
   missedGraceMinutes: 15,
 };
@@ -403,6 +405,36 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0">
             <div className="text-[13.5px] font-medium text-primary">
+              聊天自动捕捉日程并提前贴心提醒（Owner）
+            </div>
+            <div className="text-[12.5px] text-muted mt-0.5">
+              随口提到“明早 8 点赶高铁”“下午 3 点开组会”时自动按路程/场景提前喊你，改期或取消自动同步
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={schCfg.proactiveCaptureOwner !== false}
+            onClick={() =>
+              onPatchScheduledConfig({
+                proactiveCaptureOwner: schCfg.proactiveCaptureOwner === false,
+              })
+            }
+            className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+              schCfg.proactiveCaptureOwner !== false ? "bg-emerald-500" : "bg-surface-3"
+            }`}
+          >
+            <span
+              className={`block w-4 h-4 rounded-full bg-white shadow transform transition-transform ${
+                schCfg.proactiveCaptureOwner !== false ? "translate-x-[18px]" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            <div className="text-[13.5px] font-medium text-primary">
               允许信任好友给自己设一次性小提醒
             </div>
             <div className="text-[12.5px] text-muted mt-0.5">
@@ -427,6 +459,38 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
             />
           </button>
         </div>
+
+        {schCfg.allowFriendReminders && (
+          <div className="flex items-center justify-between gap-4 py-3">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-medium text-primary">
+                对信任好友启用大事贴心关心提醒（Friend）
+              </div>
+              <div className="text-[12.5px] text-muted mt-0.5">
+                好友聊到考试、面试、赶车等明确时间大事时，到点前以熟人口吻顺口关心一句（每人最多 2 条）
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={schCfg.proactiveCaptureFriend !== false}
+              onClick={() =>
+                onPatchScheduledConfig({
+                  proactiveCaptureFriend: schCfg.proactiveCaptureFriend === false,
+                })
+              }
+              className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                schCfg.proactiveCaptureFriend !== false ? "bg-emerald-500" : "bg-surface-3"
+              }`}
+            >
+              <span
+                className={`block w-4 h-4 rounded-full bg-white shadow transform transition-transform ${
+                  schCfg.proactiveCaptureFriend !== false ? "translate-x-[18px]" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+        )}
 
         {schCfg.enabled && (
           <div className="py-3 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-[12.5px] text-muted">
@@ -572,9 +636,14 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                               ? "原文直发"
                               : "AI 润色提醒"}
                         </span>
+                        {task.origin === "proactive" && (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--amber-soft)] text-amber-tone text-[11px] font-medium">
+                            贴心捕捉
+                          </span>
+                        )}
                         {task.createdByRole === "friend" && (
                           <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 text-[11px]">
-                            好友自设
+                            {task.origin === "proactive" ? "好友大事" : "好友自设"}
                           </span>
                         )}
                       </div>

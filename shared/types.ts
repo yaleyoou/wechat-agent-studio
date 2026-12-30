@@ -357,6 +357,8 @@ export interface ScheduledTask {
   /** Reminder note or Subagent task prompt */
   content: string;
   mode: ScheduledTaskMode;
+  /** "explicit" = user requested or UI created; "proactive" = auto-captured from casual chat */
+  origin?: "explicit" | "proactive";
   /** For mode === "remind": true = natural persona wording via AI, false = verbatim exact content */
   polishWithAi?: boolean;
   targetThreadId: string;
@@ -383,6 +385,7 @@ export interface UpsertScheduledTaskInput {
   title?: string;
   content: string;
   mode: ScheduledTaskMode;
+  origin?: "explicit" | "proactive";
   polishWithAi?: boolean;
   targetThreadId: string;
   targetLabel?: string;
@@ -398,6 +401,10 @@ export interface ScheduledTasksConfig {
   enabled: boolean;
   /** Allow Friend-role contacts to set one-shot reminders for themselves (default true) */
   allowFriendReminders: boolean;
+  /** Auto-capture clear-time important plans from Owner chat for thoughtful advance reminders (default true) */
+  proactiveCaptureOwner?: boolean;
+  /** Auto-capture major plans from Friend chat for warm human-like check-ins (default true) */
+  proactiveCaptureFriend?: boolean;
   /** Max active reminders a single Friend thread can hold simultaneously (default 5) */
   maxFriendRemindersPerThread: number;
   /** Missed-run grace window in minutes on app startup/wake (default 15) */

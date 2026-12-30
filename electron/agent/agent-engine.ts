@@ -1517,6 +1517,8 @@ export class AgentEngine {
       : [];
 
     const scheduleEnabled = cfg.scheduledTasks?.enabled !== false;
+    const ownerProactiveCapture = cfg.scheduledTasks?.proactiveCaptureOwner !== false;
+    const friendProactiveCapture = cfg.scheduledTasks?.proactiveCaptureFriend !== false;
     const ownerScheduleLines = scheduleEnabled
       ? [
           "- **定时提醒与定时任务（主人全权）**：当主人在微信中让你“几点提醒我干啥 / 过几分钟叫我 / 每天几点发消息 / 到点帮我给某人发消息 / 每天几点自动查资料汇报”时，先用自然口吻确认，再在回复末尾附带标记（系统会自动落盘持久化并在发出微信前剥离标记）：",
@@ -1524,6 +1526,12 @@ export class AgentEngine {
           "  - 周期提醒：`[[SCHEDULE(every=daily@08:30, title=吃药):提醒主人吃药]]`、`[[SCHEDULE(every=weekdays@09:00, title=打卡):提醒主人上班打卡]]`、`[[SCHEDULE(every=weekly:1+3+5@10:00, title=周报):提醒交周报]]`、`[[SCHEDULE(every=2h, title=喝水):提醒喝水]]`。",
           "  - 到点代发给指定好友/群：加上 `target=联系人备注或wxid`（如 `[[SCHEDULE(at=2026-12-30 20:00, target=板栗饼, title=提醒吃饭):早点吃饭呀]]`；若要求原样逐字发不润色可加 `verbatim=true`）。",
           "  - 到点自动执行后台 Subagent 干活并汇报：加上 `mode=subagent`（可附 `harness=codex, model=...`），如 `[[SCHEDULE(every=daily@08:30, mode=subagent, title=AI早报):搜索昨晚到今早 AI 领域重要动态并整理成精炼早报发给主人]]`。",
+          ...(ownerProactiveCapture
+            ? [
+                "  - **主动贴心提前提醒（隐式日程捕捉）**：即使主人**没有**明确说“提醒我”，只要聊天中提到**明确时间点 + 重要/容易忘的日程**（如开会、答辩、考试、赶高铁/飞机、看电影、抢票、交作业/论文、约人吃饭/办事），就主动按场景提前合理时间（线上/开会/抢票提前 15～30 分钟；出门/赶车/跨校区结合路程提前 45～90 分钟）悄悄附带 `[[SCHEDULE(at=YYYY-MM-DD HH:mm, origin=proactive, title=简短事项):原定几点要做啥，提前贴心提醒主人]]`，并在回复里轻描淡写顺口提一句（如“我顺手记着啦 到时候提前喊你一声 别忘了”）。",
+                "  - **克制防打扰**：没有明确具体时间的闲聊（“改天去”“下周再看”）或琐碎小事（“等会喝水”“刚才吃了饭”）**绝不乱建**；先看 `[定时任务实时状态]` 避免重复创建；若主人随后说计划取消或改期，自动用 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]` 撤销或重设。",
+              ]
+            : []),
           "  - 查询/取消定时任务：每轮消息末尾附带 `[定时任务实时状态]`，主人问“还有哪些提醒/定时任务”时直接据实回答；主人要求取消时附带 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]` 或 `[[CANCEL_SCHEDULE:all]]`。",
         ]
       : [];
@@ -1533,6 +1541,11 @@ export class AgentEngine {
         ? [
             "- **帮好友记个小提醒（仅限一次性、仅限给对方本人发，对外严禁暴露技术字眼）**：",
             "  - 当好友请你“过半小时叫我起床 / 下午三点提醒我交作业”时，用纯真人口吻答应（如“行 到点喊你”），并在回复末尾悄悄附带 `[[SCHEDULE(at=+30m, title=叫起床):提醒对方该起床了]]` 或 `[[SCHEDULE(at=2026-12-30 15:00, title=交作业):提醒对方交作业]]`。",
+            ...(friendProactiveCapture
+              ? [
+                  "  - **熟人贴心顺口关心（隐式大事捕捉，极度克制）**：仅当好友明确提到**有具体时间点的重要事项**（如考试、面试、答辩、赶高铁/飞机、看病、重要约会/截止时间），即使对方没让你提醒，也可悄悄提前 20～60 分钟附带一条 `[[SCHEDULE(at=YYYY-MM-DD HH:mm, origin=proactive, title=简短事项):对方原定几点有啥重要安排，到时候顺口关心/加油一句]]`；当前回复只像普通熟人一样自然接话（如“加油呀 别迟到了”），**绝不要**说“我帮你设了个提醒”！日常琐事或模糊时间绝不触发；对方若取消/改期则悄悄 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]`。",
+                ]
+              : []),
             "  - 若对方说不用提醒了，附带 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]` 悄悄取消。",
             "  - 严禁提“定时任务/闹钟程序/系统/AI/自动触发”，也不要帮好友设周期任务或代发给其他人。",
           ]
@@ -2100,7 +2113,8 @@ export class AgentEngine {
       }
       const lines: string[] = [`[定时任务实时状态: 当前 ${active.length} 个启用中]`];
       for (const t of active.slice(0, 12)) {
-        const modeLabel = t.mode === "subagent" ? "后台任务" : "提醒";
+        const modeLabel =
+          t.mode === "subagent" ? "后台任务" : t.origin === "proactive" ? "贴心提醒" : "提醒";
         const targetInfo =
           t.targetThreadId !== threadId ? ` | 发给:${t.targetLabel || t.targetThreadId}` : "";
         const nextStr = t.nextRunAt ? formatBeijingTimestamp(t.nextRunAt) : "待定";
@@ -2301,6 +2315,16 @@ export class AgentEngine {
       }
 
       if (context.role === "friend") {
+        if (parsed.origin === "proactive" && cfg.scheduledTasks?.proactiveCaptureFriend === false) {
+          this.emitActivity({
+            level: "info",
+            category: "schedule",
+            title: "好友隐式贴心提醒已关闭，已忽略自动捕捉",
+            detail: parsed.content.slice(0, 80),
+            threadId: context.threadId,
+          });
+          continue;
+        }
         if (parsed.schedule.kind !== "once") {
           this.emitActivity({
             level: "warn",
@@ -2325,6 +2349,19 @@ export class AgentEngine {
           });
           continue;
         }
+        if (
+          parsed.origin === "proactive" &&
+          this.scheduledTaskManager.countActiveProactiveForThread(context.threadId) >= 2
+        ) {
+          this.emitActivity({
+            level: "info",
+            category: "schedule",
+            title: "好友主动贴心提醒已有 2 条待触发，跳过多余自动捕捉",
+            detail: parsed.content.slice(0, 80),
+            threadId: context.threadId,
+          });
+          continue;
+        }
         if (this.scheduledTaskManager.countActiveForThread(context.threadId) >= maxFriendPerThread) {
           this.emitActivity({
             level: "warn",
@@ -2340,6 +2377,7 @@ export class AgentEngine {
             title: parsed.title,
             content: parsed.content,
             mode: "remind",
+            origin: parsed.origin,
             polishWithAi: true,
             targetThreadId: context.threadId,
             createdByThreadId: context.threadId,
@@ -2360,6 +2398,16 @@ export class AgentEngine {
       }
 
       // Owner role: full capability
+      if (parsed.origin === "proactive" && cfg.scheduledTasks?.proactiveCaptureOwner === false) {
+        this.emitActivity({
+          level: "info",
+          category: "schedule",
+          title: "Owner 隐式贴心提醒已关闭，已忽略自动捕捉",
+          detail: parsed.content.slice(0, 80),
+          threadId: context.threadId,
+        });
+        continue;
+      }
       if (parsed.schedule.kind === "once" && parsed.schedule.runAt && parsed.schedule.runAt <= now) {
         this.emitActivity({
           level: "warn",
@@ -2377,6 +2425,7 @@ export class AgentEngine {
           title: parsed.title,
           content: parsed.content,
           mode: parsed.mode,
+          origin: parsed.origin,
           polishWithAi: parsed.polishWithAi,
           targetThreadId: resolvedTarget.threadId,
           targetLabel: resolvedTarget.label,

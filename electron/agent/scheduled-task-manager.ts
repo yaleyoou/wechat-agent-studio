@@ -315,6 +315,7 @@ export function formatScheduleLabel(schedule: ScheduledTaskSchedule): string {
 export interface ParsedScheduleDirective {
   schedule: ScheduledTaskSchedule;
   mode: ScheduledTaskMode;
+  origin: "explicit" | "proactive";
   polishWithAi: boolean;
   title?: string;
   target?: string;
@@ -432,6 +433,15 @@ export function parseScheduleDirectiveSpec(
   const rawMode = (kv.mode || "remind").toLowerCase();
   const mode: ScheduledTaskMode =
     rawMode === "subagent" || rawMode === "agent" || rawMode === "task" ? "subagent" : "remind";
+  const rawOrigin = (kv.origin || kv.source || "").toLowerCase();
+  const origin: "explicit" | "proactive" =
+    rawOrigin === "proactive" ||
+    rawOrigin === "auto" ||
+    rawOrigin === "care" ||
+    kv.proactive?.toLowerCase() === "true" ||
+    kv.auto?.toLowerCase() === "true"
+      ? "proactive"
+      : "explicit";
   const verbatim = kv.verbatim?.toLowerCase() === "true" || kv.polish?.toLowerCase() === "false";
   const rawHarness = (kv.harness || "").toLowerCase();
   const harness: HarnessId | undefined =
@@ -442,6 +452,7 @@ export function parseScheduleDirectiveSpec(
   return {
     schedule,
     mode,
+    origin,
     polishWithAi: !verbatim,
     ...(kv.title ? { title: kv.title.slice(0, 60) } : {}),
     ...(kv.target || kv.to ? { target: (kv.target || kv.to).trim() } : {}),
@@ -581,6 +592,55 @@ export class ScheduledTaskManager {
     ).length;
   }
 
+  countActiveProactiveForThread(threadId: string): number {
+    return this.tasks.filter(
+      (t) =>
+        t.enabled &&
+        t.status === "active" &&
+        t.targetThreadId === threadId &&
+        t.origin === "proactive"
+    ).length;
+  }
+
+  private findNearbyDuplicateProactive(
+    targetThreadId: string,
+    title: string,
+    content: string,
+    nextRunAt: number | null
+  ): number {
+    if (!nextRunAt) return -1;
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[\s\p{P}\p{S}]+/gu, "")
+        .replace(/(?:提醒|主人|对方|准备|一下|记得|别忘|提前|贴心)/g, "");
+    const nTitle = norm(title);
+    const nContent = norm(content);
+    const windowMs = 90 * 60_000;
+    return this.tasks.findIndex((t) => {
+      if (!t.enabled || t.status !== "active") return false;
+      if (t.targetThreadId !== targetThreadId || !t.nextRunAt) return false;
+      if (Math.abs(t.nextRunAt - nextRunAt) > windowMs) return false;
+      const tTitle = norm(t.title);
+      const tContent = norm(t.content);
+      if (nTitle.length >= 2 && tTitle.length >= 2) {
+        if (nTitle === tTitle || nTitle.includes(tTitle) || tTitle.includes(nTitle)) return true;
+      }
+      if (nContent.length >= 4 && tContent.length >= 4) {
+        // Check 2-char CJK/word overlap ratio
+        const grams = new Set<string>();
+        for (let i = 0; i < nContent.length - 1; i++) grams.add(nContent.slice(i, i + 2));
+        let hits = 0;
+        for (let i = 0; i < tContent.length - 1; i++) {
+          if (grams.has(tContent.slice(i, i + 2))) hits++;
+        }
+        const denom = Math.max(1, Math.min(nContent.length - 1, tContent.length - 1));
+        if (hits / denom >= 0.45) return true;
+      }
+      return false;
+    });
+  }
+
   async upsertTask(input: UpsertScheduledTaskInput): Promise<ScheduledTask> {
     const now = Date.now();
     const content = String(input.content || "").trim();
@@ -622,7 +682,11 @@ export class ScheduledTaskManager {
       (input.title || "").trim() ||
       (content.length > 26 ? `${content.slice(0, 26)}…` : content);
 
-    const existingIdx = input.id ? this.tasks.findIndex((t) => t.id === input.id) : -1;
+    const origin: "explicit" | "proactive" = input.origin === "proactive" ? "proactive" : "explicit";
+    let existingIdx = input.id ? this.tasks.findIndex((t) => t.id === input.id) : -1;
+    if (existingIdx < 0 && origin === "proactive") {
+      existingIdx = this.findNearbyDuplicateProactive(targetThreadId, title, content, nextRunAt);
+    }
     const existing = existingIdx >= 0 ? this.tasks[existingIdx] : null;
 
     const record: ScheduledTask = {
@@ -630,6 +694,7 @@ export class ScheduledTaskManager {
       title,
       content,
       mode: input.mode === "subagent" ? "subagent" : "remind",
+      origin: existing?.origin === "explicit" && !input.id ? "explicit" : origin,
       polishWithAi:
         input.mode === "subagent" ? false : input.polishWithAi !== false,
       targetThreadId,
@@ -660,7 +725,7 @@ export class ScheduledTaskManager {
     this.emitActivity({
       level: "success",
       category: "schedule",
-      title: `${existing ? "已更新" : "已创建"}定时${record.mode === "subagent" ? "后台任务" : "提醒"}：${record.title}`,
+      title: `${existing ? "已更新" : "已创建"}${record.origin === "proactive" ? "贴心主动" : "定时"}${record.mode === "subagent" ? "后台任务" : "提醒"}：${record.title}`,
       detail: `目标 ${record.targetLabel || record.targetThreadId} · ${formatScheduleLabel(record.schedule)}${record.nextRunAt ? `（下次 ${formatBeijingTimestamp(record.nextRunAt)}）` : ""}`,
       threadId: record.targetThreadId,
     });
@@ -902,21 +967,38 @@ export class ScheduledTaskManager {
             opts.lateMinutes >= 2
               ? `（注：因电脑休眠比原定时间晚了约 ${opts.lateMinutes} 分钟，可轻描淡写提一句。）`
               : "";
+          const isProactive = task.origin === "proactive";
           const prompt =
             targetRole === "owner"
-              ? [
-                  `[系统定时提醒触发]`,
-                  `现在是 ${formatBeijingTimestamp(runAt, true)}（北京时间），主人此前设置的定时提醒到点了${lateHint}`,
-                  `提醒标题：${task.title}`,
-                  `提醒事项：${task.content}`,
-                  `请用平时和主人聊天的自然简洁口吻直接发出这条提醒（1～2 句即可，不要啰嗦，也不要输出任何 [[SCHEDULE...]] 标记）。`,
-                ].join("\n")
-              : [
-                  `[你此前答应对方到点提醒的事项现在到点了]`,
-                  `当前时间：${formatBeijingTimestamp(runAt, true)}（北京时间）${lateHint}`,
-                  `要提醒对方的内容：${task.content}`,
-                  `请完全以你自己（真人 YxY）的日常口语自然发一条微信提醒对方（1～2 句即可）。绝对不要提“定时任务”“提醒系统”“自动触发”“AI”“机器人”，也不要输出任何 [[SCHEDULE...]] 标记。`,
-                ].join("\n");
+              ? isProactive
+                ? [
+                    `[主动贴心提前提醒触发]`,
+                    `现在是 ${formatBeijingTimestamp(runAt, true)}（北京时间）${lateHint}。`,
+                    `你此前在聊天里主动记下主人快到点的这件事，现在该提前贴心提醒一下别忘了：`,
+                    `事项标题：${task.title}`,
+                    `事项详情：${task.content}`,
+                    `请用平时熟人/贴心搭档的自然口语提醒主人（1～2 句，温暖简洁，例如“快到点啦 不是三点有组会嘛 记得准备下别忘了”），不要机械播报，也不要输出任何 [[SCHEDULE...]] 标记。`,
+                  ].join("\n")
+                : [
+                    `[系统定时提醒触发]`,
+                    `现在是 ${formatBeijingTimestamp(runAt, true)}（北京时间），主人此前设置的定时提醒到点了${lateHint}`,
+                    `提醒标题：${task.title}`,
+                    `提醒事项：${task.content}`,
+                    `请用平时和主人聊天的自然简洁口吻直接发出这条提醒（1～2 句即可，不要啰嗦，也不要输出任何 [[SCHEDULE...]] 标记）。`,
+                  ].join("\n")
+              : isProactive
+                ? [
+                    `[你此前聊到对方这个时间点附近有件重要的事，现在顺口关心/提一句]`,
+                    `当前时间：${formatBeijingTimestamp(runAt, true)}（北京时间）${lateHint}`,
+                    `对方之前提到的事：${task.content}`,
+                    `请完全以你自己（真人 YxY）和朋友聊天的自然口语，随口发一句贴心关心或提醒（1～2 句即可，例如“哎你不是两点面试嘛 准备得咋样啦 加油呀”“快到点赶车了吧 身份证充电宝别忘带”）。绝对不要提“提醒任务”“定时”“闹钟”“系统”“自动触发”“AI”“机器人”，也不要输出任何 [[SCHEDULE...]] 标记。`,
+                  ].join("\n")
+                : [
+                    `[你此前答应对方到点提醒的事项现在到点了]`,
+                    `当前时间：${formatBeijingTimestamp(runAt, true)}（北京时间）${lateHint}`,
+                    `要提醒对方的内容：${task.content}`,
+                    `请完全以你自己（真人 YxY）的日常口语自然发一条微信提醒对方（1～2 句即可）。绝对不要提“定时任务”“提醒系统”“自动触发”“AI”“机器人”，也不要输出任何 [[SCHEDULE...]] 标记。`,
+                  ].join("\n");
 
           try {
             const rawReply = await this.callHarnessForThread(task.targetThreadId, prompt, []);

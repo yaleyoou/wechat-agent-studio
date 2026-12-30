@@ -159,6 +159,8 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     scheduledTasks: {
       enabled: true,
       allowFriendReminders: true,
+      proactiveCaptureOwner: true,
+      proactiveCaptureFriend: true,
       maxFriendRemindersPerThread: 5,
       missedGraceMinutes: 15,
     },
