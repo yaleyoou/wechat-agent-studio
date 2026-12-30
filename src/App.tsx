@@ -1,12 +1,14 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, MessageSquare, X } from "lucide-react";
-import type {
-  ActivityEvent,
-  AgentConfig,
-  AppSnapshot,
-  IncomingNotificationPayload,
-  UiSkinId,
-  WeChatChat,
+import {
+  ASSISTANT_THREAD_ID,
+  type ActivityEvent,
+  type AgentConfig,
+  type AppSnapshot,
+  type IncomingNotificationPayload,
+  type PetBoardTab,
+  type UiSkinId,
+  type WeChatChat,
 } from "@shared/types";
 import { UI_SKIN_MAP, applyCustomAccentCssVars, resolveUiSkin } from "./themes";
 import { Sidebar, type NavTab } from "./components/Sidebar";
@@ -21,6 +23,9 @@ const SettingsCenter = lazy(() =>
 
 const WeChatAuthModal = lazy(() =>
   import("./components/WeChatAuthModal").then((m) => ({ default: m.WeChatAuthModal })),
+);
+const AssistantPanel = lazy(() =>
+  import("./components/AssistantPanel").then((m) => ({ default: m.AssistantPanel })),
 );
 const HarnessPanel = lazy(() =>
   import("./components/HarnessPanel").then((m) => ({ default: m.HarnessPanel })),
@@ -524,13 +529,26 @@ export default function App() {
       ? window.studio.onNavigateToThread((threadId: string) => {
           const clean = (threadId || "").trim();
           if (!clean) return;
-          navigateSeqRef.current += 1;
           setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
+          if (clean === ASSISTANT_THREAD_ID) {
+            setActiveTab("assistant");
+            setExternalSelect(null);
+            return;
+          }
+          navigateSeqRef.current += 1;
           setActiveTab("chat");
           setExternalSelect({
             threadId: clean,
             seq: navigateSeqRef.current,
           });
+        })
+      : () => {};
+
+    const offNavigateAssistant = window.studio.onNavigateToAssistant
+      ? window.studio.onNavigateToAssistant(() => {
+          setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
+          setActiveTab("assistant");
+          setExternalSelect(null);
         })
       : () => {};
 
@@ -559,6 +577,7 @@ export default function App() {
       offState();
       offMsg();
       offNavigate();
+      offNavigateAssistant();
       offOpenSubagents();
       offIncomingNotice();
     };
@@ -876,9 +895,17 @@ export default function App() {
   const authModalOpenRef = useRef(authModalOpen);
   authModalOpenRef.current = authModalOpen;
 
-  // Global keyboard shortcuts: ⌘K Command Palette, ⌘, Settings Center & ⌘1..⌘6 Tab Navigation
+  // Global keyboard shortcuts: ⌘K Command Palette, ⌘, Settings Center & ⌘1..⌘7 Tab Navigation
   useEffect(() => {
-    const TAB_ORDER: NavTab[] = ["chat", "harness", "memory", "automation", "stickers", "logs"];
+    const TAB_ORDER: NavTab[] = [
+      "chat",
+      "assistant",
+      "harness",
+      "memory",
+      "automation",
+      "stickers",
+      "logs",
+    ];
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
@@ -900,7 +927,7 @@ export default function App() {
         );
         return;
       }
-      if (key >= "1" && key <= "6") {
+      if (key >= "1" && key <= "7") {
         const idx = Number(key) - 1;
         const target = TAB_ORDER[idx];
         if (target) {
@@ -1075,6 +1102,7 @@ export default function App() {
           agentState={snapshot.agentState}
           providers={snapshot.providers}
           unreadTotal={unreadTotal}
+          pendingMemoCount={(snapshot.memos || []).filter((m) => !m.done).length}
           stickerCount={snapshot.stickers.length}
           errorLogCount={errorLogCount}
           memoryDirty={memoryDirty}
@@ -1137,6 +1165,32 @@ export default function App() {
                   </div>
                 }
               >
+                {activeTab === "assistant" && (
+                  <AssistantPanel
+                    agentConfig={snapshot.agentConfig}
+                    agentState={snapshot.agentState}
+                    providers={snapshot.providers}
+                    messages={snapshot.assistantMessages || []}
+                    memos={snapshot.memos || []}
+                    scheduledTasks={snapshot.scheduledTasks || []}
+                    petFocusTimer={snapshot.petFocusTimer}
+                    petBoardState={snapshot.petBoardState}
+                    onUpdateAgentConfig={handleUpdateAgentConfig}
+                    onOpenSubagentDrawer={handleOpenSubagentDrawer}
+                    onOpenPetBoard={async (opts?: {
+                      tab?: PetBoardTab;
+                      pinned?: boolean;
+                      toggle?: boolean;
+                    }) => {
+                      await window.studio?.openPetBoard?.(opts);
+                    }}
+                    onStartPetTimer={async (mins, lbl) => {
+                      await handleStartPetFocusTimer(mins, lbl);
+                    }}
+                    onNotify={notify}
+                  />
+                )}
+
                 {activeTab === "harness" && (
                   <HarnessPanel
                     initialSubTab={harnessTarget.subTab}
@@ -1158,6 +1212,11 @@ export default function App() {
                     initialPersonThreadId={pendingMemoryThreadId}
                     onClearInitialPersonThread={() => setPendingMemoryThreadId(null)}
                     onJumpToThread={(tid) => {
+                      if (tid === ASSISTANT_THREAD_ID) {
+                        setActiveTab("assistant");
+                        setExternalSelect(null);
+                        return;
+                      }
                       navigateSeqRef.current += 1;
                       setActiveTab("chat");
                       setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
@@ -1177,6 +1236,11 @@ export default function App() {
                     onUpdateAgentConfig={handleUpdateAgentConfig}
                     onOpenSettings={openSettingsSection}
                     onJumpToThread={(tid) => {
+                      if (tid === ASSISTANT_THREAD_ID) {
+                        setActiveTab("assistant");
+                        setExternalSelect(null);
+                        return;
+                      }
                       navigateSeqRef.current += 1;
                       setActiveTab("chat");
                       setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
@@ -1204,6 +1268,11 @@ export default function App() {
                     onNotify={notify}
                     onClearView={handleClearLogView}
                     onJumpToThread={(tid) => {
+                      if (tid === ASSISTANT_THREAD_ID) {
+                        setActiveTab("assistant");
+                        setExternalSelect(null);
+                        return;
+                      }
                       navigateSeqRef.current += 1;
                       setActiveTab("chat");
                       setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
@@ -1259,6 +1328,7 @@ export default function App() {
         onToggleDesktopPet={handleToggleDesktopPet}
         onPreviewPetReminder={() => void handlePreviewPetReminder()}
         onStartPetFocusTimer={(mins, lbl) => void handleStartPetFocusTimer(mins, lbl)}
+        onOpenPetBoard={(opts) => void window.studio?.openPetBoard?.(opts)}
         onSelectSkin={handleSelectSkin}
       />
 

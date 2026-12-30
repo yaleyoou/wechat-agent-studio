@@ -1,0 +1,405 @@
+import crypto from "node:crypto";
+import path from "node:path";
+import type { ActivityEvent, MemoColor, MemoNote, UpsertMemoInput } from "../../shared/types.js";
+import { createActivityEvent, loadJsonFile, saveJsonAtomic } from "./memory-manager.js";
+import { parseBeijingDateTime, parseDurationToMs } from "./scheduled-task-manager.js";
+
+const MAX_STORED_MEMOS = 200;
+const VALID_COLORS = new Set<MemoColor>(["default", "amber", "sky", "emerald", "rose", "violet"]);
+
+export function normalizeMemoColor(raw?: string | null): MemoColor {
+  const c = (raw || "").trim().toLowerCase() as MemoColor;
+  return VALID_COLORS.has(c) ? c : "default";
+}
+
+export interface ParsedMemoDirective {
+  title: string;
+  content: string;
+  remindAt: number | null;
+  color: MemoColor;
+  pinned: boolean;
+}
+
+/**
+ * Parses `[[MEMO_ADD(title=..., at=+30m|2026-12-31 15:00, color=amber, pinned=true):详情]]`
+ */
+export function parseMemoDirectiveSpec(
+  rawSpec: string | undefined,
+  rawBody: string,
+  nowMs = Date.now()
+): ParsedMemoDirective | null {
+  const body = (rawBody || "").trim();
+  const spec = (rawSpec || "").trim();
+  let title = "";
+  let atRaw = "";
+  let color: MemoColor = "default";
+  let pinned = false;
+
+  if (spec) {
+    const parts = spec
+      .split(/[,;，；]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const part of parts) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) {
+        if (!title) title = part.replace(/^["']|["']$/g, "");
+        continue;
+      }
+      const key = part.slice(0, eq).trim().toLowerCase();
+      const val = part
+        .slice(eq + 1)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+      if (!val) continue;
+      if (key === "title" || key === "t" || key === "name") {
+        title = val;
+      } else if (key === "at" || key === "remind" || key === "time" || key === "due") {
+        atRaw = val;
+      } else if (key === "color" || key === "c") {
+        color = normalizeMemoColor(val);
+      } else if (key === "pinned" || key === "pin") {
+        pinned = /^(true|1|yes|y)$/i.test(val);
+      }
+    }
+  }
+
+  let remindAt: number | null = null;
+  if (atRaw) {
+    const trimmedAt = atRaw.trim();
+    if (/^\+/.test(trimmedAt)) {
+      const delta = parseDurationToMs(trimmedAt.slice(1));
+      if (delta && delta > 0) {
+        remindAt = nowMs + delta;
+      }
+    } else {
+      const parsed = parseBeijingDateTime(trimmedAt, nowMs);
+      if (parsed && Number.isFinite(parsed)) {
+        remindAt = parsed;
+      } else {
+        const delta = parseDurationToMs(trimmedAt);
+        if (delta && delta > 0) {
+          remindAt = nowMs + delta;
+        }
+      }
+    }
+  }
+
+  const finalTitle = (title || body.split(/\r?\n/)[0] || "").trim().slice(0, 80);
+  if (!finalTitle) return null;
+  const finalContent = body && body !== finalTitle ? body.slice(0, 2000) : "";
+
+  return {
+    title: finalTitle,
+    content: finalContent,
+    remindAt,
+    color,
+    pinned,
+  };
+}
+
+export interface MemoManagerOptions {
+  storeDir: string;
+  onMemosChanged?: (memos: MemoNote[]) => void;
+  onMemoDue?: (memo: MemoNote) => void;
+  onActivity?: (event: ActivityEvent) => void;
+}
+
+export class MemoManager {
+  private readonly stateFile: string;
+  private readonly onMemosChanged?: (memos: MemoNote[]) => void;
+  private readonly onMemoDue?: (memo: MemoNote) => void;
+  private readonly onActivity?: (event: ActivityEvent) => void;
+
+  private memos: MemoNote[] = [];
+  private timer: NodeJS.Timeout | null = null;
+  private stopped = false;
+
+  constructor(opts: MemoManagerOptions) {
+    this.stateFile = path.join(opts.storeDir, "state", "memos.json");
+    this.onMemosChanged = opts.onMemosChanged;
+    this.onMemoDue = opts.onMemoDue;
+    this.onActivity = opts.onActivity;
+    this.reload();
+  }
+
+  private emitActivity(partial: Omit<ActivityEvent, "id" | "ts">): void {
+    this.onActivity?.(createActivityEvent(partial));
+  }
+
+  reload(): void {
+    const raw = loadJsonFile<MemoNote[]>(this.stateFile, []);
+    this.memos = Array.isArray(raw)
+      ? raw
+          .filter((m) => Boolean(m && typeof m.id === "string" && typeof m.title === "string"))
+          .map((m) => ({
+            id: m.id,
+            title: m.title.trim().slice(0, 120),
+            content: typeof m.content === "string" ? m.content.slice(0, 4000) : "",
+            done: Boolean(m.done),
+            doneAt: typeof m.doneAt === "number" ? m.doneAt : null,
+            pinned: Boolean(m.pinned),
+            color: normalizeMemoColor(m.color),
+            remindAt: typeof m.remindAt === "number" && Number.isFinite(m.remindAt) ? m.remindAt : null,
+            remindedAt:
+              typeof m.remindedAt === "number" && Number.isFinite(m.remindedAt) ? m.remindedAt : null,
+            source: m.source === "assistant" || m.source === "pet" ? m.source : "manual",
+            createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now(),
+            updatedAt: typeof m.updatedAt === "number" ? m.updatedAt : Date.now(),
+          }))
+      : [];
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.scheduleNextTick();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  handleSystemWake(): void {
+    if (this.stopped) return;
+    this.tick();
+    this.scheduleNextTick();
+  }
+
+  private scheduleNextTick(): void {
+    if (this.stopped) return;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const now = Date.now();
+    let nextDelay = 15_000;
+    for (const m of this.memos) {
+      if (m.done || !m.remindAt) continue;
+      if (m.remindedAt && m.remindedAt >= m.remindAt) continue;
+      const diff = m.remindAt - now;
+      if (diff <= 0) {
+        nextDelay = 500;
+        break;
+      }
+      if (diff < nextDelay) {
+        nextDelay = Math.max(500, diff + 100);
+      }
+    }
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.tick();
+      this.scheduleNextTick();
+    }, nextDelay);
+    this.timer.unref?.();
+  }
+
+  private persistAndNotify(): void {
+    if (this.memos.length > MAX_STORED_MEMOS) {
+      const pending = this.memos.filter((m) => !m.done);
+      const completed = this.memos
+        .filter((m) => m.done)
+        .sort((a, b) => (b.doneAt || b.updatedAt) - (a.doneAt || a.updatedAt))
+        .slice(0, Math.max(20, MAX_STORED_MEMOS - pending.length));
+      this.memos = [...pending, ...completed];
+    }
+    const sorted = this.listMemos();
+    this.onMemosChanged?.(sorted);
+    saveJsonAtomic(this.stateFile, this.memos).catch((err) => {
+      this.emitActivity({
+        level: "warn",
+        category: "schedule",
+        title: "保存便签列表失败",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    });
+    this.scheduleNextTick();
+  }
+
+  listMemos(): MemoNote[] {
+    return [...this.memos].sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      if (!a.done) {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        const aRem = a.remindAt ?? Number.MAX_SAFE_INTEGER;
+        const bRem = b.remindAt ?? Number.MAX_SAFE_INTEGER;
+        if (aRem !== bRem) return aRem - bRem;
+        return b.updatedAt - a.updatedAt;
+      }
+      return (b.doneAt || b.updatedAt) - (a.doneAt || a.updatedAt);
+    });
+  }
+
+  getMemo(id: string): MemoNote | null {
+    return this.memos.find((m) => m.id === id) || null;
+  }
+
+  upsertMemo(input: UpsertMemoInput): MemoNote {
+    const now = Date.now();
+    const title = (input.title || "").trim().slice(0, 120);
+    if (!title) {
+      throw new Error("便签标题不能为空");
+    }
+    const content = (input.content || "").trim().slice(0, 4000);
+    const remindAt =
+      typeof input.remindAt === "number" && Number.isFinite(input.remindAt) && input.remindAt > 0
+        ? Math.floor(input.remindAt)
+        : null;
+
+    if (input.id) {
+      const existing = this.memos.find((m) => m.id === input.id);
+      if (existing) {
+        const remindChanged = existing.remindAt !== remindAt;
+        existing.title = title;
+        if (input.content !== undefined) existing.content = content;
+        if (typeof input.done === "boolean") {
+          existing.done = input.done;
+          existing.doneAt = input.done ? now : null;
+        }
+        if (typeof input.pinned === "boolean") existing.pinned = input.pinned;
+        if (input.color !== undefined) existing.color = normalizeMemoColor(input.color);
+        if (input.remindAt !== undefined) {
+          existing.remindAt = remindAt;
+          if (remindChanged) existing.remindedAt = null;
+        }
+        existing.updatedAt = now;
+        this.persistAndNotify();
+        return { ...existing };
+      }
+    }
+
+    const created: MemoNote = {
+      id: `memo-${crypto.randomBytes(4).toString("hex")}`,
+      title,
+      content,
+      done: Boolean(input.done),
+      doneAt: input.done ? now : null,
+      pinned: Boolean(input.pinned),
+      color: normalizeMemoColor(input.color),
+      remindAt,
+      remindedAt: null,
+      source: input.source || "manual",
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.memos.unshift(created);
+    this.persistAndNotify();
+    return { ...created };
+  }
+
+  toggleDone(id: string, done?: boolean): MemoNote | null {
+    const target = this.memos.find((m) => m.id === id);
+    if (!target) return null;
+    const now = Date.now();
+    const nextDone = typeof done === "boolean" ? done : !target.done;
+    target.done = nextDone;
+    target.doneAt = nextDone ? now : null;
+    target.updatedAt = now;
+    this.persistAndNotify();
+    return { ...target };
+  }
+
+  snoozeMemo(id: string, minutes: number): MemoNote | null {
+    const target = this.memos.find((m) => m.id === id);
+    if (!target) return null;
+    const clampedMin = Math.max(1, Math.min(24 * 60, Math.round(minutes || 10)));
+    const now = Date.now();
+    target.done = false;
+    target.doneAt = null;
+    target.remindAt = now + clampedMin * 60_000;
+    target.remindedAt = null;
+    target.updatedAt = now;
+    this.persistAndNotify();
+    return { ...target };
+  }
+
+  deleteMemo(id: string): boolean {
+    const before = this.memos.length;
+    this.memos = this.memos.filter((m) => m.id !== id);
+    if (this.memos.length === before) return false;
+    this.persistAndNotify();
+    return true;
+  }
+
+  private matchByQuery(query: string, includeDone = false): MemoNote[] {
+    const q = (query || "").trim().toLowerCase();
+    if (!q) return [];
+    const exact = this.memos.find((m) => m.id.toLowerCase() === q);
+    if (exact) return [exact];
+    return this.memos.filter((m) => {
+      if (!includeDone && m.done) return false;
+      const hay = `${m.title} ${m.content}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  completeByQuery(query: string): MemoNote[] {
+    const matches = this.matchByQuery(query, false);
+    if (!matches.length) return [];
+    const now = Date.now();
+    for (const m of matches) {
+      m.done = true;
+      m.doneAt = now;
+      m.updatedAt = now;
+    }
+    this.persistAndNotify();
+    return matches.map((m) => ({ ...m }));
+  }
+
+  deleteByQuery(query: string): MemoNote[] {
+    const matches = this.matchByQuery(query, true);
+    if (!matches.length) return [];
+    const ids = new Set(matches.map((m) => m.id));
+    this.memos = this.memos.filter((m) => !ids.has(m.id));
+    this.persistAndNotify();
+    return matches.map((m) => ({ ...m }));
+  }
+
+  /**
+   * Fires any pending memos whose `remindAt <= now` and have not yet been reminded.
+   * Uses a 4-hour wake grace window so waking Mac still delivers missed-while-asleep alerts,
+   * while skipping ancient reminders silently so stale backlog never floods on startup.
+   */
+  tick(nowMs = Date.now()): MemoNote[] {
+    const graceMs = 4 * 60 * 60_000;
+    const fired: MemoNote[] = [];
+    let mutated = false;
+
+    for (const m of this.memos) {
+      if (m.done || !m.remindAt) continue;
+      if (m.remindedAt && m.remindedAt >= m.remindAt) continue;
+      if (m.remindAt > nowMs) continue;
+
+      const lateMs = nowMs - m.remindAt;
+      m.remindedAt = nowMs;
+      m.updatedAt = nowMs;
+      mutated = true;
+
+      if (lateMs <= graceMs) {
+        fired.push({ ...m });
+      }
+    }
+
+    if (mutated) {
+      this.persistAndNotify();
+    }
+
+    for (const memo of fired) {
+      this.emitActivity({
+        level: "info",
+        category: "schedule",
+        title: `便签提醒到点：${memo.title}`,
+        detail: memo.content || undefined,
+      });
+      try {
+        this.onMemoDue?.(memo);
+      } catch {
+        // non-fatal callback error
+      }
+    }
+    return fired;
+  }
+}

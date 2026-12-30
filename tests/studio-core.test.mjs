@@ -37,7 +37,9 @@ import {
   sanitizeSearchCitationsAndUrls,
   scanControlDirectives,
 } from "../dist-electron/electron/agent/persona-guard.js";
-import { MemoryManager, randomInRange } from "../dist-electron/electron/agent/memory-manager.js";
+import { MemoryManager, randomInRange, resolveThreadRole } from "../dist-electron/electron/agent/memory-manager.js";
+import { MemoManager, parseMemoDirectiveSpec } from "../dist-electron/electron/agent/memo-manager.js";
+import { ASSISTANT_THREAD_ID } from "../dist-electron/shared/types.js";
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `was-test-${prefix}-`));
@@ -1270,6 +1272,128 @@ test("Pinned facts survive cap eviction, smart memory model routing auto-downgra
       },
     });
     assert.equal(cleared.memoryAutomation?.memoryModel, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MemoManager reminders, directive parsing, __assistant__ Owner role, and offline local scheduled tasks", async () => {
+  const dir = makeTempDir("memo-assistant");
+  try {
+    // 1. __assistant__ always resolves to owner regardless of threadRoles
+    assert.equal(resolveThreadRole({ threadRoles: {} }, ASSISTANT_THREAD_ID), "owner");
+
+    // 2. parseMemoDirectiveSpec & scanControlDirectives handle relative/absolute time, color, pin
+    const baseNow = Date.UTC(2026, 11, 30, 12, 0, 0); // 2026-12-30 20:00 Beijing
+    const rel = parseMemoDirectiveSpec("title=关火, at=+30m, color=amber, pinned=true", "记得关炖汤火", baseNow);
+    assert.ok(rel);
+    assert.equal(rel.title, "关火");
+    assert.equal(rel.content, "记得关炖汤火");
+    assert.equal(rel.color, "amber");
+    assert.equal(rel.pinned, true);
+    assert.equal(rel.remindAt, baseNow + 30 * 60_000);
+
+    const scanned = scanControlDirectives(
+      "好嘞记好啦 [[MEMO_ADD(title=交PPT, at=+15m, color=sky):发给导师]] [[MEMO_DONE:买猫粮]]"
+    );
+    assert.equal(scanned.length, 2);
+    assert.equal(scanned[0].tag, "MEMO_ADD");
+    assert.equal(scanned[1].tag, "MEMO_DONE");
+
+    // 3. MemoManager due firing once, snooze reset, and keyword complete/delete
+    const dueEvents = [];
+    const mm = new MemoManager({
+      storeDir: dir,
+      onMemoDue: (m) => dueEvents.push(m),
+    });
+    const m1 = mm.upsertMemo({
+      title: "提交论文终稿",
+      content: "发邮件给导师",
+      remindAt: baseNow - 60_000,
+      color: "amber",
+      pinned: true,
+      source: "assistant",
+    });
+    const m2 = mm.upsertMemo({
+      title: "买猫粮",
+      content: "网上补货",
+      source: "manual",
+    });
+    assert.equal(mm.listMemos()[0].id, m1.id);
+
+    const fired1 = mm.tick(baseNow);
+    assert.equal(fired1.length, 1);
+    assert.equal(dueEvents.length, 1);
+    assert.equal(dueEvents[0].title, "提交论文终稿");
+
+    // Second tick must NOT double-fire
+    const fired2 = mm.tick(baseNow + 5_000);
+    assert.equal(fired2.length, 0);
+
+    // Snoozing re-arms reminder for future tick
+    const snoozed = mm.snoozeMemo(m1.id, 10);
+    assert.ok(snoozed && snoozed.remindAt > Date.now() + 8 * 60_000);
+    assert.equal(snoozed.remindedAt, null);
+
+    // Keyword completion & deletion
+    const completed = mm.completeByQuery("猫粮");
+    assert.equal(completed.length, 1);
+    assert.equal(mm.getMemo(m2.id)?.done, true);
+    assert.equal(mm.deleteByQuery(m2.id).length, 1);
+    assert.equal(mm.getMemo(m2.id), null);
+
+    // 4. ScheduledTaskManager executes __assistant__ tasks even when WeChat hubManager is offline!
+    const sentTo = [];
+    const stm = new ScheduledTaskManager({
+      storeDir: dir,
+      hubManager: {
+        getClient: () => null,
+        getActiveAccountId: () => null,
+      },
+      getConfig: () => ({
+        scheduledTasks: { enabled: true, missedGraceMinutes: 15 },
+      }),
+      getChatLabel: async (tid) => tid,
+      enqueueThread: async (_tid, fn) => fn(),
+      callHarnessForThread: async () => "到点啦",
+      parseOutgoingActions: (raw) => [{ kind: "text", text: raw }],
+      sendActions: async (tid, _seed, actions) => {
+        sentTo.push({ tid, text: actions[0]?.text });
+      },
+      dispatchSubagent: async () => ({ ok: true }),
+    });
+
+    const localTask = await stm.upsertTask({
+      title: "喝水提醒",
+      content: "起来喝口水",
+      mode: "remind",
+      polishWithAi: false,
+      targetThreadId: ASSISTANT_THREAD_ID,
+      targetLabel: "个人助手（本机桌面）",
+      createdByThreadId: ASSISTANT_THREAD_ID,
+      createdByRole: "owner",
+      schedule: { kind: "once", runAt: Date.now() - 2_000 },
+      enabled: true,
+    });
+    await stm.upsertTask({
+      title: "微信好友提醒",
+      content: "发给微信好友",
+      mode: "remind",
+      polishWithAi: false,
+      targetThreadId: "wxid_friend_offline",
+      targetLabel: "好友",
+      createdByThreadId: "wxid_owner",
+      createdByRole: "owner",
+      schedule: { kind: "once", runAt: Date.now() - 2_000 },
+      enabled: true,
+    });
+
+    await stm.tick({ localOnly: true });
+    // Wait briefly for async executeTask fire-and-forget
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(sentTo.length, 1);
+    assert.equal(sentTo[0].tid, ASSISTANT_THREAD_ID);
+    assert.equal(stm.getTask(localTask.id)?.status, "completed");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

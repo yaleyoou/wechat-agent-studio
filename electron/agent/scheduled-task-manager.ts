@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type {
-  ActivityEvent,
-  AgentConfig,
-  HarnessId,
-  ScheduledTask,
-  ScheduledTaskMode,
-  ScheduledTaskSchedule,
-  ThreadRole,
-  UpsertScheduledTaskInput,
+import {
+  ASSISTANT_THREAD_ID,
+  type ActivityEvent,
+  type AgentConfig,
+  type HarnessId,
+  type ScheduledTask,
+  type ScheduledTaskMode,
+  type ScheduledTaskSchedule,
+  type ThreadRole,
+  type UpsertScheduledTaskInput,
 } from "../../shared/types.js";
 import type { IHubManager } from "../wechat/interface.js";
 import {
@@ -864,12 +865,12 @@ export class ScheduledTaskManager {
     return Math.max(1_000, Math.min(10_000, earliest - now));
   }
 
-  async tick(): Promise<void> {
+  async tick(opts?: { localOnly?: boolean }): Promise<void> {
     const cfg = this.getConfig();
     if (cfg.scheduledTasks?.enabled === false) return;
     const client = this.hubManager.getClient();
     const accountId = this.hubManager.getActiveAccountId();
-    if (!client || !accountId) return;
+    const wechatOnline = Boolean(client && accountId);
 
     const now = Date.now();
     const graceMs = Math.max(1, Number(cfg.scheduledTasks?.missedGraceMinutes ?? 15)) * 60_000;
@@ -880,6 +881,9 @@ export class ScheduledTaskManager {
       if (!task.enabled || task.status !== "active" || typeof task.nextRunAt !== "number") {
         continue;
       }
+      const isLocalAssistant = task.targetThreadId === ASSISTANT_THREAD_ID;
+      if (opts?.localOnly && !isLocalAssistant) continue;
+      if (!isLocalAssistant && !wechatOnline) continue;
       if (this.runningTaskIds.has(task.id)) continue;
       if (task.nextRunAt > now) continue;
 
@@ -939,9 +943,10 @@ export class ScheduledTaskManager {
     if (this.runningTaskIds.has(task.id)) {
       return { ok: false, error: "该定时任务正在执行中，请稍候" };
     }
+    const isLocalAssistant = task.targetThreadId === ASSISTANT_THREAD_ID;
     const client = this.hubManager.getClient();
     const accountId = this.hubManager.getActiveAccountId();
-    if (!client || !accountId) {
+    if (!isLocalAssistant && (!client || !accountId)) {
       return { ok: false, error: "微信尚未在线，无法发送测试提醒" };
     }
     return this.executeTask(task, { lateMinutes: 0, manual: true });

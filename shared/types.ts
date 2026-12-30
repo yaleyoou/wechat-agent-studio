@@ -694,6 +694,82 @@ export interface AgentRuntimeState {
   startedAt: number | null;
 }
 
+export const ASSISTANT_THREAD_ID = "__assistant__";
+
+export type MemoColor = "default" | "amber" | "sky" | "emerald" | "rose" | "violet";
+
+export interface MemoNote {
+  id: string;
+  title: string;
+  content: string;
+  done: boolean;
+  doneAt?: number | null;
+  pinned: boolean;
+  color: MemoColor;
+  remindAt?: number | null;
+  remindedAt?: number | null;
+  source: "manual" | "assistant" | "pet";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UpsertMemoInput {
+  id?: string;
+  title: string;
+  content?: string;
+  done?: boolean;
+  pinned?: boolean;
+  color?: MemoColor;
+  remindAt?: number | null;
+  source?: "manual" | "assistant" | "pet";
+}
+
+export interface AssistantAttachment {
+  kind: "image" | "file";
+  path: string;
+  name: string;
+  dataUrl?: string;
+}
+
+export interface AssistantActionBadge {
+  kind: "memo" | "timer" | "schedule" | "subagent" | "memory";
+  label: string;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  ts: number;
+  harness?: HarnessId;
+  model?: string;
+  attachments?: AssistantAttachment[];
+  actions?: AssistantActionBadge[];
+  source?: "studio" | "pet" | "schedule" | "subagent" | "memo";
+}
+
+export interface SendAssistantMessageRequest {
+  text: string;
+  attachments?: Array<{ kind: "image" | "file"; path: string; name?: string }>;
+  source?: "studio" | "pet";
+}
+
+export type PetBoardTab = "memos" | "assistant" | "timer";
+
+export interface PetBoardState {
+  visible: boolean;
+  pinned: boolean;
+  alwaysOnTop: boolean;
+  activeTab: PetBoardTab;
+}
+
+export interface DesktopPetFocusTimerSnapshot {
+  active: boolean;
+  label?: string;
+  endAt?: number;
+  durationMinutes?: number;
+}
+
 export interface AppSnapshot {
   hubConfig: HubConfig;
   hubStatus: HubStatus;
@@ -705,6 +781,10 @@ export interface AppSnapshot {
   memoryText: string;
   stickers: StickerEntry[];
   scheduledTasks?: ScheduledTask[];
+  memos?: MemoNote[];
+  assistantMessages?: AssistantMessage[];
+  petFocusTimer?: DesktopPetFocusTimerSnapshot | null;
+  petBoardState?: PetBoardState;
   recentLogs: ActivityEvent[];
 }
 
@@ -917,7 +997,48 @@ export interface StudioApi {
     minutes: number,
     label?: string
   ) => Promise<{ ok: boolean; active: boolean; endAt?: number; label?: string }>;
+  getPetFocusTimer: () => Promise<DesktopPetFocusTimerSnapshot>;
+  openPetBoard: (opts?: {
+    tab?: PetBoardTab;
+    pinned?: boolean;
+    toggle?: boolean;
+  }) => Promise<PetBoardState>;
+  setPetBoardOptions: (patch: {
+    pinned?: boolean;
+    alwaysOnTop?: boolean;
+    visible?: boolean;
+    tab?: PetBoardTab;
+  }) => Promise<PetBoardState>;
   resetDesktopPetPosition: () => Promise<{ ok: boolean }>;
+
+  // Local Full-Access Personal Assistant (independent of WeChat)
+  listAssistantMessages: () => Promise<AssistantMessage[]>;
+  sendAssistantMessage: (req: SendAssistantMessageRequest) => Promise<{
+    ok: boolean;
+    userMessage?: AssistantMessage;
+    replyMessage?: AssistantMessage;
+    error?: string;
+  }>;
+  clearAssistantHistory: () => Promise<{ ok: boolean }>;
+  abortAssistantTurn: () => Promise<{ ok: boolean; aborted: boolean }>;
+  pickAssistantAttachments: () => Promise<{
+    ok: boolean;
+    attachments?: AssistantAttachment[];
+    canceled?: boolean;
+    error?: string;
+  }>;
+  saveAssistantClipboardImage: (
+    dataUrl: string,
+    filename?: string
+  ) => Promise<{ ok: boolean; attachment?: AssistantAttachment; error?: string }>;
+  openLocalFile: (filePath: string, reveal?: boolean) => Promise<{ ok: boolean; error?: string }>;
+
+  // macOS-style Memos & Reminders
+  listMemos: () => Promise<MemoNote[]>;
+  upsertMemo: (input: UpsertMemoInput) => Promise<MemoNote>;
+  toggleMemoDone: (id: string, done?: boolean) => Promise<MemoNote | null>;
+  snoozeMemo: (id: string, minutes: number) => Promise<MemoNote | null>;
+  deleteMemo: (id: string) => Promise<{ ok: boolean }>;
   pickWallpaperImage: (
     filePath?: string
   ) => Promise<{ ok: boolean; file?: string; dataUrl?: string; canceled?: boolean; error?: string }>;
@@ -967,6 +1088,7 @@ export interface StudioApi {
   onStateChanged: (cb: (patch: Partial<AppSnapshot>) => void) => () => void;
   onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) => () => void;
   onNavigateToThread: (cb: (threadId: string) => void) => () => void;
+  onNavigateToAssistant: (cb: () => void) => () => void;
   onOpenSubagentDrawer: (cb: () => void) => () => void;
   onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) => () => void;
 }

@@ -21,26 +21,31 @@ import {
   systemPreferences,
   Tray,
 } from "electron";
-import type {
-  ActivityEvent,
-  AgentConfig,
-  AppSnapshot,
-  CustomDesktopPetItem,
-  DistillStyleRequest,
-  FetchModelsRequest,
-  HarnessDetection,
-  HarnessId,
-  HubConfig,
-  IncomingNotificationPayload,
-  MacPermissionsStatus,
-  MessageFileActionResult,
-  MessageFileInfoResult,
-  ProviderProfile,
-  ScrapeDesktopWeChatRequest,
-  StickerDnsDiagnosticResult,
-  ThreadMemoryEpisode,
-  UpsertScheduledTaskInput,
-  WeChatAccount,
+import {
+  ASSISTANT_THREAD_ID,
+  type ActivityEvent,
+  type AgentConfig,
+  type AppSnapshot,
+  type AssistantAttachment,
+  type CustomDesktopPetItem,
+  type DistillStyleRequest,
+  type FetchModelsRequest,
+  type HarnessDetection,
+  type HarnessId,
+  type HubConfig,
+  type IncomingNotificationPayload,
+  type MacPermissionsStatus,
+  type MessageFileActionResult,
+  type MessageFileInfoResult,
+  type PetBoardTab,
+  type ProviderProfile,
+  type ScrapeDesktopWeChatRequest,
+  type SendAssistantMessageRequest,
+  type StickerDnsDiagnosticResult,
+  type ThreadMemoryEpisode,
+  type UpsertMemoInput,
+  type UpsertScheduledTaskInput,
+  type WeChatAccount,
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
 import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
@@ -49,6 +54,10 @@ import {
   type DesktopPetFocusTimer,
   type DesktopPetPosition,
 } from "./desktop-pet.js";
+import {
+  PetBoardManager,
+  type PersistedPetBoardLayout,
+} from "./desktop-pet-board.js";
 import { ImageGenService, ProviderManager } from "./harness/index.js";
 import { NotificationBanner } from "./notification-banner.js";
 import { AppStore } from "./store/app-store.js";
@@ -67,6 +76,7 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let notificationBanner: NotificationBanner | null = null;
 let desktopPet: DesktopPetManager | null = null;
+let petBoard: PetBoardManager | null = null;
 let isQuitting = false;
 let activeViewState: { tab: string; threadId: string | null } = { tab: "chat", threadId: null };
 let lastSoundAt = 0;
@@ -732,6 +742,18 @@ function syncDesktopPetRuntime(): void {
   });
 }
 
+function syncPetMemoBadges(): void {
+  if (!agentEngine) return;
+  const memos = agentEngine.listMemos();
+  const now = Date.now();
+  const pending = memos.filter((m) => !m.done);
+  const overdue = pending.filter((m) => Boolean(m.remindAt && m.remindAt <= now));
+  void desktopPet?.syncMemoBadge({
+    pendingCount: pending.length,
+    overdueCount: overdue.length,
+  });
+}
+
 function emitState(patch: Partial<AppSnapshot>): void {
   pushToRenderer("studio:stateChanged", patch);
   if (patch.hubStatus || patch.accounts || patch.agentState || patch.agentConfig) {
@@ -749,9 +771,25 @@ function emitState(patch: Partial<AppSnapshot>): void {
     if (desktopPet && nextCfg.desktopPet) {
       void desktopPet.syncConfig(nextCfg.desktopPet, nextCfg.uiSkin);
     }
+    if (petBoard && nextCfg.uiSkin) {
+      petBoard.syncSkin(nextCfg.uiSkin);
+    }
   }
   if (patch.agentState || patch.hubStatus || patch.agentConfig) {
     syncDesktopPetRuntime();
+  }
+  if (patch.memos) {
+    syncPetMemoBadges();
+  }
+  if (
+    patch.memos ||
+    patch.assistantMessages ||
+    patch.scheduledTasks ||
+    patch.agentState ||
+    patch.petFocusTimer ||
+    patch.agentConfig
+  ) {
+    petBoard?.pushSync();
   }
 }
 
@@ -810,6 +848,15 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     memoryText: store.getMemory(),
     stickers: agentEngine.listStickers(),
     scheduledTasks: agentEngine.listScheduledTasks(),
+    memos: agentEngine.listMemos(),
+    assistantMessages: agentEngine.listAssistantMessages(),
+    petFocusTimer: desktopPet?.getFocusTimerSnapshot() ?? { active: false },
+    petBoardState: petBoard?.getState() ?? {
+      visible: false,
+      pinned: false,
+      alwaysOnTop: true,
+      activeTab: "memos",
+    },
     recentLogs: recentLogs.slice(-150),
   };
 }
@@ -2414,11 +2461,167 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle("studio:getPetFocusTimer", async () => {
+    return desktopPet?.getFocusTimerSnapshot() ?? { active: false };
+  });
+
+  ipcMain.handle(
+    "studio:openPetBoard",
+    async (_e, opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => {
+      if (!petBoard) {
+        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "memos" as const };
+      }
+      return petBoard.open(opts);
+    }
+  );
+
+  ipcMain.handle(
+    "studio:setPetBoardOptions",
+    async (
+      _e,
+      patch: { pinned?: boolean; alwaysOnTop?: boolean; visible?: boolean; tab?: PetBoardTab }
+    ) => {
+      if (!petBoard) {
+        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "memos" as const };
+      }
+      return petBoard.setOptions(patch || {});
+    }
+  );
+
   ipcMain.handle("studio:resetDesktopPetPosition", async () => {
     if (desktopPet) {
       await desktopPet.resetPosition();
     }
     return { ok: true };
+  });
+
+  // Local Full-Access Personal Assistant (independent of WeChat)
+  ipcMain.handle("studio:listAssistantMessages", async () => {
+    return agentEngine.listAssistantMessages();
+  });
+
+  ipcMain.handle("studio:sendAssistantMessage", async (_e, req: SendAssistantMessageRequest) => {
+    return agentEngine.sendAssistantMessage(req);
+  });
+
+  ipcMain.handle("studio:clearAssistantHistory", async () => {
+    await agentEngine.clearAssistantHistory();
+    return { ok: true };
+  });
+
+  ipcMain.handle("studio:abortAssistantTurn", async () => {
+    const aborted = agentEngine.abortThreadTurn(ASSISTANT_THREAD_ID);
+    return { ok: true, aborted };
+  });
+
+  ipcMain.handle("studio:pickAssistantAttachments", async () => {
+    const picked = await dialog.showOpenDialog(mainWindow || undefined!, {
+      title: "选择要发给个人助手的图片或文件",
+      properties: ["openFile", "multiSelections"],
+    });
+    if (picked.canceled || !picked.filePaths.length) {
+      return { ok: false, canceled: true };
+    }
+    const attachments: AssistantAttachment[] = [];
+    for (const p of picked.filePaths.slice(0, 6)) {
+      const ext = path.extname(p).toLowerCase();
+      const isImg = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext);
+      let dataUrl: string | undefined;
+      if (isImg) {
+        try {
+          const st = fs.statSync(p);
+          if (st.size > 0 && st.size <= 8 * 1024 * 1024) {
+            const mime =
+              ext === ".png"
+                ? "image/png"
+                : ext === ".webp"
+                  ? "image/webp"
+                  : ext === ".gif"
+                    ? "image/gif"
+                    : "image/jpeg";
+            dataUrl = `data:${mime};base64,${fs.readFileSync(p).toString("base64")}`;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      attachments.push({
+        kind: isImg ? "image" : "file",
+        path: p,
+        name: path.basename(p),
+        ...(dataUrl ? { dataUrl } : {}),
+      });
+    }
+    return { ok: true, attachments };
+  });
+
+  ipcMain.handle(
+    "studio:saveAssistantClipboardImage",
+    async (_e, dataUrl: string, filename?: string) => {
+      try {
+        const match = String(dataUrl || "").match(/^data:(image\/[\w.+-]+);base64,(.+)$/i);
+        if (!match) return { ok: false, error: "无效的剪贴板图片格式" };
+        const mime = match[1].toLowerCase();
+        const ext = mime.includes("png") ? ".png" : mime.includes("webp") ? ".webp" : ".jpg";
+        const dir = path.join(store.workspaceDir, "inbox", "assistant");
+        await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+        const safeName =
+          (filename || `clipboard-${Date.now()}${ext}`).replace(/[^\w.\-\u4e00-\u9fa5]/g, "_");
+        const dest = path.join(dir, `${Date.now()}-${safeName.endsWith(ext) ? safeName : safeName + ext}`);
+        const buf = Buffer.from(match[2], "base64");
+        await fsp.writeFile(dest, buf);
+        return {
+          ok: true,
+          attachment: {
+            kind: "image" as const,
+            path: dest,
+            name: path.basename(dest),
+            dataUrl,
+          },
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle("studio:openLocalFile", async (_e, filePath: string, reveal?: boolean) => {
+    const clean = String(filePath || "").trim();
+    if (!clean || !fs.existsSync(clean)) {
+      return { ok: false, error: "文件不存在" };
+    }
+    try {
+      if (reveal) {
+        shell.showItemInFolder(clean);
+      } else {
+        const err = await shell.openPath(clean);
+        if (err) return { ok: false, error: err };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // macOS-style Memos & Reminders
+  ipcMain.handle("studio:listMemos", async () => {
+    return agentEngine.listMemos();
+  });
+
+  ipcMain.handle("studio:upsertMemo", async (_e, input: UpsertMemoInput) => {
+    return agentEngine.upsertMemo(input);
+  });
+
+  ipcMain.handle("studio:toggleMemoDone", async (_e, id: string, done?: boolean) => {
+    return agentEngine.toggleMemoDone(id, done);
+  });
+
+  ipcMain.handle("studio:snoozeMemo", async (_e, id: string, minutes: number) => {
+    return agentEngine.snoozeMemo(id, minutes);
+  });
+
+  ipcMain.handle("studio:deleteMemo", async (_e, id: string) => {
+    return { ok: agentEngine.deleteMemo(id) };
   });
 
   const pruneOrphanedCustomAssets = (): void => {
@@ -3149,6 +3352,10 @@ async function bootstrapServices(): Promise<void> {
     onMessageCommitted: (payload) => pushToRenderer("studio:messageCommitted", payload),
     onIncomingWhitelisted: (info) => maybeNotifyIncoming(info),
     onTaskTriggered: ({ task, summary }) => {
+      const cfg = store.getAgentConfig();
+      if (task.targetThreadId === ASSISTANT_THREAD_ID && cfg.notificationSound !== false) {
+        playNotificationSound({ force: true });
+      }
       void desktopPet?.notifyReminder({
         title: task.title,
         content: summary || task.content,
@@ -3165,11 +3372,43 @@ async function bootstrapServices(): Promise<void> {
           "info",
           "schedule",
           res.active
-            ? `已通过微信指令开启桌宠倒计时：${res.label}`
-            : "已通过微信指令取消桌宠倒计时"
+            ? `已通过指令开启桌宠倒计时：${res.label}`
+            : "已通过指令取消桌宠倒计时"
         );
       }
     },
+    onMemoDue: (memo) => {
+      const cfg = store.getAgentConfig();
+      if (cfg.notificationSound !== false) {
+        playNotificationSound({ force: true });
+      }
+      syncPetMemoBadges();
+      petBoard?.pushSync();
+      void desktopPet?.notifyMemoDue(memo);
+      if (cfg.desktopPet?.enabled === false && cfg.desktopNotifications !== false) {
+        void getNotificationBanner().show({
+          threadId: "",
+          peerLabel: `📝 便签提醒：${memo.title}`,
+          preview: memo.content || "到点啦，记得处理这条便签～",
+          isGroup: false,
+          whitelisted: true,
+          ts: Date.now(),
+        });
+      }
+    },
+    onAssistantBackgroundReply: (msg) => {
+      const cfg = store.getAgentConfig();
+      if (cfg.notificationSound !== false) {
+        playNotificationSound({ force: true });
+      }
+      void desktopPet?.notifyReminder({
+        title: "个人助手后台任务完成",
+        content: msg.text.slice(0, 140),
+        threadId: ASSISTANT_THREAD_ID,
+        mode: "subagent",
+      });
+    },
+    getPetFocusTimer: () => desktopPet?.getFocusTimerSnapshot() ?? { active: false },
   });
 
   const initialCfg = store.getAgentConfig();
@@ -3241,12 +3480,32 @@ async function bootstrapServices(): Promise<void> {
       }
       emitActivity("success", "schedule", `桌面灵宠专注倒计时结束：${label}`);
     },
+    onFocusTimerChanged: (snap) => {
+      emitState({ petFocusTimer: snap });
+    },
     onOpenMain: () => {
       showAndFocusWindow();
     },
+    onOpenAssistant: () => {
+      showAndFocusWindow();
+      pushWhenReady("studio:navigateToAssistant", null);
+    },
+    onOpenBoard: (opts) => {
+      void petBoard?.open(opts);
+    },
+    onCompleteMemo: (id) => {
+      agentEngine.toggleMemoDone(id, true);
+      syncPetMemoBadges();
+    },
+    onSnoozeMemo: (id, mins) => {
+      agentEngine.snoozeMemo(id, mins);
+      syncPetMemoBadges();
+    },
     onOpenThread: (threadId) => {
       showAndFocusWindow();
-      if (threadId) {
+      if (threadId === ASSISTANT_THREAD_ID) {
+        pushWhenReady("studio:navigateToAssistant", null);
+      } else if (threadId) {
         pushWhenReady("studio:navigateToThread", threadId);
       }
     },
@@ -3272,6 +3531,46 @@ async function bootstrapServices(): Promise<void> {
       emitState({ agentConfig: updated });
     },
   });
+
+  petBoard = new PetBoardManager({
+    initialSkin: initialCfg.uiSkin ?? "obsidian",
+    loadLayout: () =>
+      store.loadStateJson<PersistedPetBoardLayout | null>("pet-board.json", null),
+    saveLayout: (layout) => {
+      store.saveStateJson("pet-board.json", layout);
+    },
+    getAnchorBounds: () => desktopPet?.getBounds() ?? null,
+    buildSyncPayload: () => ({
+      petName: desktopPet?.getDisplayName() ?? "灵宠",
+      memos: agentEngine.listMemos(),
+      scheduledTasks: agentEngine.listScheduledTasks(),
+      assistantMessages: agentEngine.listAssistantMessages(),
+      assistantBusy: agentEngine.getRuntimeState().inFlightThreads.includes(ASSISTANT_THREAD_ID),
+      focusTimer: desktopPet?.getFocusTimerSnapshot() ?? { active: false },
+    }),
+    onStateChanged: (st) => {
+      emitState({ petBoardState: st });
+    },
+    onOpenMainAssistant: () => {
+      showAndFocusWindow();
+      pushWhenReady("studio:navigateToAssistant", null);
+    },
+    onUpsertMemo: (input) => agentEngine.upsertMemo(input as unknown as UpsertMemoInput),
+    onToggleMemoDone: (id, done) => agentEngine.toggleMemoDone(id, done),
+    onSnoozeMemo: (id, minutes) => agentEngine.snoozeMemo(id, minutes),
+    onDeleteMemo: (id) => agentEngine.deleteMemo(id),
+    onSendAssistant: (text) =>
+      agentEngine.sendAssistantMessage({ text, source: "pet" }),
+    onAbortAssistant: async () => ({
+      ok: true,
+      aborted: agentEngine.abortThreadTurn(ASSISTANT_THREAD_ID),
+    }),
+    onSetFocusTimer: async (minutes, label) => {
+      if (!desktopPet) return { ok: false, active: false };
+      return desktopPet.setFocusTimer(minutes, label);
+    },
+  });
+
   void desktopPet
     .syncConfig(
       initialCfg.desktopPet ?? {
@@ -3288,6 +3587,8 @@ async function bootstrapServices(): Promise<void> {
     )
     .then(() => {
       syncDesktopPetRuntime();
+      syncPetMemoBadges();
+      void petBoard?.restoreIfPinned();
     });
   if (petRuntimeSyncTimer) clearInterval(petRuntimeSyncTimer);
   petRuntimeSyncTimer = setInterval(() => {
@@ -3432,8 +3733,19 @@ app.on("before-quit", (event) => {
     // ignore
   }
   try {
+    petBoard?.destroy();
+    petBoard = null;
+  } catch {
+    // ignore
+  }
+  try {
     desktopPet?.destroy();
     desktopPet = null;
+  } catch {
+    // ignore
+  }
+  try {
+    agentEngine?.shutdownLocalServices();
   } catch {
     // ignore
   }

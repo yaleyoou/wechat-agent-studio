@@ -14,15 +14,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  AgentConfig,
-  HarnessId,
-  ScheduledTask,
-  ScheduledTaskMode,
-  ScheduledTaskScheduleKind,
-  ScheduledTasksConfig,
-  UpsertScheduledTaskInput,
-  WeChatChat,
+import {
+  ASSISTANT_THREAD_ID,
+  type AgentConfig,
+  type HarnessId,
+  type ScheduledTask,
+  type ScheduledTaskMode,
+  type ScheduledTaskScheduleKind,
+  type ScheduledTasksConfig,
+  type UpsertScheduledTaskInput,
+  type WeChatChat,
 } from "@shared/types";
 import { NumericInput } from "./NumericInput";
 
@@ -182,6 +183,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
 
   const chatOptions = useMemo(() => {
     const map = new Map<string, string>();
+    map.set(ASSISTANT_THREAD_ID, "个人助手（本机桌面 · 无需微信）");
     const aliases = agentConfig.threadAliases || {};
     for (const c of chats) {
       map.set(c.id, aliases[c.id]?.trim() || c.displayName || c.id);
@@ -193,6 +195,15 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
       if (!map.has(tid)) map.set(tid, aliases[tid]?.trim() || tid);
     }
     return Array.from(map.entries()).map(([id, label]) => {
+      if (id === ASSISTANT_THREAD_ID) {
+        return {
+          id,
+          label,
+          role: "owner" as const,
+          isOwner: true,
+          isFriend: false,
+        };
+      }
       const role = agentConfig.threadRoles?.[id];
       return {
         id,
@@ -945,7 +956,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                               <span>发给：{task.targetLabel || task.targetThreadId}</span>
                               <ArrowUpRight className="w-3 h-3 opacity-70" />
                             </button>
-                            {onOpenPersonMemory && (
+                            {onOpenPersonMemory && task.targetThreadId !== ASSISTANT_THREAD_ID && (
                               <button
                                 type="button"
                                 onClick={() => onOpenPersonMemory(task.targetThreadId)}

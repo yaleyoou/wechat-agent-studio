@@ -1,21 +1,25 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, ipcMain, Menu, screen } from "electron";
-import type {
-  DesktopPetCharacterId,
-  DesktopPetConfig,
-  DesktopPetSize,
-  IncomingNotificationPayload,
-  UiSkinId,
+import {
+  ASSISTANT_THREAD_ID,
+  type DesktopPetCharacterId,
+  type DesktopPetConfig,
+  type DesktopPetFocusTimerSnapshot,
+  type DesktopPetSize,
+  type IncomingNotificationPayload,
+  type MemoNote,
+  type PetBoardTab,
+  type UiSkinId,
 } from "../shared/types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PET_PRELOAD_PATH = path.resolve(__dirname, "./pet-preload.cjs");
 
 const SIZE_DIMS: Record<DesktopPetSize, { width: number; height: number; stagePx: number }> = {
-  sm: { width: 256, height: 296, stagePx: 88 },
-  md: { width: 272, height: 314, stagePx: 106 },
-  lg: { width: 296, height: 336, stagePx: 126 },
+  sm: { width: 266, height: 332, stagePx: 88 },
+  md: { width: 282, height: 350, stagePx: 106 },
+  lg: { width: 304, height: 372, stagePx: 126 },
 };
 
 export interface DesktopPetPosition {
@@ -507,6 +511,90 @@ const PET_HTML = `<!doctype html>
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  /* Corner Pending/Overdue Memo Badge on Pet Stage */
+  .memo-corner {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #f59e0b, #fbbf24);
+    color: #18181b;
+    font-size: 10.5px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 3px 10px rgba(245, 158, 11, 0.45);
+    cursor: pointer;
+    pointer-events: auto;
+    transition: transform 0.16s ease;
+  }
+  .memo-corner:hover { transform: scale(1.1); }
+  .memo-corner.overdue {
+    background: linear-gradient(135deg, #e11d48, #fb7185);
+    color: #fff;
+    box-shadow: 0 3px 12px rgba(225, 29, 72, 0.55);
+  }
+  .memo-corner.hidden { display: none; }
+
+  /* Frosted Hover Mini-Dock beneath Mascot */
+  .mini-dock {
+    margin-top: 5px;
+    padding: 4px 5px;
+    border-radius: 999px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34);
+    -webkit-backdrop-filter: blur(18px) saturate(165%);
+    backdrop-filter: blur(18px) saturate(165%);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    opacity: 0;
+    transform: translateY(-4px) scale(0.95);
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  .mini-dock.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .dock-btn {
+    border: none;
+    background: transparent;
+    color: var(--card-fg);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    transition: background 0.14s ease, color 0.14s ease;
+    white-space: nowrap;
+  }
+  .dock-btn:hover {
+    background: rgba(129, 140, 248, 0.22);
+    color: var(--accent);
+  }
+  .dock-btn.pin:hover {
+    background: rgba(251, 191, 36, 0.2);
+    color: #f59e0b;
+  }
+  .dock-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 0 4.5px;
+    border-radius: 999px;
+    background: rgba(251, 191, 36, 0.22);
+    color: #f59e0b;
+  }
 </style>
 </head>
 <body>
@@ -521,6 +609,7 @@ const PET_HTML = `<!doctype html>
         <div class="bubble-body" id="bubbleBody"></div>
         <div class="bubble-actions" id="bubbleActions" style="display:none;">
           <button class="btn-mini" id="btnAck">知道了</button>
+          <button class="btn-mini" id="btnSnooze" style="display:none;">+10m</button>
           <button class="btn-mini primary" id="btnOpen">查看会话</button>
         </div>
       </div>
@@ -529,6 +618,8 @@ const PET_HTML = `<!doctype html>
     <div class="pet-wrap" id="petWrap">
       <div class="work-aura"></div>
       <div id="svgMount" style="width:100%;height:100%;"></div>
+
+      <div class="memo-corner hidden" id="memoCorner" title="点击展开便签与提醒">0</div>
 
       <svg class="bell-badge" viewBox="0 0 36 36" fill="none">
         <path d="M5 14C5 8.5 9 4.5 14 3.5" stroke="#FBBF24" stroke-width="2.2" stroke-linecap="round"/>
@@ -541,9 +632,16 @@ const PET_HTML = `<!doctype html>
       <div class="particles" id="particles"></div>
     </div>
 
-    <div class="status-pill hidden" id="statusPill" title="点击查看后台任务">
+    <div class="status-pill hidden" id="statusPill" title="点击查看状态或倒计时">
       <span class="status-dot busy" id="statusDot"></span>
       <span class="status-text" id="statusText">思考中…</span>
+    </div>
+
+    <div class="mini-dock" id="miniDock">
+      <button class="dock-btn" id="dockAssistant" title="快问全权个人助手">💬 助手</button>
+      <button class="dock-btn" id="dockMemos" title="打开便签与提醒">📝 便签 <span class="dock-badge" id="dockMemoCount" style="display:none;">0</span></button>
+      <button class="dock-btn" id="dockTimer" title="自定义任意时长专注计时">⏱ 计时</button>
+      <button class="dock-btn pin" id="dockPin" title="钉出独立桌面便签提醒框">📌</button>
     </div>
   </div>
 
@@ -704,9 +802,17 @@ const PET_HTML = `<!doctype html>
     const bubbleBody = document.getElementById("bubbleBody");
     const bubbleActions = document.getElementById("bubbleActions");
     const btnAck = document.getElementById("btnAck");
+    const btnSnooze = document.getElementById("btnSnooze");
     const btnOpen = document.getElementById("btnOpen");
     const statusPill = document.getElementById("statusPill");
     const statusText = document.getElementById("statusText");
+    const memoCorner = document.getElementById("memoCorner");
+    const miniDock = document.getElementById("miniDock");
+    const dockAssistant = document.getElementById("dockAssistant");
+    const dockMemos = document.getElementById("dockMemos");
+    const dockMemoCount = document.getElementById("dockMemoCount");
+    const dockTimer = document.getElementById("dockTimer");
+    const dockPin = document.getElementById("dockPin");
 
     let currentChar = "";
     let customPetState = null;
@@ -718,10 +824,13 @@ const PET_HTML = `<!doctype html>
     let tempState = "";
     let tempStateTimer = null;
     let bubbleTimer = null;
+    let dockHideTimer = null;
     let currentThreadId = "";
+    let currentMemoId = "";
     let overPet = false;
     let overBubble = false;
     let overPill = false;
+    let overDock = false;
     let dragging = false;
     let dragMoved = false;
     let downX = 0;
@@ -729,10 +838,25 @@ const PET_HTML = `<!doctype html>
     let lastHit = null;
 
     function syncHitTest(force) {
-      const hit = Boolean(dragging || overPet || overBubble || overPill);
+      const hit = Boolean(dragging || overPet || overBubble || overPill || overDock);
       if (!force && hit === lastHit) return;
       lastHit = hit;
       window.petBridge && window.petBridge.setHit(hit);
+    }
+
+    function showDock() {
+      if (dockHideTimer) { clearTimeout(dockHideTimer); dockHideTimer = null; }
+      miniDock.classList.add("visible");
+    }
+    function scheduleDockHide() {
+      if (dockHideTimer) clearTimeout(dockHideTimer);
+      dockHideTimer = setTimeout(() => {
+        if (!overPet && !overDock && !overPill) {
+          miniDock.classList.remove("visible");
+          overDock = false;
+          syncHitTest();
+        }
+      }, 360);
     }
 
     function formatRemain(endAt) {
@@ -868,14 +992,29 @@ const PET_HTML = `<!doctype html>
     function showBubble(opts) {
       if (bubbleTimer) clearTimeout(bubbleTimer);
       currentThreadId = opts.threadId || "";
-      bubble.className = "bubble kind-" + (opts.kind || "pat") + (currentThreadId ? " clickable" : "");
+      currentMemoId = opts.memoId || "";
+      bubble.className = "bubble kind-" + (opts.kind || "pat") + (currentThreadId || currentMemoId ? " clickable" : "");
       bubbleTag.className = "bubble-tag tag-" + (opts.kind || "pat");
       bubbleTag.textContent = opts.tag || "灵宠";
       bubbleTitle.textContent = opts.title || "";
       bubbleTitle.style.display = opts.title ? "block" : "none";
       bubbleBody.textContent = opts.body || "";
       bubbleActions.style.display = opts.showActions ? "flex" : "none";
-      btnOpen.style.display = currentThreadId ? "inline-block" : "none";
+      btnAck.textContent = currentMemoId ? "✓ 完成" : "知道了";
+      btnSnooze.style.display = currentMemoId ? "inline-block" : "none";
+      if (currentMemoId) {
+        btnOpen.style.display = "inline-block";
+        btnOpen.textContent = "便签板";
+      } else if (currentThreadId === "__assistant__") {
+        btnOpen.style.display = "inline-block";
+        btnOpen.textContent = "打开助手";
+      } else if (currentThreadId) {
+        btnOpen.style.display = "inline-block";
+        btnOpen.textContent = "查看会话";
+      } else {
+        btnOpen.style.display = opts.openBoardTab ? "inline-block" : "none";
+        btnOpen.textContent = "展开面板";
+      }
 
       void bubble.offsetWidth;
       bubble.classList.add("visible");
@@ -886,12 +1025,14 @@ const PET_HTML = `<!doctype html>
     }
 
     // Hover tracking for click-through outside interactive regions
-    petWrap.addEventListener("mouseenter", () => { overPet = true; syncHitTest(); });
-    petWrap.addEventListener("mouseleave", () => { overPet = false; syncHitTest(); });
+    petWrap.addEventListener("mouseenter", () => { overPet = true; showDock(); syncHitTest(); });
+    petWrap.addEventListener("mouseleave", () => { overPet = false; scheduleDockHide(); syncHitTest(); });
     bubble.addEventListener("mouseenter", () => { overBubble = true; syncHitTest(); });
     bubble.addEventListener("mouseleave", () => { overBubble = false; syncHitTest(); });
-    statusPill.addEventListener("mouseenter", () => { overPill = true; syncHitTest(); });
-    statusPill.addEventListener("mouseleave", () => { overPill = false; syncHitTest(); });
+    statusPill.addEventListener("mouseenter", () => { overPill = true; showDock(); syncHitTest(); });
+    statusPill.addEventListener("mouseleave", () => { overPill = false; scheduleDockHide(); syncHitTest(); });
+    miniDock.addEventListener("mouseenter", () => { overDock = true; showDock(); syncHitTest(); });
+    miniDock.addEventListener("mouseleave", () => { overDock = false; scheduleDockHide(); syncHitTest(); });
 
     // Dragging & Click / Double-Click / Right-Click (Pointer Events with capture so rapid drags never stick)
     let activePointerId = null;
@@ -931,10 +1072,14 @@ const PET_HTML = `<!doctype html>
         const nowOverPet = Boolean(el && el.closest("#petWrap"));
         const nowOverBubble = Boolean(el && el.closest("#bubble.visible"));
         const nowOverPill = Boolean(el && el.closest("#statusPill:not(.hidden)"));
-        if (nowOverPet !== overPet || nowOverBubble !== overBubble || nowOverPill !== overPill) {
+        const nowOverDock = Boolean(el && el.closest("#miniDock.visible"));
+        if (nowOverPet !== overPet || nowOverBubble !== overBubble || nowOverPill !== overPill || nowOverDock !== overDock) {
           overPet = nowOverPet;
           overBubble = nowOverBubble;
           overPill = nowOverPill;
+          overDock = nowOverDock;
+          if (overPet || overDock || overPill) showDock();
+          else scheduleDockHide();
           syncHitTest();
         }
         return;
@@ -959,6 +1104,8 @@ const PET_HTML = `<!doctype html>
       overPet = false;
       overBubble = false;
       overPill = false;
+      overDock = false;
+      miniDock.classList.remove("visible");
       syncHitTest();
     });
 
@@ -967,6 +1114,8 @@ const PET_HTML = `<!doctype html>
         overPet = false;
         overBubble = false;
         overPill = false;
+        overDock = false;
+        miniDock.classList.remove("visible");
         syncHitTest(true);
       }
     };
@@ -977,6 +1126,7 @@ const PET_HTML = `<!doctype html>
       overPet = Boolean(el && el.closest("#petWrap"));
       overBubble = Boolean(el && el.closest("#bubble.visible"));
       overPill = Boolean(el && el.closest("#statusPill:not(.hidden)"));
+      overDock = Boolean(el && el.closest("#miniDock.visible"));
       syncHitTest(true);
     };
 
@@ -1005,7 +1155,29 @@ const PET_HTML = `<!doctype html>
     petWrap.addEventListener("dblclick", (e) => {
       if (dragMoved) return;
       e.stopPropagation();
-      window.petBridge && window.petBridge.action("openMain");
+      window.petBridge && window.petBridge.action("openBoard", { toggle: true });
+    });
+
+    memoCorner.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
+    });
+
+    dockAssistant.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("openBoard", { tab: "assistant" });
+    });
+    dockMemos.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
+    });
+    dockTimer.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("openBoard", { tab: "timer" });
+    });
+    dockPin.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("pinBoard");
     });
 
     petWrap.addEventListener("contextmenu", (e) => {
@@ -1021,23 +1193,54 @@ const PET_HTML = `<!doctype html>
 
     btnAck.addEventListener("click", (e) => {
       e.stopPropagation();
+      const mid = currentMemoId;
       spawnHearts("✨");
       hideBubble();
       setTempState("happy", 1100);
+      if (mid) {
+        window.petBridge && window.petBridge.action("completeMemo", { id: mid });
+      }
+    });
+
+    btnSnooze.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const mid = currentMemoId;
+      hideBubble();
+      if (mid) {
+        window.petBridge && window.petBridge.action("snoozeMemo", { id: mid, minutes: 10 });
+      }
     });
 
     btnOpen.addEventListener("click", (e) => {
       e.stopPropagation();
       const tid = currentThreadId;
+      const mid = currentMemoId;
       hideBubble();
-      window.petBridge && window.petBridge.action("openThread", { threadId: tid });
+      if (mid) {
+        window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
+      } else if (tid === "__assistant__") {
+        window.petBridge && window.petBridge.action("openAssistant");
+      } else if (tid) {
+        window.petBridge && window.petBridge.action("openThread", { threadId: tid });
+      } else {
+        window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
+      }
     });
 
     bubble.addEventListener("click", () => {
+      if (currentMemoId) {
+        hideBubble();
+        window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
+        return;
+      }
       if (!currentThreadId) return;
       const tid = currentThreadId;
       hideBubble();
-      window.petBridge && window.petBridge.action("openThread", { threadId: tid });
+      if (tid === "__assistant__") {
+        window.petBridge && window.petBridge.action("openAssistant");
+      } else {
+        window.petBridge && window.petBridge.action("openThread", { threadId: tid });
+      }
     });
 
     statusPill.addEventListener("click", (e) => {
@@ -1046,16 +1249,9 @@ const PET_HTML = `<!doctype html>
       if (totalBusy > 0) {
         window.petBridge && window.petBridge.action("openSubagents");
       } else if (focusTimer && focusTimer.endAt > Date.now()) {
-        showBubble({
-          kind: "pat",
-          tag: "⏱ 专注倒计时",
-          title: focusTimer.label || "番茄专注",
-          body: "剩余 " + formatRemain(focusTimer.endAt) + "（右键灵宠可随时取消或重设）",
-          durationMs: 4200,
-          showActions: false
-        });
+        window.petBridge && window.petBridge.action("openBoard", { tab: "timer" });
       } else {
-        window.petBridge && window.petBridge.action("openSubagents");
+        window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
       }
     });
 
@@ -1120,9 +1316,45 @@ const PET_HTML = `<!doctype html>
       applyVisualState();
     };
 
+    window.__petSyncMemoBadge = (info) => {
+      const pending = Number((info && info.pendingCount) || 0);
+      const overdue = Number((info && info.overdueCount) || 0);
+      if (pending > 0) {
+        dockMemoCount.textContent = String(pending > 99 ? "99+" : pending);
+        dockMemoCount.style.display = "inline-block";
+      } else {
+        dockMemoCount.style.display = "none";
+      }
+      if (overdue > 0) {
+        memoCorner.textContent = String(overdue > 9 ? "9+" : overdue);
+        memoCorner.classList.remove("hidden");
+        memoCorner.classList.add("overdue");
+        memoCorner.title = overdue + " 条到点便签提醒待处理（点击展开）";
+      } else if (pending > 0) {
+        memoCorner.textContent = String(pending > 9 ? "9+" : pending);
+        memoCorner.classList.remove("hidden");
+        memoCorner.classList.remove("overdue");
+        memoCorner.title = pending + " 条待办便签（点击展开）";
+      } else {
+        memoCorner.classList.add("hidden");
+      }
+    };
+
     window.__petTriggerEffect = (payload) => {
       if (!payload) return;
-      if (payload.type === "reminder") {
+      if (payload.type === "memo") {
+        spawnHearts("🔔");
+        setTempState("reminder", 18000);
+        showBubble({
+          kind: "reminder",
+          tag: "📝 便签到点提醒",
+          title: payload.title || "便签提醒",
+          body: payload.content || "到点啦，记得处理这条便签哦～",
+          memoId: payload.memoId || "",
+          showActions: true,
+          durationMs: 22000
+        });
+      } else if (payload.type === "reminder") {
         spawnHearts("🔔");
         setTempState("reminder", 15000);
         showBubble({
@@ -1131,6 +1363,7 @@ const PET_HTML = `<!doctype html>
           title: payload.title || "日程提醒",
           body: payload.content || "",
           threadId: payload.threadId || "",
+          openBoardTab: !payload.threadId,
           showActions: true,
           durationMs: 16000
         });
@@ -1184,6 +1417,10 @@ export class DesktopPetManager {
   private dragAnchor: { startScreenX: number; startScreenY: number; winX: number; winY: number } | null = null;
   private focusTimer: DesktopPetFocusTimer | null = null;
   private focusTimeout: NodeJS.Timeout | null = null;
+  private memoBadge: { pendingCount: number; overdueCount: number } = {
+    pendingCount: 0,
+    overdueCount: 0,
+  };
 
   private readonly loadPosition: () => DesktopPetPosition | null;
   private readonly savePosition: (pos: DesktopPetPosition) => void;
@@ -1191,7 +1428,12 @@ export class DesktopPetManager {
   private readonly saveFocusTimer?: (timer: DesktopPetFocusTimer | null) => void;
   private readonly resolveAssetDataUrl?: (filename: string) => string | null;
   private readonly onFocusTimerCompleted?: (info: { label: string; durationMinutes: number }) => void;
+  private readonly onFocusTimerChanged?: (snap: DesktopPetFocusTimerSnapshot) => void;
   private readonly onOpenMain: () => void;
+  private readonly onOpenAssistant?: () => void;
+  private readonly onOpenBoard?: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => void;
+  private readonly onCompleteMemo?: (id: string) => void;
+  private readonly onSnoozeMemo?: (id: string, minutes: number) => void;
   private readonly onOpenThread: (threadId: string) => void;
   private readonly onOpenSubagents: () => void;
   private readonly onPatchConfig: (patch: Partial<DesktopPetConfig>) => void;
@@ -1259,6 +1501,33 @@ export class DesktopPetManager {
     if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
     if (kind === "openMain") {
       this.onOpenMain();
+    } else if (kind === "openAssistant") {
+      if (this.onOpenAssistant) this.onOpenAssistant();
+      else this.onOpenMain();
+    } else if (kind === "openBoard") {
+      const obj = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+      const tab =
+        obj.tab === "memos" || obj.tab === "assistant" || obj.tab === "timer"
+          ? (obj.tab as PetBoardTab)
+          : undefined;
+      this.onOpenBoard?.({
+        ...(tab ? { tab } : {}),
+        ...(typeof obj.pinned === "boolean" ? { pinned: obj.pinned } : {}),
+        ...(typeof obj.toggle === "boolean" ? { toggle: obj.toggle } : {}),
+      });
+    } else if (kind === "pinBoard") {
+      this.onOpenBoard?.({ tab: "memos", pinned: true });
+    } else if (kind === "completeMemo") {
+      const id =
+        payload && typeof payload === "object" && "id" in payload
+          ? String((payload as { id?: unknown }).id || "").trim()
+          : "";
+      if (id) this.onCompleteMemo?.(id);
+    } else if (kind === "snoozeMemo") {
+      const obj = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+      const id = String(obj.id || "").trim();
+      const mins = Number(obj.minutes) || 10;
+      if (id) this.onSnoozeMemo?.(id, mins);
     } else if (kind === "openSubagents") {
       this.onOpenSubagents();
     } else if (kind === "openThread") {
@@ -1266,7 +1535,10 @@ export class DesktopPetManager {
         payload && typeof payload === "object" && "threadId" in payload
           ? String((payload as { threadId?: unknown }).threadId || "").trim()
           : "";
-      if (tid) {
+      if (tid === ASSISTANT_THREAD_ID) {
+        if (this.onOpenAssistant) this.onOpenAssistant();
+        else this.onOpenMain();
+      } else if (tid) {
         this.onOpenThread(tid);
       } else {
         this.onOpenMain();
@@ -1285,7 +1557,12 @@ export class DesktopPetManager {
     saveFocusTimer?: (timer: DesktopPetFocusTimer | null) => void;
     resolveAssetDataUrl?: (filename: string) => string | null;
     onFocusTimerCompleted?: (info: { label: string; durationMinutes: number }) => void;
+    onFocusTimerChanged?: (snap: DesktopPetFocusTimerSnapshot) => void;
     onOpenMain: () => void;
+    onOpenAssistant?: () => void;
+    onOpenBoard?: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => void;
+    onCompleteMemo?: (id: string) => void;
+    onSnoozeMemo?: (id: string, minutes: number) => void;
     onOpenThread: (threadId: string) => void;
     onOpenSubagents: () => void;
     onPatchConfig: (patch: Partial<DesktopPetConfig>) => void;
@@ -1298,7 +1575,12 @@ export class DesktopPetManager {
     this.saveFocusTimer = opts.saveFocusTimer;
     this.resolveAssetDataUrl = opts.resolveAssetDataUrl;
     this.onFocusTimerCompleted = opts.onFocusTimerCompleted;
+    this.onFocusTimerChanged = opts.onFocusTimerChanged;
     this.onOpenMain = opts.onOpenMain;
+    this.onOpenAssistant = opts.onOpenAssistant;
+    this.onOpenBoard = opts.onOpenBoard;
+    this.onCompleteMemo = opts.onCompleteMemo;
+    this.onSnoozeMemo = opts.onSnoozeMemo;
     this.onOpenThread = opts.onOpenThread;
     this.onOpenSubagents = opts.onOpenSubagents;
     this.onPatchConfig = opts.onPatchConfig;
@@ -1316,6 +1598,73 @@ export class DesktopPetManager {
     ipcMain.on("studio-pet:dragMove", this.handleDragMove);
     ipcMain.on("studio-pet:dragEnd", this.handleDragEnd);
     ipcMain.on("studio-pet:action", this.handleAction);
+  }
+
+  getBounds(): { x: number; y: number; width: number; height: number } | null {
+    if (!this.win || this.win.isDestroyed()) return null;
+    return this.win.getBounds();
+  }
+
+  getFocusTimerSnapshot(): DesktopPetFocusTimerSnapshot {
+    if (this.focusTimer && this.focusTimer.endAt > Date.now()) {
+      return {
+        active: true,
+        label: this.focusTimer.label,
+        endAt: this.focusTimer.endAt,
+        durationMinutes: this.focusTimer.durationMinutes,
+      };
+    }
+    return { active: false };
+  }
+
+  getDisplayName(): string {
+    const custom = (this.config.customPets || []).find((p) => p.id === this.config.character);
+    if (custom?.name) return custom.name;
+    if (this.config.character === "mochi-spirit") return "糯米团子";
+    if (this.config.character === "aurora-fox") return "极光小狐";
+    return "赛博黑猫";
+  }
+
+  async syncMemoBadge(info: { pendingCount: number; overdueCount: number }): Promise<void> {
+    this.memoBadge = {
+      pendingCount: Math.max(0, Math.floor(info.pendingCount || 0)),
+      overdueCount: Math.max(0, Math.floor(info.overdueCount || 0)),
+    };
+    if (this.destroyed || !this.win || this.win.isDestroyed()) return;
+    try {
+      await this.win.webContents.executeJavaScript(
+        `window.__petSyncMemoBadge && window.__petSyncMemoBadge(${JSON.stringify(this.memoBadge)});`,
+        true
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async notifyMemoDue(memo: MemoNote): Promise<void> {
+    if (this.destroyed || !this.config.enabled) return;
+    const ok = await this.ensureWindow();
+    if (!ok || this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) return;
+    try {
+      const data = {
+        type: "memo",
+        memoId: memo.id,
+        title: (memo.title || "便签提醒").slice(0, 60),
+        content: (memo.content || "到点啦，记得处理这条待办哦～").slice(0, 160),
+      };
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify(data)});`,
+        true
+      );
+      if (!this.win.isVisible()) {
+        this.win.showInactive();
+        if (process.platform === "darwin") {
+          this.win.setAlwaysOnTop(true, "pop-up-menu", 1);
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   private getWindowDims(): { width: number; height: number; stagePx: number } {
@@ -1510,7 +1859,8 @@ export class DesktopPetManager {
       .executeJavaScript(
         `window.__petApplyConfig && window.__petApplyConfig(${JSON.stringify(renderCfg)});` +
           `window.__petSyncRuntime && window.__petSyncRuntime(${JSON.stringify(this.runtime)});` +
-          `window.__petSyncFocusTimer && window.__petSyncFocusTimer(${JSON.stringify(this.focusTimer)});`,
+          `window.__petSyncFocusTimer && window.__petSyncFocusTimer(${JSON.stringify(this.focusTimer)});` +
+          `window.__petSyncMemoBadge && window.__petSyncMemoBadge(${JSON.stringify(this.memoBadge)});`,
         true
       )
       .catch(() => {});
@@ -1523,6 +1873,7 @@ export class DesktopPetManager {
     }
     this.focusTimer = null;
     this.saveFocusTimer?.(null);
+    this.onFocusTimerChanged?.({ active: false });
     if (this.win && !this.win.isDestroyed()) {
       void this.win.webContents
         .executeJavaScript(`window.__petSyncFocusTimer && window.__petSyncFocusTimer(null);`, true)
@@ -1601,6 +1952,7 @@ export class DesktopPetManager {
       }
       this.focusTimer = null;
       this.saveFocusTimer?.(null);
+      this.onFocusTimerChanged?.({ active: false });
       if (this.win && !this.win.isDestroyed()) {
         await this.win.webContents
           .executeJavaScript(`window.__petSyncFocusTimer && window.__petSyncFocusTimer(null);`, true)
@@ -1619,6 +1971,7 @@ export class DesktopPetManager {
     this.focusTimer = timer;
     this.saveFocusTimer?.(timer);
     this.armFocusTimeout();
+    this.onFocusTimerChanged?.(this.getFocusTimerSnapshot());
 
     if (!this.config.enabled) {
       this.config.enabled = true;
@@ -1647,6 +2000,19 @@ export class DesktopPetManager {
     const setSize = (size: DesktopPetSize) => this.onPatchConfig({ size });
 
     const menu = Menu.buildFromTemplate([
+      {
+        label: "📝 展开灵宠便签与助手面板",
+        click: () => this.onOpenBoard?.({ tab: "memos" }),
+      },
+      {
+        label: "📌 钉出桌面独立便签提醒框",
+        click: () => this.onOpenBoard?.({ tab: "memos", pinned: true }),
+      },
+      {
+        label: "💬 打开全权个人助手工作台",
+        click: () => (this.onOpenAssistant ? this.onOpenAssistant() : this.onOpenMain()),
+      },
+      { type: "separator" },
       {
         label: "打开 WeChat Agent Studio",
         click: () => this.onOpenMain(),
@@ -1744,6 +2110,11 @@ export class DesktopPetManager {
           {
             label: "60 分钟后提醒喝水活动",
             click: () => void this.setFocusTimer(60, "60 分钟喝水提醒"),
+          },
+          { type: "separator" },
+          {
+            label: "⚙️ 自定义任意时长与标题…",
+            click: () => this.onOpenBoard?.({ tab: "timer" }),
           },
         ],
       },

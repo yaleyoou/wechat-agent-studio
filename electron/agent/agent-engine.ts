@@ -3,32 +3,40 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type {
-  ActiveSubagentInfo,
-  ActivityEvent,
-  AgentConfig,
-  AgentRuntimeState,
-  AppSnapshot,
-  CompactMemoryResult,
-  ConsolidateMemoryResult,
-  DistillStyleRequest,
-  DistillStyleResult,
-  HarnessId,
-  IncomingNotificationPayload,
-  ProviderProfile,
-  SandboxMode,
-  ScheduledTask,
-  SendQuoteTarget,
-  StickerEntry,
-  SubagentLimitsConfig,
-  SubagentStepEvent,
-  ThreadMemoryEpisode,
-  ThreadMemoryRecord,
-  ThreadRole,
-  UpsertScheduledTaskInput,
-  WeChatChatHistory,
-  WeChatChatHistoryItem,
-  WeChatMessage,
+import {
+  ASSISTANT_THREAD_ID,
+  type ActiveSubagentInfo,
+  type ActivityEvent,
+  type AgentConfig,
+  type AgentRuntimeState,
+  type AppSnapshot,
+  type AssistantActionBadge,
+  type AssistantAttachment,
+  type AssistantMessage,
+  type CompactMemoryResult,
+  type ConsolidateMemoryResult,
+  type DesktopPetFocusTimerSnapshot,
+  type DistillStyleRequest,
+  type DistillStyleResult,
+  type HarnessId,
+  type IncomingNotificationPayload,
+  type MemoNote,
+  type ProviderProfile,
+  type SandboxMode,
+  type ScheduledTask,
+  type SendAssistantMessageRequest,
+  type SendQuoteTarget,
+  type StickerEntry,
+  type SubagentLimitsConfig,
+  type SubagentStepEvent,
+  type ThreadMemoryEpisode,
+  type ThreadMemoryRecord,
+  type ThreadRole,
+  type UpsertMemoInput,
+  type UpsertScheduledTaskInput,
+  type WeChatChatHistory,
+  type WeChatChatHistoryItem,
+  type WeChatMessage,
 } from "../../shared/types.js";
 import type { IImageGenService, IProviderManager } from "../harness/interface.js";
 import { isModelIncompatibleWithHarness } from "../harness/provider-manager.js";
@@ -49,6 +57,7 @@ import {
   saveTextAtomic,
   sleep,
 } from "./memory-manager.js";
+import { MemoManager, parseMemoDirectiveSpec } from "./memo-manager.js";
 import { MomentsEngine, type MomentsCheckResult } from "./moments-engine.js";
 import {
   dedupeTrailingEmoji,
@@ -96,6 +105,9 @@ export interface AgentEngineOptions {
   onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
   onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
+  onMemoDue?: (memo: MemoNote) => void;
+  onAssistantBackgroundReply?: (message: AssistantMessage) => void;
+  getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
 }
 
 interface DebounceItem {
@@ -445,8 +457,10 @@ export class AgentEngine {
   private readonly processedFile: string;
   private readonly msgRefsFile: string;
   private readonly friendSubagentDailyFile: string;
+  private readonly assistantHistoryFile: string;
   private readonly msgRefStore: Record<string, ThreadMsgRefBucket>;
   private readonly friendSubagentDaily: Record<string, Record<string, number>>;
+  private assistantMessages: AssistantMessage[] = [];
   private readonly getConfig: () => AgentConfig;
   private readonly onActivity?: (event: ActivityEvent) => void;
   private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
@@ -454,8 +468,12 @@ export class AgentEngine {
   private readonly onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
   private readonly onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   private readonly onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
+  private readonly onMemoDue?: (memo: MemoNote) => void;
+  private readonly onAssistantBackgroundReply?: (message: AssistantMessage) => void;
+  private readonly getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
 
   public readonly memoryManager: MemoryManager;
+  public readonly memoManager: MemoManager;
   public readonly stickerManager: StickerManager;
   public readonly momentsEngine: MomentsEngine;
   public readonly proactiveScheduler: ProactiveScheduler;
@@ -495,6 +513,7 @@ export class AgentEngine {
   private memoryTimer: NodeJS.Timeout | null = null;
   private scheduleTimer: NodeJS.Timeout | null = null;
   private scheduleTimerEpoch = 0;
+  private localScheduleTimer: NodeJS.Timeout | null = null;
 
   constructor(opts: AgentEngineOptions) {
     this.hubManager = opts.hubManager;
@@ -510,6 +529,7 @@ export class AgentEngine {
     this.processedFile = path.join(this.stateDir, "processed.json");
     this.msgRefsFile = path.join(this.stateDir, "msg-refs.json");
     this.friendSubagentDailyFile = path.join(this.stateDir, "friend-subagent-daily.json");
+    this.assistantHistoryFile = path.join(this.stateDir, "assistant-history.json");
     const loadedRefs = loadJsonFile<Record<string, ThreadMsgRefBucket>>(this.msgRefsFile, {});
     this.msgRefStore =
       loadedRefs && typeof loadedRefs === "object" && !Array.isArray(loadedRefs) ? loadedRefs : {};
@@ -521,6 +541,10 @@ export class AgentEngine {
       loadedDaily && typeof loadedDaily === "object" && !Array.isArray(loadedDaily)
         ? loadedDaily
         : {};
+    const loadedAssistant = loadJsonFile<AssistantMessage[]>(this.assistantHistoryFile, []);
+    this.assistantMessages = Array.isArray(loadedAssistant)
+      ? loadedAssistant.filter((m) => Boolean(m && m.id && typeof m.text === "string")).slice(-200)
+      : [];
     this.getConfig = opts.getConfig;
     this.onActivity = opts.onActivity;
     this.onStateChanged = opts.onStateChanged;
@@ -528,6 +552,9 @@ export class AgentEngine {
     this.onIncomingWhitelisted = opts.onIncomingWhitelisted;
     this.onTaskTriggered = opts.onTaskTriggered;
     this.onPetTimerCommand = opts.onPetTimerCommand;
+    this.onMemoDue = opts.onMemoDue;
+    this.onAssistantBackgroundReply = opts.onAssistantBackgroundReply;
+    this.getPetFocusTimer = opts.getPetFocusTimer;
 
     const loadedProcessed = loadJsonFile<unknown>(this.processedFile, []);
     this.processedList = Array.isArray(loadedProcessed)
@@ -536,6 +563,22 @@ export class AgentEngine {
     this.processedSet = new Set(this.processedList);
 
     this.memoryManager = new MemoryManager({ storeDir: this.storeDir });
+    this.memoManager = new MemoManager({
+      storeDir: this.storeDir,
+      onMemosChanged: (memos) => {
+        this.emitStatePatch({ memos });
+      },
+      onMemoDue: (memo) => {
+        this.appendAssistantMessage({
+          role: "system",
+          text: `🔔 便签提醒到点：**${memo.title}**${memo.content ? `\n${memo.content}` : ""}`,
+          source: "memo",
+          actions: [{ kind: "memo", label: `到点提醒：${memo.title}` }],
+        });
+        this.onMemoDue?.(memo);
+      },
+      onActivity: this.onActivity,
+    });
 
     this.stickerManager = new StickerManager({
       storeDir: this.storeDir,
@@ -601,6 +644,30 @@ export class AgentEngine {
       onTaskTriggered: this.onTaskTriggered,
       onActivity: this.onActivity,
     });
+
+    this.startLocalServices();
+  }
+
+  private startLocalServices(): void {
+    this.memoManager.start();
+    if (this.localScheduleTimer) {
+      clearInterval(this.localScheduleTimer);
+    }
+    // Keep personal-assistant local scheduled tasks firing even if WeChat is logged out or auto-reply is paused
+    this.localScheduleTimer = setInterval(() => {
+      if (!this.running) {
+        void this.scheduledTaskManager.tick({ localOnly: true }).catch(() => {});
+      }
+    }, 10_000);
+    this.localScheduleTimer.unref?.();
+  }
+
+  shutdownLocalServices(): void {
+    this.memoManager.stop();
+    if (this.localScheduleTimer) {
+      clearInterval(this.localScheduleTimer);
+      this.localScheduleTimer = null;
+    }
   }
 
   private emitActivity(partial: Omit<ActivityEvent, "id" | "ts">): void {
@@ -1062,8 +1129,12 @@ export class AgentEngine {
   }
 
   notifySystemWake(): void {
-    if (!this.running) return;
-    void this.scheduledTaskManager.tick().catch(() => {});
+    this.memoManager.handleSystemWake();
+    if (this.running) {
+      void this.scheduledTaskManager.tick().catch(() => {});
+    } else {
+      void this.scheduledTaskManager.tick({ localOnly: true }).catch(() => {});
+    }
   }
 
   private async runMemoryMaintenanceTick(signal: AbortSignal): Promise<void> {
@@ -1326,6 +1397,7 @@ export class AgentEngine {
   }
 
   private async getChatLabel(threadId: string): Promise<string> {
+    if (threadId === ASSISTANT_THREAD_ID) return "个人助手（本机桌面）";
     const alias = this.getConfig().threadAliases?.[threadId]?.trim();
     if (alias) return alias;
     const cached = this.chatMetaCache.get(threadId);
@@ -1948,6 +2020,9 @@ export class AgentEngine {
         "  - 修改或删除已有记忆：`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 替换后内容（留空表示删除）[[/MEMORY_PATCH]]`",
         "  - 注意：只有主人明确要求记住/修改长期事实时才输出上述标记，普通闲聊不要随意写记忆。",
         "- **联动桌面灵宠专注倒计时 / 番茄钟（仅主人可用）**：当主人在微信里让你开启桌面番茄钟或电脑端倒计时（如“开个 25 分钟番茄钟”“15 分钟后桌宠提醒我休息”“取消番茄钟”）时，在自然回复末尾附带 `[[PET_TIMER:25|25分钟番茄专注]]`（取消则输出 `[[PET_TIMER:cancel]]`），本机 macOS 桌面灵宠头顶会立刻浮现实时倒计时并在到点时摇金铃提醒。",
+        "- **管理本机桌面便签与待办提醒（仅主人可用）**：当主人让你记便签/备忘/待办（如“帮我记个便签明天下午3点发PPT”“把买猫粮那条便签勾掉”）时，可在回复末尾附带：",
+        "  - 新增便签：`[[MEMO_ADD(title=简短标题, at=2026-12-31 15:00 或 +30m, color=amber|sky|emerald|rose|violet, pinned=true):详细内容]]`（`at`/`color`/`pinned` 均可选）",
+        "  - 勾选完成：`[[MEMO_DONE:ID或关键词]]`；删除便签：`[[MEMO_DEL:ID或关键词]]`。",
         ...quoteReplyLines,
         ...ownerScheduleLines,
         ...ownerSubagentDelegationLines,
@@ -2572,6 +2647,9 @@ export class AgentEngine {
     fallbackThreadId: string
   ): Promise<{ threadId: string; label: string }> {
     const clean = (targetRaw || "").trim();
+    if (/^(?:__assistant__|assistant|local|desktop|助手|个人助手|桌宠|本机|桌面)$/i.test(clean)) {
+      return { threadId: ASSISTANT_THREAD_ID, label: "个人助手（本机桌面）" };
+    }
     if (!clean || /^(?:me|self|current|自己|我|本会话)$/i.test(clean)) {
       return { threadId: fallbackThreadId, label: await this.getChatLabel(fallbackThreadId) };
     }
@@ -2967,7 +3045,7 @@ export class AgentEngine {
 
   private async applyOwnerPetTimerDirectives(
     rawReply: string,
-    context: { threadId: string; role: ThreadRole }
+    context: { threadId: string; role: ThreadRole; actionBadges?: AssistantActionBadge[] }
   ): Promise<string> {
     const petDirectives = scanControlDirectives(rawReply).filter((d) => d.tag === "PET_TIMER");
     if (petDirectives.length === 0) return rawReply;
@@ -2990,15 +3068,97 @@ export class AgentEngine {
         const rounded = Math.max(1, Math.min(240, Math.round(mins)));
         finalCommand = {
           minutes: rounded,
-          label: labelPart || `${rounded} 分钟番茄专注`,
+          label: labelPart || `${rounded} 分钟专注倒计时`,
         };
       }
     }
     if (finalCommand) {
       try {
         await this.onPetTimerCommand?.(finalCommand);
+        context.actionBadges?.push({
+          kind: "timer",
+          label:
+            finalCommand.minutes > 0
+              ? `桌宠倒计时：${finalCommand.minutes} 分钟 · ${finalCommand.label || "专注"}`
+              : "已取消桌宠倒计时",
+        });
       } catch {
         // ignore pet IPC errors
+      }
+    }
+    return cleaned;
+  }
+
+  private applyOwnerMemoDirectives(
+    rawReply: string,
+    context: {
+      threadId: string;
+      role: ThreadRole;
+      source?: "manual" | "assistant" | "pet";
+      actionBadges?: AssistantActionBadge[];
+    }
+  ): string {
+    const dirs = scanControlDirectives(rawReply).filter(
+      (d) => d.tag === "MEMO_ADD" || d.tag === "MEMO_DONE" || d.tag === "MEMO_DEL"
+    );
+    if (dirs.length === 0) return rawReply;
+    const cleaned = stripControlDirectives(
+      rawReply,
+      new Set(["MEMO_ADD", "MEMO_DONE", "MEMO_DEL"])
+    ).trim();
+    if (context.role !== "owner") return cleaned;
+
+    const now = Date.now();
+    for (const d of dirs) {
+      if (d.tag === "MEMO_ADD") {
+        const parsed = parseMemoDirectiveSpec(d.spec, d.body, now);
+        if (!parsed) continue;
+        try {
+          const created = this.memoManager.upsertMemo({
+            title: parsed.title,
+            content: parsed.content,
+            remindAt: parsed.remindAt,
+            color: parsed.color,
+            pinned: parsed.pinned,
+            source: context.source || "assistant",
+          });
+          const dueSuffix = created.remindAt
+            ? `（${formatBeijingTimestamp(created.remindAt)} 提醒）`
+            : "";
+          context.actionBadges?.push({
+            kind: "memo",
+            label: `已记便签：${created.title}${dueSuffix}`,
+          });
+          this.emitActivity({
+            level: "success",
+            category: "schedule",
+            title: `已通过对话创建便签：${created.title}`,
+            detail: created.content || dueSuffix || undefined,
+            threadId: context.threadId,
+          });
+        } catch {
+          // non-fatal
+        }
+      } else if (d.tag === "MEMO_DONE") {
+        const q = d.body.trim();
+        if (!q) continue;
+        const doneItems = this.memoManager.completeByQuery(q);
+        for (const item of doneItems) {
+          context.actionBadges?.push({
+            kind: "memo",
+            label: `已完成便签：${item.title}`,
+          });
+        }
+      } else if (d.tag === "MEMO_DEL") {
+        const q = d.body.trim();
+        if (!q) continue;
+        const removed = this.memoManager.deleteByQuery(q);
+        for (const item of removed) {
+          context.actionBadges?.push({
+            kind: "memo",
+            label: `已删除便签：${item.title}`,
+          });
+        }
       }
     }
     return cleaned;
@@ -3580,7 +3740,13 @@ export class AgentEngine {
       role,
     });
 
-    const afterSchedule = await this.applyScheduleDirectives(afterPetTimer, {
+    const afterMemo = this.applyOwnerMemoDirectives(afterPetTimer, {
+      threadId,
+      role,
+      source: "assistant",
+    });
+
+    const afterSchedule = await this.applyScheduleDirectives(afterMemo, {
       threadId,
       role,
     });
@@ -4036,9 +4202,14 @@ export class AgentEngine {
         threadId,
         role,
       });
-      const cleanedReply = await this.applyOwnerPetTimerDirectives(afterMem, {
+      const afterPet = await this.applyOwnerPetTimerDirectives(afterMem, {
         threadId,
         role,
+      });
+      const cleanedReply = this.applyOwnerMemoDirectives(afterPet, {
+        threadId,
+        role,
+        source: "assistant",
       });
 
       if (!cleanedReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(cleanedReply)) {
@@ -4266,6 +4437,36 @@ export class AgentEngine {
       (isSubagentDelivery ||
         (act.kind === "text" &&
           (act.text.length > 100 || act.text.includes("```") || act.text.includes("\n"))));
+
+    // Local Personal Assistant delivery (100% independent of WeChat Hub!)
+    if (threadId === ASSISTANT_THREAD_ID) {
+      const textParts: string[] = [];
+      const attachments: AssistantAttachment[] = [];
+      for (const act of actions) {
+        if (act.kind === "text" && act.text.trim()) {
+          textParts.push(act.text.trim());
+        } else if (act.kind === "image" || act.kind === "file") {
+          const att = this.buildAssistantAttachment(act.filePath, act.kind);
+          if (att) attachments.push(att);
+        }
+      }
+      if (textParts.length > 0 || attachments.length > 0) {
+        const savedMsg = this.appendAssistantMessage({
+          role: "assistant",
+          text: textParts.join("\n\n"),
+          attachments: attachments.length > 0 ? attachments : undefined,
+          source: isSubagentDelivery
+            ? "subagent"
+            : keyPrefix === "schedule"
+              ? "schedule"
+              : "studio",
+        });
+        if (isSubagentDelivery) {
+          this.onAssistantBackgroundReply?.(savedMsg);
+        }
+      }
+      return;
+    }
 
     const client = this.hubManager.getClient();
     const accountId = this.hubManager.getActiveAccountId();
@@ -6584,6 +6785,527 @@ export class AgentEngine {
   ): Promise<ProactiveTriggerResult> {
     await this.ensureDirectories();
     return this.proactiveScheduler.triggerNow(threadId, { force: true, dryRun });
+  }
+
+  listMemos(): MemoNote[] {
+    return this.memoManager.listMemos();
+  }
+
+  upsertMemo(input: UpsertMemoInput): MemoNote {
+    return this.memoManager.upsertMemo(input);
+  }
+
+  toggleMemoDone(id: string, done?: boolean): MemoNote | null {
+    return this.memoManager.toggleDone(id, done);
+  }
+
+  snoozeMemo(id: string, minutes: number): MemoNote | null {
+    return this.memoManager.snoozeMemo(id, minutes);
+  }
+
+  deleteMemo(id: string): boolean {
+    return this.memoManager.deleteMemo(id);
+  }
+
+  listAssistantMessages(): AssistantMessage[] {
+    return [...this.assistantMessages];
+  }
+
+  private buildAssistantAttachment(
+    filePath: string,
+    kindHint?: "image" | "file"
+  ): AssistantAttachment | null {
+    const abs = path.resolve(filePath);
+    if (!fs.existsSync(abs)) return null;
+    const ext = path.extname(abs).toLowerCase();
+    const isImg =
+      kindHint === "image" ||
+      [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext);
+    let dataUrl: string | undefined;
+    if (isImg) {
+      try {
+        const stat = fs.statSync(abs);
+        if (stat.size > 0 && stat.size <= 8 * 1024 * 1024) {
+          const mime =
+            ext === ".png"
+              ? "image/png"
+              : ext === ".webp"
+                ? "image/webp"
+                : ext === ".gif"
+                  ? "image/gif"
+                  : "image/jpeg";
+          dataUrl = `data:${mime};base64,${fs.readFileSync(abs).toString("base64")}`;
+        }
+      } catch {
+        // ignore thumbnail read failure
+      }
+    }
+    return {
+      kind: isImg ? "image" : "file",
+      path: abs,
+      name: path.basename(abs),
+      ...(dataUrl ? { dataUrl } : {}),
+    };
+  }
+
+  private appendAssistantMessage(
+    partial: Omit<AssistantMessage, "id" | "ts"> & { id?: string; ts?: number }
+  ): AssistantMessage {
+    const msg: AssistantMessage = {
+      id: partial.id || `asst-${Date.now()}-${randomUUID().slice(0, 6)}`,
+      role: partial.role,
+      text: partial.text,
+      ts: partial.ts ?? Date.now(),
+      ...(partial.harness ? { harness: partial.harness } : {}),
+      ...(partial.model ? { model: partial.model } : {}),
+      ...(partial.attachments?.length ? { attachments: partial.attachments } : {}),
+      ...(partial.actions?.length ? { actions: partial.actions } : {}),
+      ...(partial.source ? { source: partial.source } : {}),
+    };
+    this.assistantMessages = [...this.assistantMessages, msg].slice(-200);
+    const snapshot = this.listAssistantMessages();
+    this.emitStatePatch({ assistantMessages: snapshot });
+    saveJsonAtomic(this.assistantHistoryFile, this.assistantMessages).catch(() => {});
+    return msg;
+  }
+
+  async clearAssistantHistory(): Promise<void> {
+    this.assistantMessages = [];
+    this.emitStatePatch({ assistantMessages: [] });
+    await saveJsonAtomic(this.assistantHistoryFile, []).catch(() => {});
+    await this.memoryManager.resetSession(ASSISTANT_THREAD_ID).catch(() => {});
+    this.emitActivity({
+      level: "info",
+      category: "system",
+      title: "已开启全新的个人助手对话",
+      threadId: ASSISTANT_THREAD_ID,
+    });
+  }
+
+  private buildPersonalAssistantSystemContext(
+    cfg: AgentConfig,
+    ctx: ThreadIsolationContext,
+    imageGenNotice: string
+  ): string {
+    const nowLabel = formatBeijingNow();
+    const memos = this.memoManager.listMemos().filter((m) => !m.done).slice(0, 20);
+    const memoLines =
+      memos.length > 0
+        ? memos
+            .map((m) => {
+              const due = m.remindAt ? ` [提醒: ${formatBeijingTimestamp(m.remindAt)}]` : "";
+              const pin = m.pinned ? " [置顶]" : "";
+              const body = m.content ? ` — ${m.content.slice(0, 80)}` : "";
+              return `- (${m.id})${pin} ${m.title}${due}${body}`;
+            })
+            .join("\n")
+        : "- （暂无未完成便签）";
+
+    const activeTasks = this.scheduledTaskManager
+      .listTasks()
+      .filter((t) => t.enabled && t.status === "active")
+      .slice(0, 15);
+    const taskLines =
+      activeTasks.length > 0
+        ? activeTasks
+            .map((t) => {
+              const nextStr = t.nextRunAt ? formatBeijingTimestamp(t.nextRunAt) : "待定";
+              const target = t.targetLabel || t.targetThreadId;
+              return `- (${t.id}) ${t.title} · ${formatScheduleLabel(t.schedule)} · 下次 ${nextStr} · 发给 ${target}`;
+            })
+            .join("\n")
+        : "- （暂无生效中的定时任务）";
+
+    const focus = this.getPetFocusTimer?.();
+    const focusLine =
+      focus?.active && focus.endAt && focus.endAt > Date.now()
+        ? `当前进行中：「${focus.label || "专注倒计时"}」，还剩约 ${Math.max(1, Math.ceil((focus.endAt - Date.now()) / 60_000))} 分钟（结束于 ${formatBeijingTimestamp(focus.endAt)}）`
+        : "当前无进行中的倒计时";
+
+    const activeSubs = this.getRuntimeState().activeSubagents || [];
+    const subLines =
+      activeSubs.length > 0
+        ? activeSubs
+            .map((s) => `- (${s.id}) [${s.displayTarget || s.harness}] ${s.task.slice(0, 60)}`)
+            .join("\n")
+        : "- （当前无运行中的后台任务）";
+
+    const ownerWx = this.resolveOwnerWxEnv();
+    const wxNote =
+      ownerWx && ownerWx.WECHAT_ACCOUNT_ID
+        ? `微信 Hub 当前在线（账号 ${ownerWx.WECHAT_ACCOUNT_ID}），如需帮主人查微信消息、联系人或代发微信，可直接运行环境变量中配置的 \`wx\` CLI。`
+        : "微信 Hub 当前未连接或未登录，你无需依赖微信即可独立完成所有本机任务、命令行操作、网页搜索、生图、便签与桌面提醒。";
+
+    const aliases = cfg.threadAliases || {};
+    const whitelistSummary = Array.from(
+      new Set([...(cfg.allowDirectThreads || []), ...(cfg.allowGroupThreads || [])])
+    )
+      .slice(0, 15)
+      .map((id) => (aliases[id] ? `${aliases[id]} (${id})` : id))
+      .join("、");
+
+    return [
+      "# 你的身份与工作模式（本机全权个人助手）",
+      "你是主人在 macOS 电脑上直接对话的专属个人 AI 助手与桌面灵宠大脑，**独立于微信运行**。",
+      "- **沟通风格**：直接、真诚、高效、温暖，像主人的得力搭档；支持清晰 Markdown（标题、列表、代码块），**不需要**伪装成微信里的真人聊天，也无需受微信短气泡字数限制。",
+      `- **全权本机能力**：工作目录 \`${ctx.runWorkspaceDir}\`，拥有与 Owner 相同的完整本机权限（Shell、文件读写、Python/Node 脚本、Codex/Claude/AGY CLI、联网搜索、屏幕自检、生图等）。${wxNote}`,
+      whitelistSummary ? `- **微信常用白名单联系人**：${whitelistSummary}` : "",
+      imageGenNotice ? `\n${imageGenNotice}` : "",
+      "",
+      "## 实时桌面状态",
+      `- 当前北京时间：${nowLabel}`,
+      `- 桌面灵宠倒计时：${focusLine}`,
+      "- 未完成便签与提醒：",
+      memoLines,
+      "- 生效中的定时任务：",
+      taskLines,
+      "- 后台 Subagent 任务：",
+      subLines,
+      "",
+      "## 可直接调用的桌面联动指令（按需附在回复末尾，系统会自动执行并向主人隐藏原始标签）",
+      "1. **设置任意时长桌面灵宠倒计时 / 番茄钟（1～240 分钟任意值）**：",
+      "   - 开启：`[[PET_TIMER:分钟数|提醒标题]]`（例如 `[[PET_TIMER:37|关火提醒]]`、`[[PET_TIMER:12|拿快递]]`、`[[PET_TIMER:25|论文写作]]`）",
+      "   - 取消：`[[PET_TIMER:cancel]]`",
+      "2. **管理 macOS 风格便签与带提醒的待办（同步到桌面灵宠便签框）**：",
+      "   - 新增：`[[MEMO_ADD(title=简短标题, at=2026-12-31 15:30 或 +30m, color=amber|sky|emerald|rose|violet, pinned=true):详细说明]]`（`at`/`color`/`pinned` 均为可选；不设 `at` 即为纯便签）",
+      "   - 勾选完成：`[[MEMO_DONE:便签ID或标题关键词]]`",
+      "   - 删除便签：`[[MEMO_DEL:便签ID或标题关键词]]`",
+      "3. **设置一次性 / 周期性定时提醒或定时后台任务（无需微信即可在本机桌面与灵宠到点触发）**：",
+      "   - 一次性：`[[SCHEDULE(at=2026-12-31 20:00, title=开会):提醒内容]]` 或 `[[SCHEDULE(at=+45m, title=拿外卖):去拿外卖]]`",
+      "   - 周期性：`[[SCHEDULE(every=daily@08:30, title=吃药):记得吃药]]`、`[[SCHEDULE(every=weekdays@09:00, title=打卡):上班打卡]]`、`[[SCHEDULE(every=weekly:1+3+5@10:00, title=周报):写周报]]`、`[[SCHEDULE(every=2h, title=喝水):喝口水活动下]]`",
+      "   - 定时自动执行后台任务：`[[SCHEDULE(every=daily@08:30, mode=subagent, title=AI早报):搜索昨晚至今 AI 重要新闻并总结发给我]]`",
+      "   - 若主人明确要求到点发微信给某好友，加 `target=好友备注名或wxid`；否则省略 `target` 默认发到本机个人助手并摇响灵宠金铃！",
+      "   - 取消定时任务：`[[CANCEL_SCHEDULE:任务ID或关键词]]`",
+      "4. **派发耗时后台 Subagent 任务（不阻塞当前对话，完成后自动回传到本助手窗口）**：",
+      "   - `[[DELEGATE:完整任务目标与交付要求]]`（可指定模型：`[[DELEGATE(harness=codex, model=gpt-6.3-astra):...]]`）",
+      "   - 中止后台任务：`[[CANCEL_SUBAGENT:任务ID或all]]`",
+      "5. **展示本地生成图片或交付文件**：",
+      "   - 图片：`[[IMAGE:/绝对路径/xxx.png]]`；任意文件：`[[FILE:/绝对路径/xxx.pdf]]`",
+      "6. **写入全局长期记忆**：`[[REMEMBER:要长期记住的偏好或信息]]`",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  async sendAssistantMessage(req: SendAssistantMessageRequest): Promise<{
+    ok: boolean;
+    userMessage?: AssistantMessage;
+    replyMessage?: AssistantMessage;
+    error?: string;
+  }> {
+    const cleanText = (req.text || "").trim();
+    const rawAttachments = Array.isArray(req.attachments) ? req.attachments : [];
+    if (!cleanText && rawAttachments.length === 0) {
+      return { ok: false, error: "消息内容不能为空" };
+    }
+
+    await this.ensureDirectories();
+    const userAttachments: AssistantAttachment[] = [];
+    const imagePaths: string[] = [];
+    const fileNotes: string[] = [];
+    for (const a of rawAttachments) {
+      if (!a?.path) continue;
+      const built = this.buildAssistantAttachment(a.path, a.kind);
+      if (!built) continue;
+      userAttachments.push(built);
+      if (built.kind === "image") {
+        imagePaths.push(built.path);
+      } else {
+        fileNotes.push(`[附加文件：${built.name}，本机路径：${built.path}]`);
+      }
+    }
+
+    const userMessage = this.appendAssistantMessage({
+      role: "user",
+      text: cleanText || (userAttachments.length > 0 ? "[已发送附件]" : ""),
+      attachments: userAttachments.length > 0 ? userAttachments : undefined,
+      source: req.source || "studio",
+    });
+
+    const cfg = this.getConfig();
+    const role: ThreadRole = "owner";
+    const ctx = this.getThreadIsolationContext(cfg, ASSISTANT_THREAD_ID, role);
+    await fsp.mkdir(ctx.runWorkspaceDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
+
+    const routing = resolveEffectiveThreadOverride(cfg, ASSISTANT_THREAD_ID, role);
+    const harness = routing.harness;
+    const providerIdOverride = routing.providerIdOverride;
+    const modelOverride = routing.modelOverride;
+    const reasoningEffortOverride = routing.reasoningEffortOverride;
+
+    let activeProviderId = providerIdOverride || cfg.activeProviderIds?.[harness] || "";
+    let activeModelLabel = modelOverride || "";
+    try {
+      const overrideProv = providerIdOverride
+        ? this.providerManager.getProvider(providerIdOverride)
+        : undefined;
+      const provider =
+        (overrideProv && overrideProv.harness === harness ? overrideProv : undefined) ||
+        this.providerManager.getActiveProvider(harness, cfg.activeProviderIds);
+      activeProviderId = provider.id;
+      if (!activeModelLabel && provider.model) {
+        activeModelLabel = provider.model;
+      }
+    } catch {
+      // handled inside runWithHarness
+    }
+    const sessionProviderKey = modelOverride
+      ? `${activeProviderId}@${modelOverride}`
+      : activeProviderId;
+
+    return this.enqueueThread(ASSISTANT_THREAD_ID, async () => {
+      const controller = new AbortController();
+      this.inFlightThreads.add(ASSISTANT_THREAD_ID);
+      this.threadAbortControllers.set(ASSISTANT_THREAD_ID, controller);
+      this.emitRuntimeState();
+
+      try {
+        const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
+        const systemCtx = this.buildPersonalAssistantSystemContext(cfg, ctx, imageGenNotice);
+        const memoryContent = this.memoryManager.readMemory().trim();
+        const fullSystemBlock = [
+          systemCtx,
+          memoryContent ? `\n## 主人全局记忆参考 (memory.md)\n${memoryContent.slice(0, 3500)}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const sysHash = createHash("sha256")
+          .update(`assistant-v1:${fullSystemBlock.slice(0, 4000)}`)
+          .digest("hex")
+          .slice(0, 16);
+
+        const compat = this.memoryManager.getCompatibleSession(ASSISTANT_THREAD_ID, {
+          harness,
+          providerId: sessionProviderKey,
+          sandboxMode: ctx.sandboxMode,
+          role,
+          memoryHash: sysHash,
+        });
+
+        const subNotes = this.pendingSubagentNotes.get(ASSISTANT_THREAD_ID) || [];
+        if (subNotes.length > 0) {
+          this.pendingSubagentNotes.delete(ASSISTANT_THREAD_ID);
+        }
+        const userPayloadLines = [
+          `[当前北京时间: ${formatBeijingNow()}]`,
+          ...(subNotes.length > 0 ? ["[后台任务动态]", ...subNotes] : []),
+          ...(fileNotes.length > 0 ? fileNotes : []),
+          cleanText || "请查看我附带的图片或文件并协助处理。",
+        ];
+
+        const isFresh = !compat.session?.sessionId;
+        const prompt = isFresh
+          ? `${fullSystemBlock}\n\n---\n\n# 主人消息\n${userPayloadLines.join("\n")}`
+          : [
+              `[实时桌面状态同步]`,
+              this.buildPersonalAssistantSystemContext(cfg, ctx, "").split("## 实时桌面状态")[1]?.split("## 可直接调用的桌面联动指令")[0]?.trim() || "",
+              "---",
+              ...userPayloadLines,
+            ]
+              .filter(Boolean)
+              .join("\n");
+
+        this.emitActivity({
+          level: "info",
+          category: "harness",
+          title: `个人助手正在思考 (${harness}${activeModelLabel ? ` · ${activeModelLabel}` : ""})`,
+          detail: cleanText.slice(0, 120),
+          threadId: ASSISTANT_THREAD_ID,
+          harness,
+        });
+
+        const startedAt = Date.now();
+        const runTimeoutMs = Math.max(180_000, Number(cfg.turnTimeoutMs || 120_000) * 2);
+        let result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+          workspaceDir: ctx.runWorkspaceDir,
+          prompt,
+          sessionId: compat.session?.sessionId || null,
+          imagePaths,
+          sandboxMode: ctx.sandboxMode,
+          networkAccess: true,
+          timeoutMs: runTimeoutMs,
+          isolateCodingInstructions: false,
+          signal: controller.signal,
+          ...(providerIdOverride ? { providerIdOverride } : {}),
+          ...(modelOverride ? { modelOverride } : {}),
+          ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
+          ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
+        });
+
+        if (compat.session?.sessionId && !result.reply.trim() && !controller.signal.aborted) {
+          await this.memoryManager.resetSession(ASSISTANT_THREAD_ID).catch(() => {});
+          result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+            workspaceDir: ctx.runWorkspaceDir,
+            prompt: `${fullSystemBlock}\n\n---\n\n# 主人消息\n${userPayloadLines.join("\n")}`,
+            sessionId: null,
+            imagePaths,
+            sandboxMode: ctx.sandboxMode,
+            networkAccess: true,
+            timeoutMs: runTimeoutMs,
+            isolateCodingInstructions: false,
+            signal: controller.signal,
+            ...(providerIdOverride ? { providerIdOverride } : {}),
+            ...(modelOverride ? { modelOverride } : {}),
+            ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
+            ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
+          });
+        }
+
+        const actionBadges: AssistantActionBadge[] = [];
+        let working = (result.reply || "").trim();
+
+        const { cleanedReply: afterMem, mutated: memMutated } =
+          await this.applyOwnerMemoryDirectives(working, {
+            threadId: ASSISTANT_THREAD_ID,
+            role,
+          });
+        if (memMutated) {
+          actionBadges.push({ kind: "memory", label: "已更新全局记忆" });
+        }
+
+        const afterCancelSub = this.applyOwnerSubagentCancelDirectives(afterMem, {
+          threadId: ASSISTANT_THREAD_ID,
+          role,
+        });
+
+        const afterTimer = await this.applyOwnerPetTimerDirectives(afterCancelSub, {
+          threadId: ASSISTANT_THREAD_ID,
+          role,
+          actionBadges,
+        });
+
+        const afterMemo = this.applyOwnerMemoDirectives(afterTimer, {
+          threadId: ASSISTANT_THREAD_ID,
+          role,
+          source: req.source === "pet" ? "pet" : "assistant",
+          actionBadges,
+        });
+
+        const beforeTaskIds = new Set(this.scheduledTaskManager.listTasks().map((t) => t.id));
+        const afterSched = await this.applyScheduleDirectives(afterMemo, {
+          threadId: ASSISTANT_THREAD_ID,
+          role,
+        });
+        for (const t of this.scheduledTaskManager.listTasks()) {
+          if (!beforeTaskIds.has(t.id)) {
+            actionBadges.push({
+              kind: "schedule",
+              label: `定时任务：${t.title}`,
+            });
+          }
+        }
+
+        const { cleanedReply: afterDelegate, dispatchedTasks } =
+          await this.extractAndDispatchSubagents(afterSched, {
+            threadId: ASSISTANT_THREAD_ID,
+            role,
+            isSelfTrigger: true,
+            originalMessageBlock: cleanText,
+            imagePaths,
+          });
+        for (const dt of dispatchedTasks) {
+          actionBadges.push({
+            kind: "subagent",
+            label: `后台执行：${dt.slice(0, 32)}`,
+          });
+        }
+
+        // Extract [[IMAGE:...]] and [[FILE:...]] attachments cleanly while keeping Markdown intact
+        const replyAttachments: AssistantAttachment[] = [];
+        const mediaDirs = scanControlDirectives(afterDelegate).filter(
+          (d) => d.tag === "IMAGE" || d.tag === "FILE"
+        );
+        for (const d of mediaDirs) {
+          const p = d.body.trim().replace(/^["']|["']$/g, "");
+          if (!p) continue;
+          const built = this.buildAssistantAttachment(
+            p,
+            d.tag === "IMAGE" ? "image" : "file"
+          );
+          if (built) replyAttachments.push(built);
+        }
+        const finalText = stripControlDirectives(
+          afterDelegate,
+          new Set(["IMAGE", "FILE", "NO_REPLY"])
+        ).trim();
+
+        if (result.sessionId) {
+          await this.memoryManager.setSession(ASSISTANT_THREAD_ID, {
+            sessionId: result.sessionId,
+            harness,
+            providerId: sessionProviderKey,
+            sandboxMode: ctx.sandboxMode,
+            role,
+            memoryHash: sysHash,
+            updatedAt: Date.now(),
+            turnCount: (compat.session?.turnCount || 0) + 1,
+            contextTokens: result.usage?.contextTokens ?? compat.session?.contextTokens,
+            cachedTokens: result.usage?.cachedTokens ?? compat.session?.cachedTokens,
+            tokenSource: result.usage?.contextTokens ? "exact" : "estimated",
+          });
+        }
+
+        const elapsedMs = Date.now() - startedAt;
+        const replyMessage = this.appendAssistantMessage({
+          role: "assistant",
+          text:
+            finalText ||
+            (actionBadges.length > 0
+              ? "已帮你安排好了～"
+              : replyAttachments.length > 0
+                ? "已生成以下内容："
+                : "（模型未返回可见正文）"),
+          harness,
+          model: activeModelLabel || undefined,
+          attachments: replyAttachments.length > 0 ? replyAttachments : undefined,
+          actions: actionBadges.length > 0 ? actionBadges : undefined,
+          source: req.source || "studio",
+        });
+
+        this.emitActivity({
+          level: "success",
+          category: "harness",
+          title: `个人助手回复完成 (${(elapsedMs / 1000).toFixed(1)}s)`,
+          detail: replyMessage.text.slice(0, 120),
+          threadId: ASSISTANT_THREAD_ID,
+          harness,
+        });
+
+        return { ok: true, userMessage, replyMessage };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (controller.signal.aborted || msg.includes("ABORTED_BY_USER")) {
+          this.appendAssistantMessage({
+            role: "system",
+            text: "已中止本轮生成。",
+            source: req.source || "studio",
+          });
+          return { ok: false, userMessage, error: "已中止" };
+        }
+        this.emitActivity({
+          level: "error",
+          category: "harness",
+          title: "个人助手生成失败",
+          detail: msg.slice(0, 220),
+          threadId: ASSISTANT_THREAD_ID,
+          harness,
+        });
+        this.appendAssistantMessage({
+          role: "system",
+          text: `执行出错：${msg}`,
+          source: req.source || "studio",
+        });
+        return { ok: false, userMessage, error: msg };
+      } finally {
+        this.inFlightThreads.delete(ASSISTANT_THREAD_ID);
+        if (this.threadAbortControllers.get(ASSISTANT_THREAD_ID) === controller) {
+          this.threadAbortControllers.delete(ASSISTANT_THREAD_ID);
+        }
+        this.emitRuntimeState();
+      }
+    });
   }
 
   listScheduledTasks(): ScheduledTask[] {

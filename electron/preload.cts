@@ -8,10 +8,13 @@ import type {
   HarnessId,
   HubConfig,
   IncomingNotificationPayload,
+  PetBoardTab,
   ProviderProfile,
   ScrapeDesktopWeChatRequest,
+  SendAssistantMessageRequest,
   StudioApi,
   ThreadMemoryEpisode,
+  UpsertMemoInput,
   UpsertScheduledTaskInput,
 } from "../shared/types.js";
 
@@ -185,7 +188,37 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:testDesktopPetEffect", effect),
   startDesktopPetTimer: (minutes: number, label?: string) =>
     ipcRenderer.invoke("studio:startDesktopPetTimer", minutes, label),
+  getPetFocusTimer: () => ipcRenderer.invoke("studio:getPetFocusTimer"),
+  openPetBoard: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) =>
+    ipcRenderer.invoke("studio:openPetBoard", opts),
+  setPetBoardOptions: (patch: {
+    pinned?: boolean;
+    alwaysOnTop?: boolean;
+    visible?: boolean;
+    tab?: PetBoardTab;
+  }) => ipcRenderer.invoke("studio:setPetBoardOptions", patch),
   resetDesktopPetPosition: () => ipcRenderer.invoke("studio:resetDesktopPetPosition"),
+
+  // Local Full-Access Personal Assistant
+  listAssistantMessages: () => ipcRenderer.invoke("studio:listAssistantMessages"),
+  sendAssistantMessage: (req: SendAssistantMessageRequest) =>
+    ipcRenderer.invoke("studio:sendAssistantMessage", req),
+  clearAssistantHistory: () => ipcRenderer.invoke("studio:clearAssistantHistory"),
+  abortAssistantTurn: () => ipcRenderer.invoke("studio:abortAssistantTurn"),
+  pickAssistantAttachments: () => ipcRenderer.invoke("studio:pickAssistantAttachments"),
+  saveAssistantClipboardImage: (dataUrl: string, filename?: string) =>
+    ipcRenderer.invoke("studio:saveAssistantClipboardImage", dataUrl, filename),
+  openLocalFile: (filePath: string, reveal?: boolean) =>
+    ipcRenderer.invoke("studio:openLocalFile", filePath, reveal),
+
+  // macOS-style Memos & Reminders
+  listMemos: () => ipcRenderer.invoke("studio:listMemos"),
+  upsertMemo: (input: UpsertMemoInput) => ipcRenderer.invoke("studio:upsertMemo", input),
+  toggleMemoDone: (id: string, done?: boolean) =>
+    ipcRenderer.invoke("studio:toggleMemoDone", id, done),
+  snoozeMemo: (id: string, minutes: number) =>
+    ipcRenderer.invoke("studio:snoozeMemo", id, minutes),
+  deleteMemo: (id: string) => ipcRenderer.invoke("studio:deleteMemo", id),
   pickWallpaperImage: (filePath?: string) =>
     ipcRenderer.invoke("studio:pickWallpaperImage", filePath),
   clearWallpaperImage: () => ipcRenderer.invoke("studio:clearWallpaperImage"),
@@ -224,6 +257,8 @@ const api: StudioApi = {
     subscribe<{ threadId: string; messageId: string }>("studio:messageCommitted", cb),
   onNavigateToThread: (cb: (threadId: string) => void) =>
     subscribe<string>("studio:navigateToThread", cb),
+  onNavigateToAssistant: (cb: () => void) =>
+    subscribe<void>("studio:navigateToAssistant", () => cb()),
   onOpenSubagentDrawer: (cb: () => void) => subscribe<void>("studio:openSubagentDrawer", () => cb()),
   onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) =>
     subscribe<IncomingNotificationPayload>("studio:incomingNotification", cb),

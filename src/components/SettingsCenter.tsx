@@ -1711,7 +1711,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                 {[
                   { label: "打开全局命令面板（搜联系人 / 换肤 / 桌宠）", keys: "⌘ K" },
                   { label: "打开或退出设置中心", keys: "⌘ ," },
-                  { label: "快速切换左侧 6 大工作台面板", keys: "⌘ 1 ~ ⌘ 6" },
+                  { label: "快速切换左侧 7 大工作台面板", keys: "⌘ 1 ~ ⌘ 7" },
                   { label: "对话工作台内搜索当前聊天记录", keys: "⌘ F" },
                   { label: "聊天输入框粘贴剪贴板截图直发", keys: "⌘ V" },
                   { label: "保存全局人设 / 人物专属记忆", keys: "⌘ S" },

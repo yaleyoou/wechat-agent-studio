@@ -2,22 +2,25 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BookOpenText,
+  Bot,
   Cat,
   CornerDownLeft,
   Cpu,
   MessageSquare,
   Palette,
+  Pin,
   Power,
   QrCode,
   Search,
   Settings,
   Smile,
   Sparkles,
+  StickyNote,
   Terminal,
   Timer,
   X,
 } from "lucide-react";
-import type { AgentConfig, UiSkinId, WeChatChat } from "@shared/types";
+import type { AgentConfig, PetBoardTab, UiSkinId, WeChatChat } from "@shared/types";
 import { UI_SKINS } from "../themes";
 import { ContactAvatar } from "./ContactAvatar";
 import { formatLastMessagePreview } from "../utils/message-preview";
@@ -40,6 +43,7 @@ interface CommandPaletteProps {
   onToggleDesktopPet: () => void;
   onPreviewPetReminder: () => void;
   onStartPetFocusTimer?: (minutes: number, label?: string) => void;
+  onOpenPetBoard?: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => void;
   onSelectSkin: (skin: UiSkinId) => void;
 }
 
@@ -73,6 +77,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleDesktopPet,
   onPreviewPetReminder,
   onStartPetFocusTimer,
+  onOpenPetBoard,
   onSelectSkin,
 }) => {
   const [query, setQuery] = useState("");
@@ -194,38 +199,45 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <MessageSquare className="w-4 h-4 text-accent" />,
       },
       {
+        tab: "assistant",
+        title: "个人助手与便签",
+        sub: "无需微信的全权个人助手、CLI 调用、macOS 便签提醒与任意倒计时",
+        shortcut: "⌘2",
+        icon: <Bot className="w-4 h-4 text-accent" />,
+      },
+      {
         tab: "harness",
         title: "模型与 Harness",
         sub: "Codex / Claude Code / Antigravity 路由与测速",
-        shortcut: "⌘2",
+        shortcut: "⌘3",
         icon: <Cpu className="w-4 h-4 text-accent" />,
       },
       {
         tab: "memory",
         title: "全局记忆与人设",
         sub: "编辑 memory.md、蒸馏聊天风格、人物专属记忆",
-        shortcut: "⌘3",
+        shortcut: "⌘4",
         icon: <BookOpenText className="w-4 h-4 text-accent" />,
       },
       {
         tab: "automation",
         title: "自动化与日程",
         sub: "定时提醒、主动聊天、朋友圈互动",
-        shortcut: "⌘4",
+        shortcut: "⌘5",
         icon: <Sparkles className="w-4 h-4 text-accent" />,
       },
       {
         tab: "stickers",
         title: "表情包图库",
         sub: "管理与标注微信收藏表情包",
-        shortcut: "⌘5",
+        shortcut: "⌘6",
         icon: <Smile className="w-4 h-4 text-accent" />,
       },
       {
         tab: "logs",
         title: "运行日志",
         sub: "查看实时推理、网关事件与导出脱敏诊断",
-        shortcut: "⌘6",
+        shortcut: "⌘7",
         icon: <Terminal className="w-4 h-4 text-accent" />,
       },
     ];
@@ -248,6 +260,42 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const petEnabled = agentConfig.desktopPet?.enabled !== false;
     list.push(
+      {
+        id: "act:pet-board-pin",
+        group: "actions",
+        title: "钉出独立桌面便签提醒框",
+        subtitle: "在桌面常驻固定一个便签、提醒与个人助手快捷浮窗",
+        keywords: "memo note sticky 便签 提醒 固定 钉出 浮窗 桌宠",
+        icon: <Pin className="w-4 h-4 text-amber-tone" />,
+        onSelect: () => {
+          onOpenPetBoard?.({ tab: "memos", pinned: true });
+          onClose();
+        },
+      },
+      {
+        id: "act:pet-board-timer",
+        group: "actions",
+        title: "打开灵宠自定义倒计时面板",
+        subtitle: "设置 1～240 分钟任意时长与自定义标题的桌宠倒计时",
+        keywords: "timer focus pomodoro 番茄钟 倒计时 计时 任意时长",
+        icon: <Timer className="w-4 h-4 text-accent" />,
+        onSelect: () => {
+          onOpenPetBoard?.({ tab: "timer" });
+          onClose();
+        },
+      },
+      {
+        id: "act:pet-board-memos",
+        group: "actions",
+        title: "展开灵宠随身便签与快聊",
+        subtitle: "在桌面灵宠旁快速记便签、查提醒或直接向全权助手提问",
+        keywords: "memo reminders assistant 便签 随身板 灵宠 快聊",
+        icon: <StickyNote className="w-4 h-4 text-emerald-tone" />,
+        onSelect: () => {
+          onOpenPetBoard?.({ tab: "memos" });
+          onClose();
+        },
+      },
       {
         id: "act:settings",
         group: "actions",
@@ -430,6 +478,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onToggleDesktopPet,
     onPreviewPetReminder,
     onStartPetFocusTimer,
+    onOpenPetBoard,
     onOpenAuthModal,
     onSelectSkin,
   ]);

@@ -3,14 +3,15 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type {
-  ActivityEvent,
-  AgentConfig,
-  HarnessId,
-  SandboxMode,
-  ThreadMemoryEpisode,
-  ThreadMemoryRecord,
-  ThreadRole,
+import {
+  ASSISTANT_THREAD_ID,
+  type ActivityEvent,
+  type AgentConfig,
+  type HarnessId,
+  type SandboxMode,
+  type ThreadMemoryEpisode,
+  type ThreadMemoryRecord,
+  type ThreadRole,
 } from "../../shared/types.js";
 
 export const ISOLATED_WX_ENV: Readonly<Record<string, string>> = Object.freeze({
@@ -27,6 +28,7 @@ export function resolveThreadRole(
   threadId: string,
   isSelfTrigger = false
 ): ThreadRole {
+  if (threadId === ASSISTANT_THREAD_ID) return "owner";
   const explicit = cfg.threadRoles?.[threadId];
   if (explicit === "owner" || explicit === "friend" || explicit === "guest") {
     return explicit;

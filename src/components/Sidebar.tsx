@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   BookOpenText,
+  Bot,
   Cat,
   Check,
   ChevronRight,
@@ -31,6 +32,7 @@ import { UI_SKINS, UI_SKIN_MAP } from "../themes";
 
 export type NavTab =
   | "chat"
+  | "assistant"
   | "harness"
   | "memory"
   | "automation"
@@ -53,6 +55,7 @@ interface SidebarProps {
   agentState: AgentRuntimeState;
   providers: ProviderProfile[];
   unreadTotal: number;
+  pendingMemoCount?: number;
   stickerCount: number;
   errorLogCount: number;
   memoryDirty: boolean;
@@ -77,6 +80,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   agentConfig,
   agentState,
   unreadTotal,
+  pendingMemoCount = 0,
   errorLogCount,
   memoryDirty,
   togglingAgent,
@@ -144,6 +148,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         unreadTotal > 0 ? (
           <span className="min-w-[20px] h-5 px-1.5 text-[11px] font-semibold tabular-nums rounded-full bg-[var(--accent-soft)] text-accent inline-flex items-center justify-center">
             {unreadTotal > 99 ? "99+" : unreadTotal}
+          </span>
+        ) : null,
+    },
+    {
+      id: "assistant",
+      label: "个人助手",
+      icon: <Bot className="w-4 h-4" />,
+      badge:
+        pendingMemoCount > 0 ? (
+          <span
+            className="min-w-[20px] h-5 px-1.5 text-[11px] font-semibold tabular-nums rounded-full bg-[var(--amber-soft)] text-amber-tone inline-flex items-center justify-center"
+            title={`${pendingMemoCount} 条待办便签`}
+          >
+            {pendingMemoCount > 99 ? "99+" : pendingMemoCount}
           </span>
         ) : null,
     },
