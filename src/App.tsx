@@ -148,6 +148,12 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       dynamicStateEnabled: true,
       antiTuringTestGuard: true,
     },
+    scheduledTasks: {
+      enabled: true,
+      allowFriendReminders: true,
+      maxFriendRemindersPerThread: 5,
+      missedGraceMinutes: 15,
+    },
   },
   agentState: {
     running: false,
@@ -835,6 +841,7 @@ export default function App() {
                 <AutomationPanel
                   agentConfig={snapshot.agentConfig}
                   chats={chats}
+                  scheduledTasks={snapshot.scheduledTasks || []}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
                   onNotify={notify}
                 />

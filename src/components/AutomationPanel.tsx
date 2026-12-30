@@ -31,20 +31,24 @@ import type {
   AgentConfig,
   HumanRealismConfig,
   MacPermissionsStatus,
+  ScheduledTask,
+  ScheduledTasksConfig,
   ThreadRole,
   WeChatChat,
   WeChatMoment,
 } from "@shared/types";
 import { RBAC_META, RBAC_OPTIONS, type RbacRoleState } from "./ChatWorkbench";
+import { ScheduledTasksSection } from "./ScheduledTasksSection";
 
 interface AutomationPanelProps {
   agentConfig: AgentConfig;
   chats: WeChatChat[];
+  scheduledTasks?: ScheduledTask[];
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
-type AutoSubTab = "reply" | "proactive" | "moments" | "desktop";
+type AutoSubTab = "reply" | "schedule" | "proactive" | "moments" | "desktop";
 
 const DEFAULT_HUMAN_REALISM: HumanRealismConfig = {
   typingDelayEnabled: true,
@@ -251,6 +255,7 @@ const ThreadListEditor: React.FC<ThreadListEditorProps> = ({
 export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   agentConfig,
   chats,
+  scheduledTasks = [],
   onUpdateAgentConfig,
   onNotify,
 }) => {
@@ -852,21 +857,33 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
             {(
               [
                 { id: "reply", label: "回复与权限" },
+                { id: "schedule", label: "定时任务" },
                 { id: "proactive", label: "主动聊天" },
                 { id: "moments", label: "朋友圈" },
                 { id: "desktop", label: "生图与桌面" },
               ] as Array<{ id: AutoSubTab; label: string }>
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                data-active={subTab === t.id}
-                onClick={() => setSubTab(t.id)}
-                className="studio-segment-item"
-              >
-                <span>{t.label}</span>
-              </button>
-            ))}
+            ).map((t) => {
+              const activeScheduledCount =
+                t.id === "schedule"
+                  ? scheduledTasks.filter((s) => s.enabled && s.status === "active").length
+                  : 0;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-active={subTab === t.id}
+                  onClick={() => setSubTab(t.id)}
+                  className="studio-segment-item"
+                >
+                  <span>{t.label}</span>
+                  {activeScheduledCount > 0 && (
+                    <span className="ml-1.5 px-1.5 py-0.2 rounded-full bg-emerald-500/18 text-emerald-tone text-[10.5px] font-semibold">
+                      {activeScheduledCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -874,6 +891,29 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
       {/* Focused Scrollable Settings Content */}
       <div className="flex-1 overflow-y-auto px-6 py-5">
         <div className="max-w-[820px] mx-auto space-y-5 pb-10">
+          {/* TAB: Scheduled Tasks & Reminders */}
+          {subTab === "schedule" && (
+            <ScheduledTasksSection
+              tasks={scheduledTasks}
+              chats={chats}
+              agentConfig={draft}
+              onPatchScheduledConfig={(patch: Partial<ScheduledTasksConfig>) =>
+                setDraft({
+                  ...draft,
+                  scheduledTasks: {
+                    enabled: true,
+                    allowFriendReminders: true,
+                    maxFriendRemindersPerThread: 5,
+                    missedGraceMinutes: 15,
+                    ...(draft.scheduledTasks || {}),
+                    ...patch,
+                  },
+                })
+              }
+              onNotify={onNotify}
+            />
+          )}
+
           {/* TAB 1: Reply & RBAC Permissions */}
           {subTab === "reply" && (
             <>

@@ -10,6 +10,7 @@ import type {
   MomentsConfig,
   ProactiveConfig,
   ProviderProfile,
+  ScheduledTasksConfig,
   StickerEntry,
   StickersConfig,
   ThreadModelOverride,
@@ -350,6 +351,13 @@ export function createDefaultAgentConfig(): AgentConfig {
     antiTuringTestGuard: true,
   };
 
+  const scheduledTasks: ScheduledTasksConfig = {
+    enabled: true,
+    allowFriendReminders: true,
+    maxFriendRemindersPerThread: 5,
+    missedGraceMinutes: 15,
+  };
+
   return {
     autoReplyEnabled: false,
     dryRun: false,
@@ -401,6 +409,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     imageGen,
     memoryAutomation,
     humanRealism,
+    scheduledTasks,
   };
 }
 
@@ -848,6 +857,34 @@ export class AppStore {
             typeof patch.humanRealism?.antiTuringTestGuard === "boolean"
               ? patch.humanRealism.antiTuringTestGuard
               : baseHr.antiTuringTestGuard,
+        };
+      })(),
+      scheduledTasks: (() => {
+        const baseSch = base.scheduledTasks ?? {
+          enabled: true,
+          allowFriendReminders: true,
+          maxFriendRemindersPerThread: 5,
+          missedGraceMinutes: 15,
+        };
+        return {
+          enabled:
+            typeof patch.scheduledTasks?.enabled === "boolean"
+              ? patch.scheduledTasks.enabled
+              : baseSch.enabled,
+          allowFriendReminders:
+            typeof patch.scheduledTasks?.allowFriendReminders === "boolean"
+              ? patch.scheduledTasks.allowFriendReminders
+              : baseSch.allowFriendReminders,
+          maxFriendRemindersPerThread:
+            typeof patch.scheduledTasks?.maxFriendRemindersPerThread === "number" &&
+            Number.isFinite(patch.scheduledTasks.maxFriendRemindersPerThread)
+              ? Math.max(1, Math.min(20, Math.floor(patch.scheduledTasks.maxFriendRemindersPerThread)))
+              : baseSch.maxFriendRemindersPerThread,
+          missedGraceMinutes:
+            typeof patch.scheduledTasks?.missedGraceMinutes === "number" &&
+            Number.isFinite(patch.scheduledTasks.missedGraceMinutes)
+              ? Math.max(1, Math.min(180, Math.floor(patch.scheduledTasks.missedGraceMinutes)))
+              : baseSch.missedGraceMinutes,
         };
       })(),
     };

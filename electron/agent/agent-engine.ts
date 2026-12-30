@@ -14,12 +14,14 @@ import type {
   IncomingNotificationPayload,
   ProviderProfile,
   SandboxMode,
+  ScheduledTask,
   SendQuoteTarget,
   StickerEntry,
   SubagentStepEvent,
   ThreadMemoryEpisode,
   ThreadMemoryRecord,
   ThreadRole,
+  UpsertScheduledTaskInput,
   WeChatChatHistory,
   WeChatChatHistoryItem,
   WeChatMessage,
@@ -56,6 +58,12 @@ import {
   type OutgoingAction,
   type ProactiveTriggerResult,
 } from "./proactive-scheduler.js";
+import {
+  formatBeijingTimestamp,
+  formatScheduleLabel,
+  parseScheduleDirectiveSpec,
+  ScheduledTaskManager,
+} from "./scheduled-task-manager.js";
 import { StickerManager } from "./sticker-manager.js";
 
 export type { OutgoingAction } from "./proactive-scheduler.js";
@@ -145,6 +153,8 @@ const MAX_RECENT_SUBAGENTS = 15;
 const MAX_STEPS_PER_SUBAGENT = 50;
 const DELEGATE_TAG_REGEX = /\[\[DELEGATE(?:\(([^)]*)\))?:([\s\S]*?)\]\]/gi;
 const CANCEL_SUBAGENT_TAG_REGEX = /\[\[CANCEL_SUBAGENT:([^\]]+)\]\]/gi;
+const SCHEDULE_TAG_REGEX = /\[\[SCHEDULE\(([^)]+)\):([\s\S]*?)\]\]/gi;
+const CANCEL_SCHEDULE_TAG_REGEX = /\[\[CANCEL_SCHEDULE:([^\]]+)\]\]/gi;
 
 function formatElapsedDuration(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -276,6 +286,7 @@ export class AgentEngine {
   public readonly stickerManager: StickerManager;
   public readonly momentsEngine: MomentsEngine;
   public readonly proactiveScheduler: ProactiveScheduler;
+  public readonly scheduledTaskManager: ScheduledTaskManager;
 
   private readonly rateLimiter = new RateLimiter();
   private readonly processedList: string[];
@@ -305,6 +316,7 @@ export class AgentEngine {
   private proactiveTimer: NodeJS.Timeout | null = null;
   private momentsTimer: NodeJS.Timeout | null = null;
   private memoryTimer: NodeJS.Timeout | null = null;
+  private scheduleTimer: NodeJS.Timeout | null = null;
 
   constructor(opts: AgentEngineOptions) {
     this.hubManager = opts.hubManager;
@@ -375,6 +387,28 @@ export class AgentEngine {
         this.parseOutgoingActions(rawReply, cfgOverride, context),
       sendActions: (threadId, seedId, actions, sendOpts) =>
         this.sendActions(threadId, seedId, actions, sendOpts),
+      onActivity: this.onActivity,
+    });
+
+    this.scheduledTaskManager = new ScheduledTaskManager({
+      storeDir: this.storeDir,
+      hubManager: this.hubManager,
+      getConfig: this.getConfig,
+      getChatLabel: (threadId) => this.getChatLabel(threadId),
+      enqueueThread: (threadId, fn) => this.enqueueThread(threadId, fn),
+      callHarnessForThread: (threadId, block, imagePaths) =>
+        this.callHarnessForThread(threadId, block, imagePaths),
+      parseOutgoingActions: (rawReply, cfgOverride, context) =>
+        this.parseOutgoingActions(rawReply, cfgOverride, context),
+      sendActions: (threadId, seedId, actions, sendOpts) =>
+        this.sendActions(threadId, seedId, actions, sendOpts),
+      dispatchSubagent: (task, onDone) => this.dispatchScheduledSubagent(task, onDone),
+      onTasksChanged: (tasks) => {
+        this.emitStatePatch({ scheduledTasks: tasks });
+        if (this.running && this.stopAbortController && !this.stopAbortController.signal.aborted) {
+          this.rearmScheduleTimer(this.stopAbortController.signal);
+        }
+      },
       onActivity: this.onActivity,
     });
   }
@@ -451,9 +485,11 @@ export class AgentEngine {
   reloadPersistedState(): void {
     this.memoryManager.reloadSessions();
     this.stickerManager.reloadCatalog();
+    this.scheduledTaskManager.reload();
     this.emitStatePatch({
       memoryText: this.memoryManager.readMemory(),
       stickers: this.stickerManager.listStickers(),
+      scheduledTasks: this.scheduledTaskManager.listTasks(),
       agentState: this.getRuntimeState(),
     });
   }
@@ -507,6 +543,7 @@ export class AgentEngine {
     this.scheduleNextProactiveTick(signal);
     this.scheduleNextMomentsTick(signal);
     this.scheduleNextMemoryMaintenanceTick(signal);
+    this.scheduleNextTaskTick(signal, 1500);
   }
 
   async stop(): Promise<void> {
@@ -525,6 +562,10 @@ export class AgentEngine {
     if (this.memoryTimer) {
       clearTimeout(this.memoryTimer);
       this.memoryTimer = null;
+    }
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
     }
 
     for (const entry of this.debounceBuffers.values()) {
@@ -616,6 +657,42 @@ export class AgentEngine {
       }
     }, intervalMs);
     this.memoryTimer.unref?.();
+  }
+
+  private rearmScheduleTimer(signal: AbortSignal): void {
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
+    this.scheduleNextTaskTick(signal);
+  }
+
+  private scheduleNextTaskTick(signal: AbortSignal, overrideDelayMs?: number): void {
+    if (signal.aborted || !this.running) return;
+    const delayMs =
+      typeof overrideDelayMs === "number"
+        ? Math.max(500, overrideDelayMs)
+        : this.scheduledTaskManager.getNextTickDelayMs();
+    this.scheduleTimer = setTimeout(async () => {
+      if (signal.aborted || !this.running) return;
+      try {
+        await this.scheduledTaskManager.tick();
+      } catch (err) {
+        this.emitActivity({
+          level: "error",
+          category: "schedule",
+          title: "定时任务调度检查出错",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        this.scheduleNextTaskTick(signal);
+      }
+    }, delayMs);
+  }
+
+  notifySystemWake(): void {
+    if (!this.running) return;
+    void this.scheduledTaskManager.tick().catch(() => {});
   }
 
   private async runMemoryMaintenanceTick(signal: AbortSignal): Promise<void> {
@@ -1421,6 +1498,28 @@ export class AgentEngine {
         ]
       : [];
 
+    const scheduleEnabled = cfg.scheduledTasks?.enabled !== false;
+    const ownerScheduleLines = scheduleEnabled
+      ? [
+          "- **定时提醒与定时任务（主人全权）**：当主人在微信中让你“几点提醒我干啥 / 过几分钟叫我 / 每天几点发消息 / 到点帮我给某人发消息 / 每天几点自动查资料汇报”时，先用自然口吻确认，再在回复末尾附带标记（系统会自动落盘持久化并在发出微信前剥离标记）：",
+          "  - 一次性提醒：`[[SCHEDULE(at=2026-12-30 15:30, title=开组会):提醒主人准备开组会]]` 或相对时间 `[[SCHEDULE(at=+20m, title=拿外卖):提醒主人下楼拿外卖]]`（请结合 `[当前时间]` 换算北京时间）。",
+          "  - 周期提醒：`[[SCHEDULE(every=daily@08:30, title=吃药):提醒主人吃药]]`、`[[SCHEDULE(every=weekdays@09:00, title=打卡):提醒主人上班打卡]]`、`[[SCHEDULE(every=weekly:1+3+5@10:00, title=周报):提醒交周报]]`、`[[SCHEDULE(every=2h, title=喝水):提醒喝水]]`。",
+          "  - 到点代发给指定好友/群：加上 `target=联系人备注或wxid`（如 `[[SCHEDULE(at=2026-12-30 20:00, target=板栗饼, title=提醒吃饭):早点吃饭呀]]`；若要求原样逐字发不润色可加 `verbatim=true`）。",
+          "  - 到点自动执行后台 Subagent 干活并汇报：加上 `mode=subagent`（可附 `harness=codex, model=...`），如 `[[SCHEDULE(every=daily@08:30, mode=subagent, title=AI早报):搜索昨晚到今早 AI 领域重要动态并整理成精炼早报发给主人]]`。",
+          "  - 查询/取消定时任务：每轮消息末尾附带 `[定时任务实时状态]`，主人问“还有哪些提醒/定时任务”时直接据实回答；主人要求取消时附带 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]` 或 `[[CANCEL_SCHEDULE:all]]`。",
+        ]
+      : [];
+
+    const friendScheduleLines =
+      scheduleEnabled && cfg.scheduledTasks?.allowFriendReminders !== false
+        ? [
+            "- **帮好友记个小提醒（仅限一次性、仅限给对方本人发，对外严禁暴露技术字眼）**：",
+            "  - 当好友请你“过半小时叫我起床 / 下午三点提醒我交作业”时，用纯真人口吻答应（如“行 到点喊你”），并在回复末尾悄悄附带 `[[SCHEDULE(at=+30m, title=叫起床):提醒对方该起床了]]` 或 `[[SCHEDULE(at=2026-12-30 15:00, title=交作业):提醒对方交作业]]`。",
+            "  - 若对方说不用提醒了，附带 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]` 悄悄取消。",
+            "  - 严禁提“定时任务/闹钟程序/系统/AI/自动触发”，也不要帮好友设周期任务或代发给其他人。",
+          ]
+        : [];
+
     if (role === "owner") {
       const wxBin = this.hubManager.resolveBinary("wx");
       const accountId = this.hubManager.getActiveAccountId();
@@ -1447,6 +1546,7 @@ export class AgentEngine {
         "  - 修改或删除已有记忆：`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 替换后内容（留空表示删除）[[/MEMORY_PATCH]]`",
         "  - 注意：只有主人明确要求记住/修改长期事实时才输出上述标记，普通闲聊不要随意写记忆。",
         ...quoteReplyLines,
+        ...ownerScheduleLines,
         ...ownerSubagentDelegationLines,
         "=== 权限说明结束 ===",
       ].join("\n");
@@ -1475,6 +1575,7 @@ export class AgentEngine {
         dynamicLifeStateLine,
         ...nonOwnerIdentityShield,
         ...quoteReplyLines,
+        ...friendScheduleLines,
         ...friendSubagentDelegationLines,
         "=== 权限说明结束 ===",
       ]
@@ -1562,6 +1663,8 @@ export class AgentEngine {
     const cleanedRaw = rawReply
       .replace(DELEGATE_TAG_REGEX, "")
       .replace(CANCEL_SUBAGENT_TAG_REGEX, "")
+      .replace(SCHEDULE_TAG_REGEX, "")
+      .replace(CANCEL_SCHEDULE_TAG_REGEX, "")
       .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, "")
       .replace(/\[\[REMEMBER:[^\]]+\]\]/gi, "")
       .replace(/\[\[NO_REPLY\]\]/gi, "")
@@ -1940,6 +2043,353 @@ export class AgentEngine {
     return "";
   }
 
+  private buildLiveScheduledTasksBlock(role: ThreadRole, threadId: string): string {
+    const cfg = this.getConfig();
+    if (cfg.scheduledTasks?.enabled === false) return "";
+    const all = this.scheduledTaskManager.listTasks();
+    const now = Date.now();
+
+    if (role === "owner") {
+      const active = all.filter((t) => t.enabled && t.status === "active");
+      const recentCutoff = now - 24 * 60 * 60 * 1000;
+      const recentDone = all
+        .filter((t) => !t.enabled && t.lastRunAt && t.lastRunAt >= recentCutoff)
+        .slice(0, 3);
+      if (active.length === 0 && recentDone.length === 0) {
+        return "[定时任务实时状态: 当前 0 个启用中]";
+      }
+      const lines: string[] = [`[定时任务实时状态: 当前 ${active.length} 个启用中]`];
+      for (const t of active.slice(0, 12)) {
+        const modeLabel = t.mode === "subagent" ? "后台任务" : "提醒";
+        const targetInfo =
+          t.targetThreadId !== threadId ? ` | 发给:${t.targetLabel || t.targetThreadId}` : "";
+        const nextStr = t.nextRunAt ? formatBeijingTimestamp(t.nextRunAt) : "待定";
+        lines.push(
+          `- [${t.id}] ${modeLabel} | ${t.title} | ${formatScheduleLabel(t.schedule)} | 下次:${nextStr}${targetInfo}`
+        );
+      }
+      if (active.length > 12) {
+        lines.push(`- （其余 ${active.length - 12} 个请在桌面端定时任务面板查看）`);
+      }
+      if (recentDone.length > 0) {
+        lines.push("[近 24 小时已结束/错过的定时任务]:");
+        for (const r of recentDone) {
+          const st = r.status === "missed" ? "已错过" : "已触发";
+          lines.push(`- [${r.id}] ${st} | ${r.title} | ${r.lastRunSummary || ""}`);
+        }
+      }
+      return lines.join("\n");
+    }
+
+    if (role === "friend" && cfg.scheduledTasks?.allowFriendReminders !== false) {
+      const ownActive = all.filter(
+        (t) => t.enabled && t.status === "active" && t.targetThreadId === threadId
+      );
+      if (ownActive.length === 0) return "";
+      const summary = ownActive
+        .slice(0, 5)
+        .map(
+          (t) =>
+            `[${t.id}]「${t.title}」(${t.nextRunAt ? formatBeijingTimestamp(t.nextRunAt) : ""})`
+        )
+        .join("、");
+      return `[你答应对方到点提醒的事项（共 ${ownActive.length} 件，对外严禁提“定时任务/系统”）：${summary}]`;
+    }
+
+    return "";
+  }
+
+  private async resolveTargetThreadId(
+    targetRaw: string | undefined,
+    fallbackThreadId: string
+  ): Promise<{ threadId: string; label: string }> {
+    const clean = (targetRaw || "").trim();
+    if (!clean || /^(?:me|self|current|自己|我|本会话)$/i.test(clean)) {
+      return { threadId: fallbackThreadId, label: await this.getChatLabel(fallbackThreadId) };
+    }
+    if (
+      clean === "filehelper" ||
+      clean.startsWith("wxid_") ||
+      clean.startsWith("gh_") ||
+      clean.endsWith("@chatroom")
+    ) {
+      return { threadId: clean, label: await this.getChatLabel(clean) };
+    }
+
+    const lower = clean.toLowerCase();
+    const aliases = this.getConfig().threadAliases || {};
+    // 1. Exact alias match
+    for (const [tid, alias] of Object.entries(aliases)) {
+      if (alias?.trim().toLowerCase() === lower) {
+        return { threadId: tid, label: alias.trim() };
+      }
+    }
+    // 2. Exact cached chat label match
+    for (const [tid, label] of this.chatMetaCache.entries()) {
+      if (label.trim().toLowerCase() === lower) {
+        return { threadId: tid, label };
+      }
+    }
+
+    const client = this.hubManager.getClient();
+    const accountId = this.hubManager.getActiveAccountId();
+    if (client && accountId) {
+      try {
+        const chats = await client.listChats(accountId, 100);
+        const exactChat = chats.find((c) => c.displayName?.trim().toLowerCase() === lower);
+        if (exactChat) {
+          this.chatMetaCache.set(exactChat.id, exactChat.displayName);
+          return { threadId: exactChat.id, label: exactChat.displayName };
+        }
+        const fuzzyChat = chats.find((c) => c.displayName?.trim().toLowerCase().includes(lower));
+        if (fuzzyChat) {
+          this.chatMetaCache.set(fuzzyChat.id, fuzzyChat.displayName);
+          return { threadId: fuzzyChat.id, label: fuzzyChat.displayName };
+        }
+      } catch {
+        // Fallback to contacts search
+      }
+      try {
+        const contacts = await client.listContacts(accountId, clean);
+        const exactContact = contacts.find(
+          (c) =>
+            c.remark?.trim().toLowerCase() === lower ||
+            c.nickname?.trim().toLowerCase() === lower ||
+            c.displayName?.trim().toLowerCase() === lower ||
+            c.alias?.trim().toLowerCase() === lower
+        );
+        const chosen = exactContact || contacts[0];
+        if (chosen) {
+          const label = chosen.remark || chosen.displayName || chosen.nickname || chosen.id;
+          this.chatMetaCache.set(chosen.id, label);
+          return { threadId: chosen.id, label };
+        }
+      } catch {
+        // Ignore contact lookup failure
+      }
+    }
+
+    // 3. Fuzzy alias/cache fallback
+    for (const [tid, alias] of Object.entries(aliases)) {
+      if (alias?.trim().toLowerCase().includes(lower)) {
+        return { threadId: tid, label: alias.trim() };
+      }
+    }
+    this.emitActivity({
+      level: "warn",
+      category: "schedule",
+      title: `定时任务目标联系人未找到「${clean}」，已回退到当前会话`,
+      threadId: fallbackThreadId,
+    });
+    return { threadId: fallbackThreadId, label: await this.getChatLabel(fallbackThreadId) };
+  }
+
+  private async applyScheduleDirectives(
+    rawReply: string,
+    context: { threadId: string; role: ThreadRole }
+  ): Promise<string> {
+    const createMatches = Array.from(rawReply.matchAll(SCHEDULE_TAG_REGEX));
+    const cancelMatches = Array.from(rawReply.matchAll(CANCEL_SCHEDULE_TAG_REGEX));
+    if (createMatches.length === 0 && cancelMatches.length === 0) {
+      return rawReply;
+    }
+
+    const cleaned = rawReply
+      .replace(SCHEDULE_TAG_REGEX, "")
+      .replace(CANCEL_SCHEDULE_TAG_REGEX, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+    const cfg = this.getConfig();
+    if (cfg.scheduledTasks?.enabled === false) {
+      this.emitActivity({
+        level: "warn",
+        category: "schedule",
+        title: "定时任务功能已关闭，已忽略对话中的定时指令",
+        threadId: context.threadId,
+      });
+      return cleaned;
+    }
+
+    if (context.role === "guest") {
+      this.emitActivity({
+        level: "warn",
+        category: "schedule",
+        title: "已拦截 Guest 角色的定时任务指令",
+        threadId: context.threadId,
+      });
+      return cleaned;
+    }
+
+    if (context.role === "friend" && cfg.scheduledTasks?.allowFriendReminders === false) {
+      this.emitActivity({
+        level: "warn",
+        category: "schedule",
+        title: "已拦截好友定时提醒指令（当前设置已关闭好友提醒）",
+        threadId: context.threadId,
+      });
+      return cleaned;
+    }
+
+    // Handle cancellations first
+    for (const m of cancelMatches) {
+      const q = (m[1] || "").trim();
+      if (!q) continue;
+      this.scheduledTaskManager.cancelByQuery(
+        q,
+        context.role === "owner" ? undefined : context.threadId
+      );
+    }
+
+    // Handle creations
+    const now = Date.now();
+    const maxFriendPerThread = Math.max(
+      1,
+      Number(cfg.scheduledTasks?.maxFriendRemindersPerThread ?? 5)
+    );
+    for (const m of createMatches) {
+      const parsed = parseScheduleDirectiveSpec(m[1] || "", m[2] || "", now);
+      if (!parsed) {
+        this.emitActivity({
+          level: "warn",
+          category: "schedule",
+          title: "无法解析对话中的定时任务参数",
+          detail: (m[0] || "").slice(0, 140),
+          threadId: context.threadId,
+        });
+        continue;
+      }
+
+      if (context.role === "friend") {
+        if (parsed.schedule.kind !== "once") {
+          this.emitActivity({
+            level: "warn",
+            category: "schedule",
+            title: "已拦截好友周期性定时任务请求（好友仅允许一次性提醒）",
+            detail: parsed.content.slice(0, 80),
+            threadId: context.threadId,
+          });
+          continue;
+        }
+        if (
+          !parsed.schedule.runAt ||
+          parsed.schedule.runAt <= now + 5_000 ||
+          parsed.schedule.runAt > now + 31 * 24 * 60 * 60 * 1000
+        ) {
+          this.emitActivity({
+            level: "warn",
+            category: "schedule",
+            title: "好友提醒时间超出允许范围（需在未来 30 天内）",
+            detail: parsed.content.slice(0, 80),
+            threadId: context.threadId,
+          });
+          continue;
+        }
+        if (this.scheduledTaskManager.countActiveForThread(context.threadId) >= maxFriendPerThread) {
+          this.emitActivity({
+            level: "warn",
+            category: "schedule",
+            title: `好友定时提醒已达上限 (${maxFriendPerThread})，已忽略多余创建`,
+            detail: parsed.content.slice(0, 80),
+            threadId: context.threadId,
+          });
+          continue;
+        }
+        try {
+          await this.scheduledTaskManager.upsertTask({
+            title: parsed.title,
+            content: parsed.content,
+            mode: "remind",
+            polishWithAi: true,
+            targetThreadId: context.threadId,
+            createdByThreadId: context.threadId,
+            createdByRole: "friend",
+            schedule: parsed.schedule,
+            enabled: true,
+          });
+        } catch (err) {
+          this.emitActivity({
+            level: "warn",
+            category: "schedule",
+            title: "创建好友提醒失败",
+            detail: err instanceof Error ? err.message : String(err),
+            threadId: context.threadId,
+          });
+        }
+        continue;
+      }
+
+      // Owner role: full capability
+      if (parsed.schedule.kind === "once" && parsed.schedule.runAt && parsed.schedule.runAt <= now) {
+        this.emitActivity({
+          level: "warn",
+          category: "schedule",
+          title: "一次性定时任务触发时间已过期，已忽略",
+          detail: `${parsed.title || parsed.content.slice(0, 40)} (${formatBeijingTimestamp(parsed.schedule.runAt, true)})`,
+          threadId: context.threadId,
+        });
+        continue;
+      }
+
+      try {
+        const resolvedTarget = await this.resolveTargetThreadId(parsed.target, context.threadId);
+        await this.scheduledTaskManager.upsertTask({
+          title: parsed.title,
+          content: parsed.content,
+          mode: parsed.mode,
+          polishWithAi: parsed.polishWithAi,
+          targetThreadId: resolvedTarget.threadId,
+          targetLabel: resolvedTarget.label,
+          createdByThreadId: context.threadId,
+          createdByRole: "owner",
+          schedule: parsed.schedule,
+          ...(parsed.mode === "subagent" && parsed.harness ? { harness: parsed.harness } : {}),
+          ...(parsed.mode === "subagent" && parsed.model ? { model: parsed.model } : {}),
+          enabled: true,
+        });
+      } catch (err) {
+        this.emitActivity({
+          level: "warn",
+          category: "schedule",
+          title: "创建主人定时任务失败",
+          detail: err instanceof Error ? err.message : String(err),
+          threadId: context.threadId,
+        });
+      }
+    }
+
+    return cleaned;
+  }
+
+  private async dispatchScheduledSubagent(
+    task: ScheduledTask,
+    onDone: (outcome: { ok: boolean; summary: string }) => void
+  ): Promise<{ ok: boolean; summary?: string; error?: string }> {
+    const cfg = this.getConfig();
+    if (cfg.subagentEnabled === false) {
+      return { ok: false, error: "后台 Subagent 功能当前已关闭" };
+    }
+    if (this.activeSubagents.size >= MAX_SUBAGENTS_TOTAL) {
+      return { ok: false, error: `后台 Subagent 全局并发已达上限 (${MAX_SUBAGENTS_TOTAL})` };
+    }
+    const peerLabel = task.targetLabel || (await this.getChatLabel(task.targetThreadId));
+    const targetRole = resolveThreadRole(cfg, task.targetThreadId, false);
+    const effectiveRole: ThreadRole = task.createdByRole === "owner" ? "owner" : targetRole;
+    void this.spawnSubagentTask({
+      threadId: task.targetThreadId,
+      peerLabel,
+      role: effectiveRole,
+      isSelfTrigger: Boolean(cfg.selfTriggerThreads?.includes(task.targetThreadId)),
+      task: `[定时任务「${task.title}」] ${task.content}`,
+      requestedHarness: task.harness,
+      requestedModel: task.model,
+      originalMessageBlock: `[定时任务于 ${formatBeijingNow()} 自动触发]\n任务标题：${task.title}\n任务目标：${task.content}`,
+      imagePaths: [],
+      onFinished: onDone,
+    });
+    return { ok: true, summary: `已派发后台 Subagent 执行「${task.title}」` };
+  }
+
   private applyOwnerSubagentCancelDirectives(
     rawReply: string,
     context: { threadId: string; role: ThreadRole }
@@ -2237,13 +2687,15 @@ export class AgentEngine {
       ? `${recentSubNotes.join("\n")}\n\n`
       : "";
     const liveSubagentStatus = this.buildLiveSubagentStatusBlock(role, threadId);
+    const liveScheduledTasks = this.buildLiveScheduledTasksBlock(role, threadId);
     const excludeSet = excludeMessageIds?.length ? new Set(excludeMessageIds) : undefined;
     const baseEnrichedBlock =
       subNotesPrefix +
       (ctx.allowMediaReturn
         ? `${messageBlock}\n[本会话文件/图片输出目录: ${ctx.threadOutbox}]`
         : messageBlock) +
-      (liveSubagentStatus ? `\n\n${liveSubagentStatus}` : "");
+      (liveSubagentStatus ? `\n\n${liveSubagentStatus}` : "") +
+      (liveScheduledTasks ? `\n\n${liveScheduledTasks}` : "");
     const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
 
     let cachedFreshHistory: string | null = null;
@@ -2521,7 +2973,12 @@ export class AgentEngine {
       role,
     });
 
-    const { cleanedReply, dispatchedTasks } = await this.extractAndDispatchSubagents(afterCancel, {
+    const afterSchedule = await this.applyScheduleDirectives(afterCancel, {
+      threadId,
+      role,
+    });
+
+    const { cleanedReply, dispatchedTasks } = await this.extractAndDispatchSubagents(afterSchedule, {
       threadId,
       role,
       isSelfTrigger: selfFlag,
@@ -2680,6 +3137,7 @@ export class AgentEngine {
     requestedModel?: string;
     originalMessageBlock: string;
     imagePaths: string[];
+    onFinished?: (outcome: { ok: boolean; summary: string }) => void;
   }): Promise<void> {
     const {
       threadId,
@@ -2691,6 +3149,7 @@ export class AgentEngine {
       requestedModel,
       originalMessageBlock,
       imagePaths,
+      onFinished,
     } = params;
     const subId = `sub-${randomUUID().slice(0, 8)}`;
     const controller = new AbortController();
@@ -2869,6 +3328,7 @@ export class AgentEngine {
           harness,
           meta: { subId, role },
         });
+        onFinished?.({ ok: true, summary: "执行完成（无外发文本）" });
         return;
       }
 
@@ -2878,6 +3338,7 @@ export class AgentEngine {
         isSelfTrigger,
       });
       if (!actions.length) {
+        onFinished?.({ ok: true, summary: "执行完成（无外发内容）" });
         return;
       }
 
@@ -2891,6 +3352,7 @@ export class AgentEngine {
       const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       const preview = formatActionsPreview(actions, 140);
       this.recordSubagentFinished(activeTask, "succeeded", { resultPreview: preview });
+      onFinished?.({ ok: true, summary: `已完成 (${elapsedSec}s)：${preview}` });
       this.pushSubagentNote(
         threadId,
         role === "owner"
@@ -2910,9 +3372,11 @@ export class AgentEngine {
       const msg = err instanceof Error ? err.message : String(err);
       if (controller.signal.aborted || msg.includes("ABORTED_BY_USER")) {
         this.recordSubagentFinished(activeTask, "aborted", { error: "已中止" });
+        onFinished?.({ ok: false, summary: "任务已被中止" });
         return;
       }
       this.recordSubagentFinished(activeTask, "failed", { error: msg.slice(0, 240) });
+      onFinished?.({ ok: false, summary: `执行失败：${msg.slice(0, 140)}` });
       this.emitActivity({
         level: "error",
         category: "harness",
@@ -4969,6 +5433,30 @@ export class AgentEngine {
   ): Promise<ProactiveTriggerResult> {
     await this.ensureDirectories();
     return this.proactiveScheduler.triggerNow(threadId, { force: true, dryRun });
+  }
+
+  listScheduledTasks(): ScheduledTask[] {
+    return this.scheduledTaskManager.listTasks();
+  }
+
+  async upsertScheduledTask(input: UpsertScheduledTaskInput): Promise<ScheduledTask> {
+    await this.ensureDirectories();
+    return this.scheduledTaskManager.upsertTask(input);
+  }
+
+  toggleScheduledTask(taskId: string, enabled: boolean): ScheduledTask | null {
+    return this.scheduledTaskManager.toggleTask(taskId, enabled);
+  }
+
+  deleteScheduledTask(taskId: string): boolean {
+    return this.scheduledTaskManager.deleteTask(taskId);
+  }
+
+  async runScheduledTaskNow(
+    taskId: string
+  ): Promise<{ ok: boolean; summary?: string; error?: string }> {
+    await this.ensureDirectories();
+    return this.scheduledTaskManager.runTaskNow(taskId);
   }
 
   async checkMomentsNow(dryRun?: boolean): Promise<MomentsCheckResult> {

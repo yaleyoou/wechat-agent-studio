@@ -10,6 +10,7 @@ import type {
   ProviderProfile,
   StudioApi,
   ThreadMemoryEpisode,
+  UpsertScheduledTaskInput,
 } from "../shared/types.js";
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -132,6 +133,15 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:consolidateThreadMemory", threadId, opts),
   deleteThreadMemory: (threadId: string) => ipcRenderer.invoke("studio:deleteThreadMemory", threadId),
   resetSession: (threadId?: string) => ipcRenderer.invoke("studio:resetSession", threadId),
+  listScheduledTasks: () => ipcRenderer.invoke("studio:listScheduledTasks"),
+  upsertScheduledTask: (input: UpsertScheduledTaskInput) =>
+    ipcRenderer.invoke("studio:upsertScheduledTask", input),
+  toggleScheduledTask: (taskId: string, enabled: boolean) =>
+    ipcRenderer.invoke("studio:toggleScheduledTask", taskId, enabled),
+  deleteScheduledTask: (taskId: string) =>
+    ipcRenderer.invoke("studio:deleteScheduledTask", taskId),
+  runScheduledTaskNow: (taskId: string) =>
+    ipcRenderer.invoke("studio:runScheduledTaskNow", taskId),
   triggerProactiveNow: (threadId: string, dryRun?: boolean) =>
     ipcRenderer.invoke("studio:triggerProactiveNow", threadId, dryRun),
   checkMomentsNow: (dryRun?: boolean) => ipcRenderer.invoke("studio:checkMomentsNow", dryRun),

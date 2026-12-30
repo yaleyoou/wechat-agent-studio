@@ -14,6 +14,7 @@ import {
   Menu,
   nativeImage,
   Notification,
+  powerMonitor,
   shell,
   systemPreferences,
   Tray,
@@ -32,6 +33,7 @@ import type {
   MessageFileInfoResult,
   ProviderProfile,
   ThreadMemoryEpisode,
+  UpsertScheduledTaskInput,
   WeChatAccount,
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
@@ -635,6 +637,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     harnesses: cachedHarnesses,
     memoryText: store.getMemory(),
     stickers: agentEngine.listStickers(),
+    scheduledTasks: agentEngine.listScheduledTasks(),
     recentLogs: recentLogs.slice(-150),
   };
 }
@@ -1713,6 +1716,32 @@ function registerIpcHandlers(): void {
     emitState({ agentState: agentEngine.getRuntimeState() });
   });
 
+  ipcMain.handle("studio:listScheduledTasks", async () => agentEngine.listScheduledTasks());
+
+  ipcMain.handle("studio:upsertScheduledTask", async (_e, input: UpsertScheduledTaskInput) => {
+    const task = await agentEngine.upsertScheduledTask(input);
+    emitState({ scheduledTasks: agentEngine.listScheduledTasks() });
+    return task;
+  });
+
+  ipcMain.handle("studio:toggleScheduledTask", async (_e, taskId: string, enabled: boolean) => {
+    const task = agentEngine.toggleScheduledTask(taskId, enabled);
+    emitState({ scheduledTasks: agentEngine.listScheduledTasks() });
+    return task;
+  });
+
+  ipcMain.handle("studio:deleteScheduledTask", async (_e, taskId: string) => {
+    const ok = agentEngine.deleteScheduledTask(taskId);
+    emitState({ scheduledTasks: agentEngine.listScheduledTasks() });
+    return { ok };
+  });
+
+  ipcMain.handle("studio:runScheduledTaskNow", async (_e, taskId: string) => {
+    const res = await agentEngine.runScheduledTaskNow(taskId);
+    emitState({ scheduledTasks: agentEngine.listScheduledTasks() });
+    return res;
+  });
+
   ipcMain.handle("studio:triggerProactiveNow", async (_e, threadId: string, dryRun?: boolean) => {
     return agentEngine.triggerProactiveNow(threadId, dryRun);
   });
@@ -2093,6 +2122,14 @@ async function bootstrapServices(): Promise<void> {
 
   registerIpcHandlers();
   setupTray();
+
+  try {
+    powerMonitor.on("resume", () => {
+      agentEngine?.notifySystemWake();
+    });
+  } catch {
+    // Ignore if powerMonitor unavailable in headless environment
+  }
 
   // Sync openAtLogin setting on boot
   try {

@@ -333,6 +333,77 @@ export interface HumanRealismConfig {
   antiTuringTestGuard: boolean;
 }
 
+export type ScheduledTaskMode = "remind" | "subagent";
+
+export type ScheduledTaskScheduleKind = "once" | "daily" | "weekdays" | "weekly" | "interval";
+
+export type ScheduledTaskStatus = "active" | "paused" | "completed" | "missed";
+
+export interface ScheduledTaskSchedule {
+  kind: ScheduledTaskScheduleKind;
+  /** Epoch ms for kind === "once" */
+  runAt?: number;
+  /** Beijing HH:mm (24h) for daily / weekdays / weekly */
+  timeOfDay?: string;
+  /** 0 = Sun, 1 = Mon .. 6 = Sat for weekly */
+  daysOfWeek?: number[];
+  /** Minutes between runs for interval (min 1) */
+  intervalMinutes?: number;
+}
+
+export interface ScheduledTask {
+  id: string;
+  title: string;
+  /** Reminder note or Subagent task prompt */
+  content: string;
+  mode: ScheduledTaskMode;
+  /** For mode === "remind": true = natural persona wording via AI, false = verbatim exact content */
+  polishWithAi?: boolean;
+  targetThreadId: string;
+  targetLabel?: string;
+  createdByThreadId?: string;
+  createdByRole: ThreadRole;
+  schedule: ScheduledTaskSchedule;
+  /** Optional Harness/Model override for mode === "subagent" */
+  harness?: HarnessId;
+  model?: string;
+  enabled: boolean;
+  status: ScheduledTaskStatus;
+  nextRunAt: number | null;
+  lastRunAt?: number | null;
+  lastRunStatus?: "ok" | "error" | "missed" | null;
+  lastRunSummary?: string | null;
+  runCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UpsertScheduledTaskInput {
+  id?: string;
+  title?: string;
+  content: string;
+  mode: ScheduledTaskMode;
+  polishWithAi?: boolean;
+  targetThreadId: string;
+  targetLabel?: string;
+  createdByThreadId?: string;
+  createdByRole?: ThreadRole;
+  schedule: ScheduledTaskSchedule;
+  harness?: HarnessId;
+  model?: string;
+  enabled?: boolean;
+}
+
+export interface ScheduledTasksConfig {
+  enabled: boolean;
+  /** Allow Friend-role contacts to set one-shot reminders for themselves (default true) */
+  allowFriendReminders: boolean;
+  /** Max active reminders a single Friend thread can hold simultaneously (default 5) */
+  maxFriendRemindersPerThread: number;
+  /** Missed-run grace window in minutes on app startup/wake (default 15) */
+  missedGraceMinutes: number;
+}
+
 export interface ConsolidateMemoryResult {
   ok: boolean;
   threadId: string;
@@ -392,13 +463,14 @@ export interface AgentConfig {
   imageGen: ImageGenConfig;
   memoryAutomation?: MemoryAutomationConfig;
   humanRealism?: HumanRealismConfig;
+  scheduledTasks?: ScheduledTasksConfig;
 }
 
 export interface ActivityEvent {
   id: string;
   ts: string;
   level: "info" | "warn" | "error" | "success";
-  category: "hub" | "chat" | "harness" | "proactive" | "moments" | "sticker" | "image" | "system";
+  category: "hub" | "chat" | "harness" | "proactive" | "schedule" | "moments" | "sticker" | "image" | "system";
   title: string;
   detail?: string;
   threadId?: string;
@@ -455,6 +527,7 @@ export interface AppSnapshot {
   harnesses: HarnessDetection[];
   memoryText: string;
   stickers: StickerEntry[];
+  scheduledTasks?: ScheduledTask[];
   recentLogs: ActivityEvent[];
 }
 
@@ -600,6 +673,11 @@ export interface StudioApi {
   ) => Promise<ConsolidateMemoryResult>;
   deleteThreadMemory: (threadId: string) => Promise<{ ok: boolean }>;
   resetSession: (threadId?: string) => Promise<void>;
+  listScheduledTasks: () => Promise<ScheduledTask[]>;
+  upsertScheduledTask: (input: UpsertScheduledTaskInput) => Promise<ScheduledTask>;
+  toggleScheduledTask: (taskId: string, enabled: boolean) => Promise<ScheduledTask | null>;
+  deleteScheduledTask: (taskId: string) => Promise<{ ok: boolean }>;
+  runScheduledTaskNow: (taskId: string) => Promise<{ ok: boolean; summary?: string; error?: string }>;
   triggerProactiveNow: (threadId: string, dryRun?: boolean) => Promise<{ ok: boolean; preview?: string; error?: string }>;
   checkMomentsNow: (dryRun?: boolean) => Promise<{ ok: boolean; summary: string }>;
   listMoments: (limit?: number) => Promise<WeChatMoment[]>;
