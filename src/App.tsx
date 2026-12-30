@@ -826,6 +826,8 @@ export default function App() {
         if (target) {
           e.preventDefault();
           setCommandPaletteOpen(false);
+          setAuthModalOpen(false);
+          setSubagentDrawer({ open: false, threadId: null });
           setActiveTab(target);
           setExternalSelect(null);
         }
@@ -847,6 +849,29 @@ export default function App() {
       notify("error", `触发桌宠动效失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }, [notify]);
+
+  const handleStartPetFocusTimer = useCallback(
+    async (minutes: number, label?: string) => {
+      if (!window.studio?.startDesktopPetTimer) {
+        notify("info", `预览模式：桌宠将开启 ${label || `${minutes} 分钟倒计时`}`);
+        return;
+      }
+      try {
+        const res = await window.studio.startDesktopPetTimer(minutes, label);
+        if (res.ok) {
+          notify(
+            "success",
+            res.active
+              ? `桌面灵宠已开启「${res.label || `${minutes} 分钟专注`}」，到点自动摇铃提醒`
+              : "已取消桌面灵宠倒计时",
+          );
+        }
+      } catch (err) {
+        notify("error", `桌宠倒计时失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [notify],
+  );
 
   const handleClearLogView = useCallback(() => {
     let maxTs = Date.now();
@@ -1019,19 +1044,30 @@ export default function App() {
         skin={skin}
         onClose={() => setCommandPaletteOpen(false)}
         onSelectTab={(tab) => {
+          setAuthModalOpen(false);
+          setSubagentDrawer({ open: false, threadId: null });
           setActiveTab(tab);
           setExternalSelect(null);
         }}
         onJumpToThread={(tid) => {
+          setAuthModalOpen(false);
+          setSubagentDrawer({ open: false, threadId: null });
           navigateSeqRef.current += 1;
           setActiveTab("chat");
           setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
         }}
-        onOpenAuthModal={() => setAuthModalOpen(true)}
-        onOpenSubagentDrawer={() => handleOpenSubagentDrawer()}
+        onOpenAuthModal={() => {
+          setSubagentDrawer({ open: false, threadId: null });
+          setAuthModalOpen(true);
+        }}
+        onOpenSubagentDrawer={() => {
+          setAuthModalOpen(false);
+          handleOpenSubagentDrawer();
+        }}
         onToggleAgentRunning={handleToggleAgentRunning}
         onToggleDesktopPet={handleToggleDesktopPet}
         onPreviewPetReminder={() => void handlePreviewPetReminder()}
+        onStartPetFocusTimer={(mins, lbl) => void handleStartPetFocusTimer(mins, lbl)}
         onSelectSkin={handleSelectSkin}
       />
 

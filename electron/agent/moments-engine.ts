@@ -27,6 +27,7 @@ import {
 
 interface MomentsPersistedState {
   seenPostIds: string[];
+  likedPostIds?: string[];
   seenReplyKeys: string[];
   dailyLikes: Record<string, number>;
   dailyComments: Record<string, number>;
@@ -73,7 +74,9 @@ export class MomentsEngine {
 
   private state: MomentsPersistedState;
   private seenSet: Set<string>;
+  private likedSet: Set<string>;
   private seenReplySet: Set<string>;
+  private readonly commentAttempts = new Map<string, number>();
   private running = false;
 
   constructor(opts: MomentsEngineOptions) {
@@ -89,11 +92,13 @@ export class MomentsEngine {
     const loaded = loadJsonFile<Partial<MomentsPersistedState>>(this.stateFile, {});
     this.state = {
       seenPostIds: Array.isArray(loaded.seenPostIds) ? loaded.seenPostIds.filter(Boolean) : [],
+      likedPostIds: Array.isArray(loaded.likedPostIds) ? loaded.likedPostIds.filter(Boolean) : [],
       seenReplyKeys: Array.isArray(loaded.seenReplyKeys) ? loaded.seenReplyKeys.filter(Boolean) : [],
       dailyLikes: loaded.dailyLikes && typeof loaded.dailyLikes === "object" ? loaded.dailyLikes : {},
       dailyComments: loaded.dailyComments && typeof loaded.dailyComments === "object" ? loaded.dailyComments : {},
     };
     this.seenSet = new Set(this.state.seenPostIds);
+    this.likedSet = new Set(this.state.likedPostIds);
     this.seenReplySet = new Set(this.state.seenReplyKeys);
   }
 
@@ -627,7 +632,11 @@ export class MomentsEngine {
         }
 
         const wantLike = Boolean(
-          mCfg.allowLike && decision.like && !post.likedByMe && likesToday < maxLikes
+          mCfg.allowLike &&
+            decision.like &&
+            !post.likedByMe &&
+            !this.likedSet.has(post.id) &&
+            likesToday < maxLikes
         );
         const wantComment = Boolean(
           mCfg.allowComment && decision.comment && commentsToday < maxComments
@@ -659,6 +668,8 @@ export class MomentsEngine {
           if (wantLike) {
             try {
               await client.likeMoment(accountId, post.id);
+              this.likedSet.add(post.id);
+              this.state.likedPostIds = Array.from(this.likedSet).slice(-500);
               likesToday += 1;
               liked += 1;
               this.state.dailyLikes = { [todayKey]: likesToday };
@@ -693,12 +704,15 @@ export class MomentsEngine {
               if (opts.signal?.aborted) break;
             }
             try {
+              const attempt = (this.commentAttempts.get(post.id) || 0) + 1;
+              this.commentAttempts.set(post.id, attempt);
               const res = await client.commentMoment(
                 accountId,
                 post.id,
                 decision.comment,
-                idempotencyKeyFor(`${post.id}:${decision.comment}`, 0, "codex-mom")
+                idempotencyKeyFor(`${post.id}:${decision.comment}:${attempt}`, 0, "codex-mom")
               );
+              this.commentAttempts.delete(post.id);
               commentsToday += 1;
               commented += 1;
               this.state.dailyComments = { [todayKey]: commentsToday };

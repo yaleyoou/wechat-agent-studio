@@ -160,7 +160,7 @@ html[data-skin="jade"] {
   --text-muted: #869c90;
   --text-faint: #5c7266;
   --accent: #07c160;
-  --accent-fg: #ffffff;
+  --accent-fg: #032212;
   --accent-text: #34d399;
   --accent-soft: rgba(7, 193, 96, 0.16);
   --accent-border: rgba(7, 193, 96, 0.34);
@@ -190,7 +190,7 @@ html[data-skin="nord"] {
   --text-muted: #8a99ad;
   --text-faint: #627185;
   --accent: #0ea5e9;
-  --accent-fg: #ffffff;
+  --accent-fg: #041927;
   --accent-text: #38bdf8;
   --accent-soft: rgba(14, 165, 233, 0.16);
   --accent-border: rgba(14, 165, 233, 0.34);

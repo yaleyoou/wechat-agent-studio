@@ -15,6 +15,7 @@ import type {
   DistillStyleStats,
   WeChatChat,
 } from "@shared/types";
+import { NumericInput } from "./NumericInput";
 
 interface StyleDistillerModalProps {
   open: boolean;
@@ -293,14 +294,12 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                   )}
                   <label className="flex items-center gap-1.5 text-[12px] text-muted">
                     <span>上翻</span>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={2}
                       max={25}
+                      fallback={10}
                       value={scrapePages}
-                      onChange={(e) =>
-                        setScrapePages(Math.max(2, Math.min(25, Number(e.target.value) || 10)))
-                      }
+                      onChange={setScrapePages}
                       className="studio-input w-14 h-9 px-2 text-right font-mono text-[12.5px]"
                     />
                     <span>屏</span>

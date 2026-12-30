@@ -341,7 +341,7 @@ export class HubManager implements IHubManager {
       }
     }
 
-    await this.stopInternal();
+    await this.stopInternal({ preserveCrashState: true });
 
     if (cfg.mode === "embedded") {
       return this.startEmbedded(cfg);
@@ -486,7 +486,7 @@ export class HubManager implements IHubManager {
 
     if (!healthy) {
       const errMsg = earlyExitError || `Timed out waiting for embedded wx serve at ${url}`;
-      await this.stopInternal();
+      await this.stopInternal({ preserveCrashState: true });
       this.onLog?.("error", "内置微信 Hub 启动失败", errMsg);
       return this.updateStatus({
         mode: "embedded",
@@ -507,7 +507,7 @@ export class HubManager implements IHubManager {
       if (typeof info.pid === "number") pid = info.pid;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      await this.stopInternal();
+      await this.stopInternal({ preserveCrashState: true });
       this.onLog?.("error", "内置微信 Hub 状态校验失败", errMsg);
       return this.updateStatus({
         mode: "embedded",
@@ -680,13 +680,15 @@ export class HubManager implements IHubManager {
     }
   }
 
-  private async stopInternal(): Promise<void> {
-    if (this.autoRestartTimer) {
-      clearTimeout(this.autoRestartTimer);
-      this.autoRestartTimer = null;
+  private async stopInternal(opts?: { preserveCrashState?: boolean }): Promise<void> {
+    if (!opts?.preserveCrashState) {
+      if (this.autoRestartTimer) {
+        clearTimeout(this.autoRestartTimer);
+        this.autoRestartTimer = null;
+      }
+      this.consecutiveCrashes = 0;
+      this.healthySince = 0;
     }
-    this.consecutiveCrashes = 0;
-    this.healthySince = 0;
     const cfg = this.store.getHubConfig();
     const url = this.urlForConfig(cfg);
     this.client = null;

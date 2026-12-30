@@ -25,6 +25,7 @@ import type {
   WeChatChat,
 } from "@shared/types";
 import { ContactAvatar } from "./ContactAvatar";
+import { NumericInput } from "./NumericInput";
 import { StyleDistillerModal } from "./StyleDistillerModal";
 
 interface MemoryPersonaPanelProps {
@@ -1353,17 +1354,14 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                 <label className="space-y-1.5">
                   <span className="text-[12px] text-muted">压缩水位（K tokens）</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={16}
                     max={900}
                     step={16}
+                    fallback={160}
+                    commitOnBlurOnly
                     value={Math.round((memAuto.contextTokenBudget || 160000) / 1000)}
-                    onChange={(e) => {
-                      const k = Math.max(
-                        16,
-                        Math.min(900, Math.floor(Number(e.target.value) || 160)),
-                      );
+                    onChange={(k) => {
                       void handleUpdateMemAuto({ contextTokenBudget: k * 1000 });
                     }}
                     className="studio-input w-full h-9 px-3 text-[13px] font-mono"
@@ -1371,16 +1369,13 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] text-muted">长时闲置轮换（天）</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     max={60}
+                    fallback={14}
+                    commitOnBlurOnly
                     value={Math.max(1, Math.round((memAuto.rotateIdleHours || 336) / 24))}
-                    onChange={(e) => {
-                      const days = Math.max(
-                        1,
-                        Math.min(60, Math.floor(Number(e.target.value) || 14)),
-                      );
+                    onChange={(days) => {
                       void handleUpdateMemAuto({ rotateIdleHours: days * 24 });
                     }}
                     className="studio-input w-full h-9 px-3 text-[13px] font-mono"
@@ -1388,17 +1383,14 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] text-muted">轮数兜底上限（轮）</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={30}
                     max={2000}
                     step={50}
+                    fallback={500}
+                    commitOnBlurOnly
                     value={memAuto.maxSessionTurns}
-                    onChange={(e) => {
-                      const v = Math.max(
-                        30,
-                        Math.min(2000, Math.floor(Number(e.target.value) || 500)),
-                      );
+                    onChange={(v) => {
                       void handleUpdateMemAuto({ maxSessionTurns: v });
                     }}
                     className="studio-input w-full h-9 px-3 text-[13px] font-mono"
@@ -1419,6 +1411,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     <button
                       key={preset.val}
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() =>
                         void handleUpdateMemAuto({ contextTokenBudget: preset.val })
                       }

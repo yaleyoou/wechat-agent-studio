@@ -6,7 +6,7 @@
 
 **开箱即用的 macOS 独立微信 AI Agent 桌面工作台**
 
-内置微信引擎扫码登录 · 多 Harness（Codex / Claude Code / AGY）隔离切换 · 三层隔离记忆与 1M 上下文水位管理 · 三级 RBAC 硬隔离 · 非阻塞后台 Subagent
+内置微信引擎扫码登录 · 多 Harness（Codex / Claude Code / AGY）隔离切换 · 三层隔离记忆与聊天风格蒸馏 · 6 套质感皮肤与可交互桌面灵宠 · 持久化定时提醒与后台 Subagent 实时监控
 
 <p>
   <strong>简体中文</strong> · <a href="./README.en.md">English</a>
@@ -44,14 +44,16 @@
 传统微信机器人通常依赖散落的终端脚本、第三方微信壳进程或单一模型 API，既难管理又容易串台泄密与长聊失忆。**WeChat Agent Studio** 将微信接入、三层记忆引擎、多模型网关切换与拟人化多模态能力整合进一个 Linear / Codex 风格的原生 macOS 桌面工作台：
 
 - **100% 独立运行，零外部微信软件依赖**：构建时自动拉取并校验 MIT 开源微信引擎 `wx` 与 `ffmpeg` / `ffprobe` 打包进 `.app`，应用内扫码登录（自动恢复 409 冲突）、重启免扫码续连，也支持挂载外部 Hub。
-- **三层隔离记忆 + 1M 级 Token 水位防退化**：严格拆分**全局人设**（`memory.md`）与**按人隔离的人物专属记忆**（`memories/threads/<id>.json`），借鉴 LightMem 睡眠期离线提炼、Chroma《Context Rot》Token 水位控制与递进式摘要，彻底解决多好友串味、长聊失忆与人设漂移。
+- **三层隔离记忆 + 聊天说话风格蒸馏 + 1M 级 Token 水位防退化**：严格拆分**全局人设**（`memory.md`）与**按人隔离的人物专属记忆**（`memories/threads/<id>.json`），内置**聊天风格蒸馏器**（支持 Apple Vision 自动翻页识别桌面微信左右气泡或导入聊天记录，本地脱敏提炼真实口头禅与 Few-Shot 范例），结合 LightMem 睡眠期离线提炼与递进式摘要，彻底解决多好友串味、长聊失忆与 AI 腔。
 - **三引擎多 Provider 隔离切换（类 `cc-switch`）**：统一管理 **Codex CLI**、**Claude Code (`cc`)** 与 **Antigravity CLI (`agy`)**，每个 Provider 独立隔离 `Base URL` / `API Key` / `Model` / `Reasoning Effort`，在线拉取 `/v1/models`、一键导入本机配置与 `~/.cc-switch/cc-switch.db`，并支持按角色 / 单会话 / 后台 Subagent 细粒度分流模型。
-- **三级 RBAC 进程级硬隔离 + 去 AI 味护栏**：按联系人/群聊分配 `Owner（主人）`、`Friend（信任好友）`、`Guest（纯聊天）` 与 `Ignore（忽略）`，结合环境变量清洗、独立沙箱目录、非 Owner 编码规则隔离与代码级反破功护栏（[persona-guard.ts](./electron/agent/persona-guard.ts)），杜绝越权窥探与暴露模型身份。
-- **非阻塞后台 Subagent + 聊天点名换模型**：画图、P 图、写代码、查论文等重活由主聊天秒回安抚后异步派发后台 Subagent，期间闲聊完全不阻塞；支持默认 Subagent 配置与聊天内动态点名跨引擎/模型派生。
-- **全链路多模态 & 原生 macOS 桌面体验**：
-  - **四层防漏消息提醒**：独立毛玻璃悬浮桌面弹窗（绕过未签名 macOS 通知中心静默吞消息，不抢焦点、全屏可见、点击直达会话）+ `afplay` 系统提示音 + Dock 未读角标与图标跳动 + 应用内悬浮消息卡片，支持一键测试。
-  - **可交互文件与媒体卡片**：聊天文件/视频自动拉取真实文件名与体积（`PDF / DOCX / ZIP / MP4`），支持一键**打开 / 访达定位 / 另存为**；支持外链卡片直开、内联图片/表情大图灯箱、语音转文字、`⌘V` 粘贴截图直发、表情包自动偷图哈希去重与视觉打标。
-  - **活人感节奏与朋友圈互动**：连发防抖合并、`[[NO_REPLY]]` 自然留白、`|||` 多气泡节奏、原生微信引用回复、主动找人冒泡、支持 **9 图多图理解** 的朋友圈赞评与评论区二次回复、重启未回复消息自动补漏。
+- **三级 RBAC 进程级硬隔离 + Humanizer 去 AI 味护栏**：按联系人/群聊分配 `Owner（主人）`、`Friend（信任好友）`、`Guest（纯聊天）` 与 `Ignore（忽略）`，结合环境变量清洗、独立沙箱目录、非 Owner 编码规则隔离、防图灵测试诱导拦截与中文去 AI 腔护栏（[persona-guard.ts](./electron/agent/persona-guard.ts)），杜绝越权窥探与暴露模型身份。
+- **非阻塞后台 Subagent 实时监控 + 持久化定时与贴心提醒**：
+  - 画图、P 图、写代码、深度调研等重活由主聊天秒回安抚后异步派发后台 Subagent（Owner 无超时限制，Friend 支持并发与日配额管控），内置**后台任务实时轨迹抽屉**随时点开查看进度或中止，支持聊天内点名换模型。
+  - 支持一句话创建**单次 / 每日 / 每周 / 固定间隔**定时提醒与定时后台任务（`[[SCHEDULE:...]]`），并可自动捕捉聊天中提到的日程提前贴心提醒，休眠唤醒后在宽限期内自动补发。
+- **6 套质感主题皮肤 & 可交互桌面灵宠 & 原生 macOS 体验**：
+  - **6 套设计师配色皮肤**：内置 `曜石极夜`、`晨雾浅白`、`微信翠夜`、`暖杏拿铁`、`北境霜蓝`、`极光紫夜` 6 套深浅皮肤，零闪烁冷启动，支持 `⌘K` 全局命令面板与 `⌘1`–`⌘6` 快捷键极速流转。
+  - **常驻可交互桌面灵宠**：内置 `赛博黑猫`、`糯米团子`、`极光小狐` 三款 SVG 动效桌宠（跨全屏空间置顶、空白区完全鼠标穿透），具备呼吸眨眼、夜间打盹、AI 推理/后台任务光环、微信新消息弹跳气泡、定时提醒与快捷番茄钟到点摇金铃卡片。
+  - **四层防漏消息提醒与全链路多模态**：独立毛玻璃悬浮桌面弹窗 + `afplay` 系统提示音 + Dock 未读角标 + 应用内悬浮卡片；支持拖拽文件/图片直发、`⌘V` 粘贴截图、回到底部新消息浮标、真实文件名附件卡片（**打开 / 访达定位 / 另存为**）、语音转文字、表情包偷图去重、**9 图朋友圈视觉互动**以及多屏/窗口级精准截屏自检。
 
 ---
 
@@ -194,7 +196,8 @@ flowchart LR
 - `|||`：将回复拆分为多条自然节奏的微信气泡。
 - `[[NO_REPLY]]`：遇到“嗯嗯”“等下”等过渡句时自主保持沉默。
 - `[[QUOTE:m12]]` / `[[QUOTE:m12|原句片段]]`：按会话短编号发起原生微信引用（支持部分原文引用，失败自动降级普通发送）。
-- `[[DELEGATE:任务]]` / `[[DELEGATE(harness=..., model=...):任务]]`：异步派发后台 Subagent。
+- `[[DELEGATE:任务]]` / `[[DELEGATE(harness=..., model=...):任务]]`：异步派发后台 Subagent（支持实时执行轨迹抽屉查看）。
+- `[[SCHEDULE(kind=..., at=..., mode=remind|subagent, title=...):提醒或任务内容]]` / `[[SCHEDULE_CANCEL:任务ID或标题]]`：持久化创建或取消单次/周期定时提醒与自动任务。
 - `[[IMAGE:<路径>]]` / `[[FILE:<路径>]]` / `[[STICKER:<stickerId>]]`：回传生成的图片、文件或表情库表情包。
 
 ---
@@ -222,14 +225,15 @@ npm start
 
 > 首次执行 `npm start` 或 `npm run pack:mac` 时，`scripts/ensure-wx-binary.mjs` 会自动拉取并校验 MIT 许可的 `wx` / `ffmpeg` / `ffprobe` 二进制文件到 `resources/bin/`。
 
-### 打包安装原生 macOS 应用
+### 打包安装原生 macOS 应用（持久化本地签名，保留隐私权限）
 
 ```bash
-# 构建 .app 包、安装到 /Applications 并进行本地 ad-hoc 签名
-npm run pack:mac
-ditto "release/mac-arm64/WeChat Agent Studio.app" "/Applications/WeChat Agent Studio.app"
-codesign --force --deep --sign - "/Applications/WeChat Agent Studio.app"
+# 一键打包、安装到 /Applications 并使用本机持久开发证书签名（升级不丢失录屏/辅助功能授权）
+npm run install:mac
 open "/Applications/WeChat Agent Studio.app"
+
+# 运行核心自动化回归测试
+npm test
 
 # 或打包可分发的 .dmg 安装镜像
 npm run dist:mac
@@ -251,25 +255,31 @@ npm run dist:mac
 ```text
 wechat-agent-studio/
 ├── electron/
-│   ├── main.ts                    # Electron 主进程、IPC、系统托盘、afplay 提示音、Dock 角标与文件打开
-│   ├── notification-banner.ts     # 独立毛玻璃 macOS 悬浮桌面通知弹窗（跨空间/全屏可见、点击直达会话）
-│   ├── preload.cts                # contextBridge 安全桥接层
+│   ├── main.ts                       # Electron 主进程、IPC、系统托盘、afplay 提示音、macOS 权限检测与文件打开
+│   ├── desktop-pet.ts                # 可交互透明置顶桌面灵宠（3 款动效形象、点击穿透、摇铃提醒与番茄钟倒计时）
+│   ├── pet-preload.cts               # 桌面灵宠专用最小化 contextBridge 桥接
+│   ├── notification-banner.ts        # 独立毛玻璃 macOS 悬浮桌面通知弹窗（跨空间/全屏可见、点击直达会话）
+│   ├── preload.cts                   # 主窗口 contextBridge 安全桥接层（含拖拽文件路径解析）
 │   ├── agent/
-│   │   ├── agent-engine.ts        # 核心调度：防抖、RBAC、Subagent 池、原生引用与睡眠期记忆巩固
-│   │   ├── memory-manager.ts      # 全局人设、按人隔离档案、Token 水位追踪与递进摘要持久化
-│   │   ├── persona-guard.ts       # 去 AI 味反破功检测、出处链接清洗与自然口语化护栏
-│   │   ├── sticker-manager.ts     # 表情包自动偷图、内容哈希去重与多模态打标
-│   │   ├── moments-engine.ts      # 朋友圈定时巡检、9 图视觉理解、赞评与评论区二次回复
-│   │   └── proactive-scheduler.ts # 静默检测与拟人化主动聊天
-│   ├── harness/                   # Codex / Claude Code / AGY 隔离运行器（含真实 Token 解析）与生图工具
-│   ├── wechat/                    # 内置 wx Hub 进程管理与 HTTP/SSE/CLI 客户端
-│   └── store/                     # 原子持久化配置与日志脱敏滚动写入
+│   │   ├── agent-engine.ts           # 核心调度：防抖、RBAC、Subagent 实时池、原生引用与睡眠期记忆巩固
+│   │   ├── scheduled-task-manager.ts # 持久化定时任务与贴心日程提醒调度器（单次/每日/每周/间隔 + 唤醒补发）
+│   │   ├── desktop-wechat-scraper.ts # 本机微信窗口自动翻页截图 + Apple Vision 左右气泡 OCR 采集器
+│   │   ├── memory-manager.ts         # 全局人设、按人隔离档案、Token 水位追踪与递进摘要持久化
+│   │   ├── persona-guard.ts          # 防图灵测试反破功检测、Humanizer 去 AI 腔与出处链接清洗护栏
+│   │   ├── sticker-manager.ts        # 表情包自动偷图、内容哈希去重与多模态打标
+│   │   ├── moments-engine.ts         # 朋友圈定时巡检、9 图视觉理解、赞评与评论区二次回复
+│   │   └── proactive-scheduler.ts    # 静默检测与拟人化主动聊天
+│   ├── harness/                      # Codex / Claude Code / AGY 隔离运行器（含真实 Token 解析）与生图工具
+│   ├── wechat/                       # 内置 wx Hub 进程自愈管理与 HTTP/SSE/CLI 客户端
+│   └── store/                        # 原子持久化配置、外部文件热同步与日志脱敏滚动写入
 ├── src/
-│   ├── App.tsx                    # 主框架、主题切换、应用内新消息卡片与日志未读状态管理
-│   └── components/                # 对话工作台（含文件卡片） / Harness 管理 / 三层记忆 / 自动化 / 表情库 / 日志 / 扫码弹窗
-├── shared/types.ts                # 主进程与渲染进程共享类型定义
-├── scripts/ensure-wx-binary.mjs   # 构建时自动拉取并校验 wx/ffmpeg/ffprobe
-└── docs/                          # README 图标与脱敏界面预览截图
+│   ├── App.tsx                       # 主框架、6 套皮肤零闪烁切换、⌘K 全局命令面板与快捷键路由
+│   ├── themes.ts                     # 6 套设计师主题皮肤元数据与深浅色语义映射
+│   └── components/                   # 对话工作台 / 命令面板 / Subagent 抽屉 / 风格蒸馏 / 定时任务 / 表情库 / 日志
+├── shared/types.ts                   # 主进程与渲染进程共享类型定义
+├── scripts/                          # 构建时拉取 wx/ffmpeg 二进制与持久化 macOS 本地代码签名脚本
+├── tests/studio-core.test.mjs        # 核心存储、调度器、防破功护栏与构建产物自动化回归测试
+└── docs/                             # README 图标与脱敏界面预览截图
 ```
 
 ---

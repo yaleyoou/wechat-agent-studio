@@ -6,7 +6,7 @@
 
 **A Standalone macOS Desktop Workbench for Autonomous WeChat AI Agents**
 
-Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Layer Isolated Memory & 1M Token Watermark · 3-Tier RBAC Hard Isolation · Non-Blocking Subagents
+Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Layer Memory & Speaking-Style Distiller · 6 Designer Skins & Animated Desktop Pet · Scheduled Reminders & Live Subagent Monitor
 
 <p>
   <a href="./README.md">简体中文</a> · <strong>English</strong>
@@ -32,16 +32,19 @@ Built-in WeChat QR Engine · Multi-Harness (Codex / Claude Code / AGY) · 3-Laye
 ## ✨ Highlights
 
 - **100% Standalone macOS App**: Bundles the MIT-licensed `wx` WeChat daemon plus `ffmpeg` / `ffprobe` directly inside `Contents/Resources/bin/`. Scan a QR code inside the app (with automatic HTTP 409 conflict recovery), auto-reconnect saved sessions on startup, or attach to an existing external Hub.
-- **3-Layer Isolated Memory & 1M-Ready Token-Watermark Compaction**: Inspired by Chroma *Context Rot*, LightMem sleep-time consolidation, and Claude Code context engineering:
-  - **Global Persona (`memory.md`)** for shared self-identity, tone, and few-shot style examples.
+- **3-Layer Isolated Memory, Speaking-Style Distiller & 1M Token-Watermark Compaction**: Inspired by Chroma *Context Rot*, LightMem sleep-time consolidation, and Claude Code context engineering:
+  - **Global Persona (`memory.md`)** + built-in **Chat Speaking-Style Distiller** (uses Apple Vision left/right bubble OCR on desktop WeChat or chat exports with local PII redaction to extract authentic few-shot voice & phrasing).
   - **Per-Person Isolated Memory (`memories/threads/<id>.json`)** strictly scoped to each contact/group (manual fixed profile + sleep-time auto-extracted facts that never invalidate live Prompt Cache + recursive rolling episode summaries).
-  - **Real Token-Watermark Rotation**: Tracks exact `input_tokens` / `cached_tokens` from Codex, Claude Code, and AGY, defaulting to **`160K tokens`** (sweet spot below 200K long-context latency/pricing tiers, configurable up to `900K` for 1M-window models) with `14-day / 500-turn` safety fallbacks.
+  - **Real Token-Watermark Rotation**: Tracks exact `input_tokens` / `cached_tokens` from Codex, Claude Code, and AGY, defaulting to **`160K tokens`** (configurable `16K–900K`) with `14-day / 500-turn` safety fallbacks.
 - **Multi-Harness Provider Switching (`cc-switch`-style)**: Seamlessly switch between **Codex CLI**, **Claude Code (`cc`)**, and **Antigravity CLI (`agy`)** with isolated `Base URL`, `API Key`, `Model`, and `Reasoning Effort`, live `/v1/models` discovery, `cc-switch` DB import, and per-role / per-thread / Subagent model routing.
-- **3-Tier RBAC Hard Isolation & Anti-AI Persona Guard**: Assign every contact or group to `Owner`, `Friend`, `Guest`, or `Ignore`. Enforced at both the OS process level (`wx` env scrubbing + isolated per-thread workspaces + coding `AGENTS.md` isolation) and code level (media path containment, admin command gating, and automated persona-leak / citation scrubbing).
-- **Non-Blocking Background Subagents**: Heavy tasks (image generation, coding, deep research) are acknowledged immediately in chat and dispatched asynchronously via `[[DELEGATE:...]]` so ongoing conversation never blocks, supporting both default Subagent config and dynamic in-chat model selection.
-- **Multimodal & Native macOS Ergonomics**:
-  - **4-Layer macOS Notifications**: Custom translucent floating desktop banner (works reliably on unsigned apps and across full-screen Spaces, click-to-jump without stealing focus) + `afplay` sound chime + Dock unread badge & bounce + clickable in-app message banner + 1-click test.
-  - **Interactive File & Media Cards**: Automatically resolves real filenames & sizes for WeChat files/videos (`PDF`, `DOCX`, `ZIP`, `MP4`) with 1-click **Open / Reveal in Finder / Save As**, clickable link cards, inline image/sticker lightbox, voice-to-text, `⌘V` clipboard image paste, vision-tagged sticker gallery, `gpt-image-2.6-sunburst` generation, and 9-photo Moments vision + comment replies.
+- **3-Tier RBAC Hard Isolation & Anti-Turing-Test Guard**: Assign every contact or group to `Owner`, `Friend`, `Guest`, or `Ignore`. Enforced at both the OS process level (`wx` env scrubbing + isolated per-thread workspaces + coding `AGENTS.md` isolation) and code level (media path containment, admin command gating, anti-Turing-test probe deflection, and Humanizer-zh de-AI phrasing).
+- **Live Background Subagents & Persistent Scheduled Reminders**:
+  - Heavy tasks (image generation, coding, deep research) are acknowledged immediately in chat and dispatched asynchronously via `[[DELEGATE:...]]` (no timeout ceiling for Owner; configurable concurrency & daily quotas for Friends), with a live **Subagent Execution Drawer** to inspect real-time tool steps or abort jobs.
+  - Persistent **Scheduled Tasks & Proactive Care Reminders** (`[[SCHEDULE:...]]`): create one-shot, daily, weekly, or interval reminders and background jobs directly from chat or UI, plus automatic pre-event care reminders with sleep/wake missed-grace recovery.
+- **6 Designer UI Skins, Animated Desktop Pet & Native macOS Craft**:
+  - **6 Zero-Flash Designer Skins**: `Obsidian Dark`, `Mist Light`, `Jade WeChat`, `Warm Latte`, `Nord Frost`, and `Aurora Violet`, plus a global **`⌘K` Command Palette** and `⌘1`–`⌘6` workspace shortcuts.
+  - **Interactive macOS Desktop Pet**: Frameless click-through-outside-hitbox floating companion (`Cyber Cat`, `Mochi Spirit`, `Aurora Fox`) with idle breathing/blinking, nighttime sleeping `Zzz`, live AI/Subagent working aura, clickable incoming WeChat message bubbles, golden ringing bell reminders, and quick Pomodoro focus timers.
+  - **4-Layer Notifications & Multimodal UX**: Custom translucent desktop banner + `afplay` chime + Dock badge + in-app toast; drag-and-drop image/file sending, `⌘V` screenshot paste, floating new-message scroll pill, real-filename attachment cards (**Open / Reveal in Finder / Save As**), voice-to-text, vision-tagged sticker gallery, 9-photo Moments vision, and multi-display / `CGWindowID` screenshot self-verification.
 
 ---
 
@@ -125,13 +128,15 @@ npm run typecheck
 npm start
 ```
 
-### Build & Install macOS App
+### Build & Install macOS App (Persistent Local Code Signing)
 
 ```bash
-npm run pack:mac
-ditto "release/mac-arm64/WeChat Agent Studio.app" "/Applications/WeChat Agent Studio.app"
-codesign --force --deep --sign - "/Applications/WeChat Agent Studio.app"
+# Pack, install to /Applications, and sign with persistent local keychain identity (preserves macOS TCC permissions)
+npm run install:mac
 open "/Applications/WeChat Agent Studio.app"
+
+# Run automated regression test suite
+npm test
 ```
 
 ---

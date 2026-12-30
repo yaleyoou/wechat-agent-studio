@@ -725,17 +725,18 @@ export interface StudioApi {
     threadId: string,
     filePath?: string,
     quote?: SendQuoteTarget
-  ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; id?: string; filePath?: string; canceled?: boolean; error?: string }>;
   sendAttachmentFile: (
     threadId: string,
     filePath?: string
-  ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; id?: string; filePath?: string; canceled?: boolean; error?: string }>;
+  getPathForFile?: (file: File) => string;
   sendClipboardImage: (
     threadId: string,
     dataUrl: string,
     filename?: string,
     quote?: SendQuoteTarget
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; id?: string; error?: string }>;
   sendSticker: (threadId: string, stickerId: string) => Promise<{ ok: boolean; id?: string }>;
   generateReplyOnce: (threadId: string, promptOverride?: string) => Promise<{ ok: boolean; reply?: string; error?: string }>;
   pauseThreadAi: (threadId: string, minutes: number | "forever") => Promise<AgentConfig>;
@@ -822,6 +823,10 @@ export interface StudioApi {
   testDesktopPetEffect: (
     effect?: "reminder" | "message" | "happy" | "working"
   ) => Promise<{ ok: boolean }>;
+  startDesktopPetTimer: (
+    minutes: number,
+    label?: string
+  ) => Promise<{ ok: boolean; active: boolean; endAt?: number; label?: string }>;
   resetDesktopPetPosition: () => Promise<{ ok: boolean }>;
   reportActiveView: (state: { tab: string; threadId: string | null }) => void;
   setDockBadge: (count: number) => void;

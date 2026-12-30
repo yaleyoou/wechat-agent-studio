@@ -23,6 +23,12 @@ export interface DesktopPetPosition {
   y: number;
 }
 
+export interface DesktopPetFocusTimer {
+  label: string;
+  endAt: number;
+  durationMinutes: number;
+}
+
 export interface DesktopPetReminderPayload {
   title: string;
   content: string;
@@ -697,6 +703,8 @@ const PET_HTML = `<!doctype html>
     let locked = false;
     let showTaskStatus = true;
     let runtime = { inFlightCount: 0, subagentCount: 0, latestStep: "", sleeping: false };
+    let focusTimer = null;
+    let focusTickInterval = null;
     let tempState = "";
     let tempStateTimer = null;
     let bubbleTimer = null;
@@ -717,6 +725,13 @@ const PET_HTML = `<!doctype html>
       window.petBridge && window.petBridge.setHit(hit);
     }
 
+    function formatRemain(endAt) {
+      const remSec = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      const m = Math.floor(remSec / 60);
+      const s = remSec % 60;
+      return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+    }
+
     function applyVisualState() {
       canvas.classList.remove(
         "state-sleeping",
@@ -734,15 +749,22 @@ const PET_HTML = `<!doctype html>
       }
 
       const totalBusy = (runtime.inFlightCount || 0) + (runtime.subagentCount || 0);
+      const hasFocus = Boolean(focusTimer && focusTimer.endAt > Date.now());
       if (showTaskStatus && totalBusy > 0) {
         statusPill.classList.remove("hidden");
+        const focusSuffix = hasFocus ? " · ⏱ " + formatRemain(focusTimer.endAt) : "";
         if (runtime.subagentCount > 0) {
-          statusText.textContent = runtime.latestStep
-            ? "⚡ " + runtime.subagentCount + " 任务 · " + runtime.latestStep
-            : "⚡ " + runtime.subagentCount + " 项后台任务运行中";
+          statusText.textContent =
+            (runtime.latestStep
+              ? "⚡ " + runtime.subagentCount + " 任务 · " + runtime.latestStep
+              : "⚡ " + runtime.subagentCount + " 项后台任务") + focusSuffix;
         } else {
-          statusText.textContent = "思考回复中…";
+          statusText.textContent = "思考回复中…" + focusSuffix;
         }
+      } else if (hasFocus) {
+        statusPill.classList.remove("hidden");
+        statusText.textContent =
+          "⏱ " + formatRemain(focusTimer.endAt) + " · " + (focusTimer.label || "专注中");
       } else {
         statusPill.classList.add("hidden");
         overPill = false;
@@ -965,7 +987,21 @@ const PET_HTML = `<!doctype html>
 
     statusPill.addEventListener("click", (e) => {
       e.stopPropagation();
-      window.petBridge && window.petBridge.action("openSubagents");
+      const totalBusy = (runtime.inFlightCount || 0) + (runtime.subagentCount || 0);
+      if (totalBusy > 0) {
+        window.petBridge && window.petBridge.action("openSubagents");
+      } else if (focusTimer && focusTimer.endAt > Date.now()) {
+        showBubble({
+          kind: "pat",
+          tag: "⏱ 专注倒计时",
+          title: focusTimer.label || "番茄专注",
+          body: "剩余 " + formatRemain(focusTimer.endAt) + "（右键灵宠可随时取消或重设）",
+          durationMs: 4200,
+          showActions: false
+        });
+      } else {
+        window.petBridge && window.petBridge.action("openSubagents");
+      }
     });
 
     // External API called from Electron main process
@@ -988,6 +1024,25 @@ const PET_HTML = `<!doctype html>
 
     window.__petSyncRuntime = (nextRuntime) => {
       runtime = { ...runtime, ...nextRuntime };
+      applyVisualState();
+    };
+
+    window.__petSyncFocusTimer = (nextTimer) => {
+      focusTimer = nextTimer && nextTimer.endAt > Date.now() ? nextTimer : null;
+      if (focusTickInterval) {
+        clearInterval(focusTickInterval);
+        focusTickInterval = null;
+      }
+      if (focusTimer) {
+        focusTickInterval = setInterval(() => {
+          if (!focusTimer || focusTimer.endAt <= Date.now()) {
+            focusTimer = null;
+            clearInterval(focusTickInterval);
+            focusTickInterval = null;
+          }
+          applyVisualState();
+        }, 1000);
+      }
       applyVisualState();
     };
 
@@ -1017,6 +1072,17 @@ const PET_HTML = `<!doctype html>
           showActions: false,
           durationMs: 7500
         });
+      } else if (payload.type === "focusStarted") {
+        spawnHearts("⏱");
+        setTempState("happy", 1800);
+        showBubble({
+          kind: "pat",
+          tag: "⏱ 专注开启",
+          title: payload.title || "专注倒计时",
+          body: payload.content || "到点我会摇响小金铃提醒你休息～",
+          durationMs: 4600,
+          showActions: false
+        });
       } else if (payload.type === "happy") {
         spawnHearts("💛");
         setTempState("happy", 1600);
@@ -1042,9 +1108,14 @@ export class DesktopPetManager {
     online: false,
   };
   private dragAnchor: { startScreenX: number; startScreenY: number; winX: number; winY: number } | null = null;
+  private focusTimer: DesktopPetFocusTimer | null = null;
+  private focusTimeout: NodeJS.Timeout | null = null;
 
   private readonly loadPosition: () => DesktopPetPosition | null;
   private readonly savePosition: (pos: DesktopPetPosition) => void;
+  private readonly loadFocusTimer?: () => DesktopPetFocusTimer | null;
+  private readonly saveFocusTimer?: (timer: DesktopPetFocusTimer | null) => void;
+  private readonly onFocusTimerCompleted?: (info: { label: string; durationMinutes: number }) => void;
   private readonly onOpenMain: () => void;
   private readonly onOpenThread: (threadId: string) => void;
   private readonly onOpenSubagents: () => void;
@@ -1135,6 +1206,9 @@ export class DesktopPetManager {
     initialSkin?: UiSkinId;
     loadPosition: () => DesktopPetPosition | null;
     savePosition: (pos: DesktopPetPosition) => void;
+    loadFocusTimer?: () => DesktopPetFocusTimer | null;
+    saveFocusTimer?: (timer: DesktopPetFocusTimer | null) => void;
+    onFocusTimerCompleted?: (info: { label: string; durationMinutes: number }) => void;
     onOpenMain: () => void;
     onOpenThread: (threadId: string) => void;
     onOpenSubagents: () => void;
@@ -1144,10 +1218,21 @@ export class DesktopPetManager {
     this.uiSkin = opts.initialSkin || "obsidian";
     this.loadPosition = opts.loadPosition;
     this.savePosition = opts.savePosition;
+    this.loadFocusTimer = opts.loadFocusTimer;
+    this.saveFocusTimer = opts.saveFocusTimer;
+    this.onFocusTimerCompleted = opts.onFocusTimerCompleted;
     this.onOpenMain = opts.onOpenMain;
     this.onOpenThread = opts.onOpenThread;
     this.onOpenSubagents = opts.onOpenSubagents;
     this.onPatchConfig = opts.onPatchConfig;
+
+    const persistedTimer = this.loadFocusTimer?.() ?? null;
+    if (persistedTimer && persistedTimer.endAt > Date.now() + 1000) {
+      this.focusTimer = persistedTimer;
+      this.armFocusTimeout();
+    } else if (persistedTimer) {
+      this.saveFocusTimer?.(null);
+    }
 
     ipcMain.on("studio-pet:setHit", this.handleSetHit);
     ipcMain.on("studio-pet:dragStart", this.handleDragStart);
@@ -1286,7 +1371,12 @@ export class DesktopPetManager {
     const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(PET_HTML)}`;
     this.readyPromise = win
       .loadURL(dataUrl)
-      .then(() => true)
+      .then(async () => {
+        if (!this.destroyed && this.win === win && !win.isDestroyed()) {
+          await this.pushFullRendererState(win);
+        }
+        return true;
+      })
       .catch(() => {
         if (this.win === win) {
           this.readyPromise = null;
@@ -1294,6 +1384,113 @@ export class DesktopPetManager {
         return false;
       });
     return this.readyPromise;
+  }
+
+  private async pushFullRendererState(targetWin: BrowserWindow): Promise<void> {
+    if (targetWin.isDestroyed()) return;
+    const dims = this.getWindowDims();
+    const isLight = this.uiSkin === "mist" || this.uiSkin === "latte";
+    const renderCfg = {
+      character: this.config.character,
+      stagePx: dims.stagePx,
+      opacity: this.config.opacity,
+      locked: this.config.locked,
+      showTaskStatus: this.config.showTaskStatus,
+      isLight,
+    };
+    await targetWin.webContents
+      .executeJavaScript(
+        `window.__petApplyConfig && window.__petApplyConfig(${JSON.stringify(renderCfg)});` +
+          `window.__petSyncRuntime && window.__petSyncRuntime(${JSON.stringify(this.runtime)});` +
+          `window.__petSyncFocusTimer && window.__petSyncFocusTimer(${JSON.stringify(this.focusTimer)});`,
+        true
+      )
+      .catch(() => {});
+  }
+
+  private armFocusTimeout(): void {
+    if (this.focusTimeout) {
+      clearTimeout(this.focusTimeout);
+      this.focusTimeout = null;
+    }
+    if (!this.focusTimer) return;
+    const delayMs = Math.max(250, this.focusTimer.endAt - Date.now());
+    const snapshot = { ...this.focusTimer };
+    this.focusTimeout = setTimeout(() => {
+      this.focusTimeout = null;
+      this.focusTimer = null;
+      this.saveFocusTimer?.(null);
+      if (this.win && !this.win.isDestroyed()) {
+        void this.win.webContents
+          .executeJavaScript(`window.__petSyncFocusTimer && window.__petSyncFocusTimer(null);`, true)
+          .catch(() => {});
+      }
+      this.onFocusTimerCompleted?.({
+        label: snapshot.label,
+        durationMinutes: snapshot.durationMinutes,
+      });
+      void this.notifyReminder(
+        {
+          title: `⏱ ${snapshot.label} 到点啦`,
+          content: "专注时间圆满结束！起来喝口水、活动一下肩膀和眼睛吧～",
+          mode: "remind",
+        },
+        { force: true }
+      );
+    }, delayMs);
+    this.focusTimeout.unref?.();
+  }
+
+  async setFocusTimer(
+    minutes: number,
+    label?: string
+  ): Promise<{ ok: boolean; active: boolean; endAt?: number; label?: string }> {
+    if (this.destroyed) return { ok: false, active: false };
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      if (this.focusTimeout) {
+        clearTimeout(this.focusTimeout);
+        this.focusTimeout = null;
+      }
+      this.focusTimer = null;
+      this.saveFocusTimer?.(null);
+      if (this.win && !this.win.isDestroyed()) {
+        await this.win.webContents
+          .executeJavaScript(`window.__petSyncFocusTimer && window.__petSyncFocusTimer(null);`, true)
+          .catch(() => {});
+      }
+      return { ok: true, active: false };
+    }
+
+    const clampedMin = Math.max(1, Math.min(240, Math.round(minutes)));
+    const cleanLabel = (label || "").trim() || `${clampedMin} 分钟专注`;
+    const timer: DesktopPetFocusTimer = {
+      label: cleanLabel,
+      endAt: Date.now() + clampedMin * 60_000,
+      durationMinutes: clampedMin,
+    };
+    this.focusTimer = timer;
+    this.saveFocusTimer?.(timer);
+    this.armFocusTimeout();
+
+    if (!this.config.enabled) {
+      this.config.enabled = true;
+      this.onPatchConfig({ enabled: true });
+    }
+    await this.syncConfig(this.config, this.uiSkin);
+    if (this.win && !this.win.isDestroyed()) {
+      await this.win.webContents
+        .executeJavaScript(
+          `window.__petSyncFocusTimer && window.__petSyncFocusTimer(${JSON.stringify(timer)});` +
+            `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({
+              type: "focusStarted",
+              title: cleanLabel,
+              content: `已开启 ${clampedMin} 分钟倒计时，到点我会摇响小金铃提醒你！`,
+            })});`,
+          true
+        )
+        .catch(() => {});
+    }
+    return { ok: true, active: true, endAt: timer.endAt, label: cleanLabel };
   }
 
   private popupContextMenu(): void {
@@ -1358,13 +1555,50 @@ export class DesktopPetManager {
         ],
       },
       {
+        label: "⏱ 快捷番茄钟 / 倒计时提醒",
+        submenu: [
+          ...(this.focusTimer && this.focusTimer.endAt > Date.now()
+            ? [
+                {
+                  label: `正在进行：${this.focusTimer.label}（约剩 ${Math.max(1, Math.ceil((this.focusTimer.endAt - Date.now()) / 60_000))} 分钟）`,
+                  enabled: false,
+                },
+                {
+                  label: "取消当前倒计时",
+                  click: () => void this.setFocusTimer(0),
+                },
+                { type: "separator" as const },
+              ]
+            : []),
+          {
+            label: "15 分钟后提醒我休息",
+            click: () => void this.setFocusTimer(15, "15 分钟小憩提醒"),
+          },
+          {
+            label: "25 分钟番茄专注",
+            click: () => void this.setFocusTimer(25, "25 分钟番茄专注"),
+          },
+          {
+            label: "45 分钟深度专注",
+            click: () => void this.setFocusTimer(45, "45 分钟深度专注"),
+          },
+          {
+            label: "60 分钟后提醒喝水活动",
+            click: () => void this.setFocusTimer(60, "60 分钟喝水提醒"),
+          },
+        ],
+      },
+      {
         label: "预览到点提醒摇铃动效",
         click: () => {
-          void this.notifyReminder({
-            title: "提醒动效预览",
-            content: "定时提醒或主动日程到点时，我就会在这里摇响小金铃提醒你啦！",
-            mode: "remind",
-          });
+          void this.notifyReminder(
+            {
+              title: "提醒动效预览",
+              content: "定时提醒或主动日程到点时，我就会在这里摇响小金铃提醒你啦！",
+              mode: "remind",
+            },
+            { force: true }
+          );
         },
       },
       {
@@ -1447,22 +1681,8 @@ export class DesktopPetManager {
       this.savePosition(clamped);
     }
 
-    const isLight = this.uiSkin === "mist" || this.uiSkin === "latte";
-    const renderCfg = {
-      character: this.config.character,
-      stagePx: dims.stagePx,
-      opacity: this.config.opacity,
-      locked: this.config.locked,
-      showTaskStatus: this.config.showTaskStatus,
-      isLight,
-    };
-
     try {
-      await this.win.webContents.executeJavaScript(
-        `window.__petApplyConfig && window.__petApplyConfig(${JSON.stringify(renderCfg)});` +
-          `window.__petSyncRuntime && window.__petSyncRuntime(${JSON.stringify(this.runtime)});`,
-        true
-      );
+      await this.pushFullRendererState(this.win);
       if (this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) {
         return;
       }
@@ -1506,13 +1726,28 @@ export class DesktopPetManager {
         `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify(data)});`,
         true
       );
+      if (this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) {
+        return;
+      }
+      if (!this.win.isVisible()) {
+        this.win.showInactive();
+      }
     } catch {
       // ignore
     }
   }
 
-  async notifyReminder(payload: DesktopPetReminderPayload): Promise<void> {
-    if (this.destroyed || !this.config.enabled || this.config.notifyReminders === false) return;
+  async notifyReminder(
+    payload: DesktopPetReminderPayload,
+    opts?: { force?: boolean }
+  ): Promise<void> {
+    if (
+      this.destroyed ||
+      !this.config.enabled ||
+      (!opts?.force && this.config.notifyReminders === false)
+    ) {
+      return;
+    }
     const ok = await this.ensureWindow();
     if (!ok || this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) return;
     try {
@@ -1582,6 +1817,10 @@ export class DesktopPetManager {
 
   destroy(): void {
     this.destroyed = true;
+    if (this.focusTimeout) {
+      clearTimeout(this.focusTimeout);
+      this.focusTimeout = null;
+    }
     ipcMain.removeListener("studio-pet:setHit", this.handleSetHit);
     ipcMain.removeListener("studio-pet:dragStart", this.handleDragStart);
     ipcMain.removeListener("studio-pet:dragMove", this.handleDragMove);

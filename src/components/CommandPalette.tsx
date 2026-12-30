@@ -13,6 +13,7 @@ import {
   Smile,
   Sparkles,
   Terminal,
+  Timer,
   X,
 } from "lucide-react";
 import type { AgentConfig, UiSkinId, WeChatChat } from "@shared/types";
@@ -34,6 +35,7 @@ interface CommandPaletteProps {
   onToggleAgentRunning: (next: boolean) => void;
   onToggleDesktopPet: () => void;
   onPreviewPetReminder: () => void;
+  onStartPetFocusTimer?: (minutes: number, label?: string) => void;
   onSelectSkin: (skin: UiSkinId) => void;
 }
 
@@ -46,6 +48,7 @@ interface CommandItem {
   keywords: string;
   icon: React.ReactNode;
   badge?: React.ReactNode;
+  hiddenByDefault?: boolean;
   onSelect: () => void;
 }
 
@@ -63,6 +66,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleAgentRunning,
   onToggleDesktopPet,
   onPreviewPetReminder,
+  onStartPetFocusTimer,
   onSelectSkin,
 }) => {
   const [query, setQuery] = useState("");
@@ -79,21 +83,45 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     });
   }, [open]);
 
+  // Capture-phase Escape handler so Esc always closes CommandPalette even if focus left the input
+  useEffect(() => {
+    if (!open) return;
+    const onWinKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation?.();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onWinKeyDown, true);
+    return () => window.removeEventListener("keydown", onWinKeyDown, true);
+  }, [open, onClose]);
+
   const items = useMemo<CommandItem[]>(() => {
     const list: CommandItem[] = [];
     const aliases = agentConfig.threadAliases || {};
     const roles = agentConfig.threadRoles || {};
-    const allowSet = new Set([
-      ...(agentConfig.allowDirectThreads || []),
-      ...(agentConfig.allowGroupThreads || []),
-    ]);
+    const hiddenMap = agentConfig.hiddenThreads || {};
+    const directSet = new Set(agentConfig.allowDirectThreads || []);
+    const groupSet = new Set(agentConfig.allowGroupThreads || []);
 
-    for (const chat of chats.slice(0, 50)) {
+    for (const chat of chats) {
       const displayName = aliases[chat.id]?.trim() || chat.displayName || chat.id;
-      const isWhitelisted = agentConfig.allowAllDirect || allowSet.has(chat.id);
-      const role = roles[chat.id] || (isWhitelisted ? "guest" : null);
+      const isGroup = chat.kind === "group" || chat.id.endsWith("@chatroom");
+      const inExplicit = isGroup ? groupSet.has(chat.id) : directSet.has(chat.id);
+      const role = inExplicit
+        ? roles[chat.id] || (isGroup ? "guest" : "friend")
+        : !isGroup && agentConfig.allowAllDirect
+          ? roles[chat.id] || "guest"
+          : null;
       const roleTag =
         role === "owner" ? "Owner" : role === "friend" ? "Friend" : role === "guest" ? "Guest" : "";
+      const lastMsgRaw = chat.lastMessage?.createdAt;
+      const lastMsgMs = lastMsgRaw ? Date.parse(lastMsgRaw) || Number(lastMsgRaw) || 0 : 0;
+      const hideTs = hiddenMap[chat.id] || 0;
+      const isHidden = hideTs > 0 && lastMsgMs <= hideTs;
 
       list.push({
         id: `chat:${chat.id}`,
@@ -101,6 +129,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         title: displayName,
         subtitle: chat.lastMessage?.text?.slice(0, 46) || chat.id,
         keywords: `${displayName} ${chat.displayName} ${chat.id} ${roleTag}`.toLowerCase(),
+        hiddenByDefault: isHidden,
         icon: (
           <ContactAvatar
             contactId={chat.id}
@@ -241,6 +270,34 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
+      ...(onStartPetFocusTimer
+        ? [
+            {
+              id: "act:pet-pomo-25",
+              group: "actions" as const,
+              title: "开启 25 分钟桌宠番茄专注",
+              subtitle: "桌面灵宠头顶实时显示倒计时，到点自动摇金铃提醒休息",
+              keywords: "番茄钟 倒计时 专注 25 pomodoro timer 桌宠",
+              icon: <Timer className="w-4 h-4 text-accent" />,
+              onSelect: () => {
+                onStartPetFocusTimer(25, "25 分钟番茄专注");
+                onClose();
+              },
+            },
+            {
+              id: "act:pet-pomo-15",
+              group: "actions" as const,
+              title: "开启 15 分钟桌宠小憩提醒",
+              subtitle: "15 分钟后由桌面灵宠摇铃提醒喝水或休息",
+              keywords: "倒计时 休息 15 喝水 timer 桌宠",
+              icon: <Timer className="w-4 h-4 text-emerald-tone" />,
+              onSelect: () => {
+                onStartPetFocusTimer(15, "15 分钟小憩提醒");
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: "act:auth",
         group: "actions",
@@ -296,6 +353,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onToggleAgentRunning,
     onToggleDesktopPet,
     onPreviewPetReminder,
+    onStartPetFocusTimer,
     onOpenAuthModal,
     onSelectSkin,
   ]);
@@ -303,8 +361,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) {
-      // Default balanced view when query is empty: top 6 recent chats + nav + actions + skins
-      const topChats = items.filter((i) => i.group === "chats").slice(0, 6);
+      // Default balanced view when query is empty: top 6 visible recent chats + nav + actions + skins
+      const topChats = items.filter((i) => i.group === "chats" && !i.hiddenByDefault).slice(0, 6);
       const rest = items.filter((i) => i.group !== "chats");
       return [...topChats, ...rest];
     }
@@ -330,6 +388,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

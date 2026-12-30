@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
   ActivityEvent,
   AgentConfig,
@@ -88,6 +88,13 @@ const api: StudioApi = {
   ) => ipcRenderer.invoke("studio:sendImageFile", threadId, filePath, quote),
   sendAttachmentFile: (threadId: string, filePath?: string) =>
     ipcRenderer.invoke("studio:sendAttachmentFile", threadId, filePath),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || "";
+    } catch {
+      return "";
+    }
+  },
   sendClipboardImage: (
     threadId: string,
     dataUrl: string,
@@ -170,6 +177,8 @@ const api: StudioApi = {
   testNotification: () => ipcRenderer.invoke("studio:testNotification"),
   testDesktopPetEffect: (effect?: "reminder" | "message" | "happy" | "working") =>
     ipcRenderer.invoke("studio:testDesktopPetEffect", effect),
+  startDesktopPetTimer: (minutes: number, label?: string) =>
+    ipcRenderer.invoke("studio:startDesktopPetTimer", minutes, label),
   resetDesktopPetPosition: () => ipcRenderer.invoke("studio:resetDesktopPetPosition"),
   reportActiveView: (state: { tab: string; threadId: string | null }) =>
     ipcRenderer.send("studio:reportActiveView", state),

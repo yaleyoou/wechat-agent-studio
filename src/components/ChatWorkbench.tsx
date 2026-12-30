@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowUpRight,
   Ban,
   Bell,
@@ -42,6 +43,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Upload,
   UserPlus,
   Users,
   Wand2,
@@ -624,6 +626,25 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement | null>(null);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const dragDepthRef = useRef<number>(0);
+  const lastSeenCommittedSeqRef = useRef<number>(lastCommitted?.seq ?? 0);
+  const seenCommittedIdsRef = useRef<Set<string>>(new Set());
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [unreadBelowCount, setUnreadBelowCount] = useState(0);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
+  const rememberCommittedId = useCallback((msgId?: string | null) => {
+    const clean = (msgId || "").trim();
+    if (!clean) return false;
+    const set = seenCommittedIdsRef.current;
+    if (set.has(clean)) return true;
+    set.add(clean);
+    if (set.size > 400) {
+      const first = set.values().next().value;
+      if (first) set.delete(first);
+    }
+    return false;
+  }, []);
 
   const activeAccount =
     accounts.find((a) => a.id === hubStatus.activeAccountId) ||
@@ -1657,6 +1678,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     hasLoadedOlderRef.current = false;
     skipAutoScrollRef.current = false;
     isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    setUnreadBelowCount(0);
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
     messageRefs.current = {};
     setMessages([]);
     if (selectedThreadId && isWeChatReady) {
@@ -1666,13 +1691,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   // React to live committed messages for active thread
   useEffect(() => {
-    if (lastCommitted && lastCommitted.threadId === selectedThreadId) {
+    if (!lastCommitted) return;
+    const isNewSeq = lastCommitted.seq !== lastSeenCommittedSeqRef.current;
+    lastSeenCommittedSeqRef.current = lastCommitted.seq;
+    if (!isNewSeq) return;
+    const alreadySeenId = rememberCommittedId(lastCommitted.messageId);
+    if (lastCommitted.threadId === selectedThreadId) {
+      if (!alreadySeenId && !isNearBottomRef.current) {
+        setUnreadBelowCount((c) => c + 1);
+      }
       loadMessages(selectedThreadId, true);
       if (isVisible && document.visibilityState === "visible" && document.hasFocus()) {
         void onMarkChatRead(selectedThreadId);
       }
     }
-  }, [lastCommitted, selectedThreadId, isVisible, loadMessages, onMarkChatRead]);
+  }, [lastCommitted, selectedThreadId, isVisible, loadMessages, onMarkChatRead, rememberCommittedId]);
 
   // Auto-unhide a previously deleted chat box as soon as a live message arrives for it
   useEffect(() => {
@@ -1755,6 +1788,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
     lastScrolledThreadRef.current = selectedThreadId;
     isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    setUnreadBelowCount(0);
     scrollTimelineToBottom(!isThreadSwitch && !becameVisible);
   }, [
     isVisible,
@@ -1957,12 +1992,17 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         : undefined;
       const res = await window.studio.sendText(targetThreadId, text, quotePayload);
       if (res.ok) {
+        rememberCommittedId(res.id);
         threadDraftsRef.current.delete(targetThreadId);
         if (selectedThreadIdRef.current === targetThreadId) {
           if (overrideText === undefined) setComposerText("");
           setReplyQuote(null);
           setAiPreview(null);
+          isNearBottomRef.current = true;
+          setShowScrollBottom(false);
+          setUnreadBelowCount(0);
           await loadMessages(targetThreadId, true);
+          scrollTimelineToBottom(true);
         }
       } else {
         onNotify("error", "消息发送失败");
@@ -1991,9 +2031,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       const res = await window.studio.sendImageFile(selectedChat.id, undefined, quotePayload);
       if (res.canceled) return;
       if (res.ok) {
+        rememberCommittedId(res.id);
         setReplyQuote(null);
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+        setUnreadBelowCount(0);
         onNotify("success", "图片已发送");
         await loadMessages(selectedChat.id, true);
+        scrollTimelineToBottom(true);
         void onRefreshChats();
       } else {
         onNotify("error", res.error || "发送图片失败");
@@ -2016,8 +2061,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       const res = await window.studio.sendAttachmentFile(selectedChat.id);
       if (res.canceled) return;
       if (res.ok) {
+        rememberCommittedId(res.id);
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+        setUnreadBelowCount(0);
         onNotify("success", "文件已发送");
         await loadMessages(selectedChat.id, true);
+        scrollTimelineToBottom(true);
         void onRefreshChats();
       } else {
         onNotify("error", res.error || "发送文件失败");
@@ -2040,13 +2090,199 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     try {
       const res = await window.studio.sendSticker(selectedChat.id, sticker.id);
       if (res.ok) {
+        rememberCommittedId(res.id);
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+        setUnreadBelowCount(0);
         await loadMessages(selectedChat.id, true);
+        scrollTimelineToBottom(true);
         void onRefreshChats();
       } else {
         onNotify("error", "发送表情包失败");
       }
     } catch (err) {
       onNotify("error", `发送表情包失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSendingMedia(false);
+    }
+  };
+
+  // Auto-grow composer height smoothly between 2 lines (54px) and ~7 lines (168px)
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el || !isVisible) return;
+    el.style.height = "auto";
+    const nextH = Math.max(54, Math.min(el.scrollHeight, 168));
+    el.style.height = `${nextH}px`;
+  }, [composerText, selectedThreadId, isVisible]);
+
+  // Safety cleanup for drag-and-drop overlay if user presses Esc or switches apps mid-drag
+  useEffect(() => {
+    if (!isDraggingFiles) return;
+    const clearDrag = () => {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") clearDrag();
+    };
+    window.addEventListener("blur", clearDrag);
+    window.addEventListener("dragend", clearDrag);
+    window.addEventListener("drop", clearDrag);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("blur", clearDrag);
+      window.removeEventListener("dragend", clearDrag);
+      window.removeEventListener("drop", clearDrag);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [isDraggingFiles]);
+
+  const hasDraggedFiles = (dt: React.DragEvent["dataTransfer"] | null | undefined): boolean => {
+    if (!dt?.types) return false;
+    return Array.from(dt.types).includes("Files");
+  };
+
+  const handlePaneDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!selectedChat || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    if (!isDraggingFiles) setIsDraggingFiles(true);
+  };
+
+  const handlePaneDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!selectedChat || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handlePaneDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!selectedChat) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const nextTarget = e.relatedTarget as Node | null;
+    if (!nextTarget || !e.currentTarget.contains(nextTarget)) {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+      return;
+    }
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handlePaneDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    if (!selectedChat || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+
+    if (sendingMedia) {
+      onNotify("info", "当前正在发送媒体文件，请稍候再试");
+      return;
+    }
+    if (!window.studio) {
+      onNotify("warn", "浏览器预览模式无法发送拖拽文件");
+      return;
+    }
+
+    const droppedFiles = Array.from(e.dataTransfer.files || []);
+    if (droppedFiles.length === 0) return;
+
+    const maxBatch = 6;
+    const filesToSend = droppedFiles.slice(0, maxBatch);
+    if (droppedFiles.length > maxBatch) {
+      onNotify("info", `单次最多连续发送 ${maxBatch} 个文件，已截取前 ${maxBatch} 个`);
+    }
+
+    const targetThreadId = selectedChat.id;
+    const quotePayload = replyQuote
+      ? {
+          messageId: replyQuote.messageId,
+          ...(replyQuote.serverId ? { serverId: replyQuote.serverId } : {}),
+        }
+      : undefined;
+
+    setSendingMedia(true);
+    let sentCount = 0;
+    let usedQuote = false;
+    try {
+      for (const file of filesToSend) {
+        const localPath =
+          window.studio.getPathForFile?.(file) ||
+          (file as File & { path?: string }).path ||
+          "";
+        const isImg =
+          /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name || "") ||
+          /^image\/(png|jpe?g|gif|webp|bmp)$/i.test(file.type || "");
+
+        if (!localPath) {
+          if (isImg) {
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (
+                typeof reader.result === "string" &&
+                selectedThreadIdRef.current === targetThreadId
+              ) {
+                setPendingPasteImage({
+                  dataUrl: reader.result,
+                  filename: file.name || `drop-${Date.now()}.png`,
+                });
+              }
+            };
+            reader.readAsDataURL(file);
+            onNotify("info", "已载入拖入图片，按 Enter 即可发送");
+          } else {
+            onNotify("warn", `无法读取「${file.name || "文件"}」的本地路径`);
+          }
+          continue;
+        }
+
+        if (isImg) {
+          const res = await window.studio.sendImageFile(
+            targetThreadId,
+            localPath,
+            !usedQuote ? quotePayload : undefined,
+          );
+          if (res.ok) {
+            rememberCommittedId(res.id);
+            sentCount += 1;
+            usedQuote = true;
+          } else if (!res.canceled) {
+            onNotify("error", res.error || `发送图片「${file.name}」失败`);
+          }
+        } else {
+          const res = await window.studio.sendAttachmentFile(targetThreadId, localPath);
+          if (res.ok) {
+            rememberCommittedId(res.id);
+            sentCount += 1;
+          } else if (!res.canceled) {
+            onNotify("error", res.error || `发送文件「${file.name}」失败`);
+          }
+        }
+      }
+
+      if (sentCount > 0) {
+        if (selectedThreadIdRef.current === targetThreadId) {
+          if (usedQuote) setReplyQuote(null);
+          isNearBottomRef.current = true;
+          setShowScrollBottom(false);
+          setUnreadBelowCount(0);
+          await loadMessages(targetThreadId, true);
+          scrollTimelineToBottom(true);
+        }
+        onNotify(
+          "success",
+          sentCount === 1 ? "已发送拖入的文件" : `已连续发送 ${sentCount} 个文件`,
+        );
+        void onRefreshChats();
+      }
+    } catch (err) {
+      onNotify("error", `拖拽发送失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSendingMedia(false);
     }
@@ -2099,10 +2335,15 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         quotePayload,
       );
       if (res.ok) {
+        rememberCommittedId(res.id);
         setPendingPasteImage(null);
         setReplyQuote(null);
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+        setUnreadBelowCount(0);
         onNotify("success", "截图已发送");
         await loadMessages(selectedChat.id, true);
+        scrollTimelineToBottom(true);
         void onRefreshChats();
       } else {
         onNotify("error", res.error || "发送截图失败");
@@ -2589,7 +2830,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         {chat.unreadCount > 0 && (
-                          <span className="min-w-[19px] h-[19px] px-1.5 rounded-full bg-[var(--accent)] text-white text-[11px] font-semibold tabular-nums flex items-center justify-center">
+                          <span className="min-w-[19px] h-[19px] px-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-semibold tabular-nums flex items-center justify-center">
                             {chat.unreadCount > 99 ? "99+" : chat.unreadCount}
                           </span>
                         )}
@@ -2622,7 +2863,28 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       </div>
 
       {/* Right Main Workbench Column */}
-      <div className="flex-1 flex flex-col min-w-0 h-full">
+      <div
+        className="flex-1 flex flex-col min-w-0 h-full relative"
+        onDragEnter={handlePaneDragEnter}
+        onDragOver={handlePaneDragOver}
+        onDragLeave={handlePaneDragLeave}
+        onDrop={(e) => void handlePaneDrop(e)}
+      >
+        {isDraggingFiles && selectedChat && (
+          <div className="absolute inset-3 z-50 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-canvas/90 backdrop-blur-sm flex flex-col items-center justify-center gap-3 pointer-events-none animate-fade-up">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-accent">
+              <Upload className="w-6 h-6" />
+            </div>
+            <div className="text-center space-y-1 px-6">
+              <p className="text-[15px] font-semibold text-primary">
+                松开鼠标发送给「{getDisplayName(selectedChat.id, selectedChat.displayName)}」
+              </p>
+              <p className="text-[12.5px] text-muted">
+                自动识别图片（直发预览）与任意文档附件（单次最多 6 个）
+              </p>
+            </div>
+          </div>
+        )}
         {!selectedChat ? (
           <div className="flex-1 flex flex-col">
             <div className="page-header titlebar-drag border-b border-hairline" />
@@ -2918,7 +3180,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (el.clientHeight === 0) return;
-                isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+                const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+                isNearBottomRef.current = near;
+                setShowScrollBottom((prev) => (prev === !near ? prev : !near));
+                if (near) {
+                  setUnreadBelowCount((prev) => (prev === 0 ? 0 : 0));
+                }
               }}
               className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-5"
             >
@@ -3507,6 +3774,29 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
             {/* Modern Minimal Composer */}
             <div className="px-5 pb-4 pt-2 shrink-0 relative">
+              {showScrollBottom && visibleMessages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    isNearBottomRef.current = true;
+                    setShowScrollBottom(false);
+                    setUnreadBelowCount(0);
+                    scrollTimelineToBottom(true);
+                  }}
+                  className={`absolute bottom-full right-6 mb-3 z-20 inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[12.5px] font-medium transition-all animate-fade-up ${
+                    unreadBelowCount > 0
+                      ? "bg-[var(--accent)] text-[var(--accent-fg)] border border-[var(--accent-border)] hover:brightness-110"
+                      : "bg-surface text-secondary hover:text-primary border border-strong hover:bg-surface-2"
+                  }`}
+                  style={{ boxShadow: "var(--shadow-modal)" }}
+                  title="滚动到最新消息底部"
+                >
+                  <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {unreadBelowCount > 0 ? `${unreadBelowCount} 条新消息` : "回到底部"}
+                  </span>
+                </button>
+              )}
               {stickerPickerOpen && (
                 <>
                   <div
@@ -3723,8 +4013,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       }
                     }
                   }}
-                  placeholder={`发消息给 ${getDisplayName(selectedChat.id, selectedChat.displayName)}…`}
-                  className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14px] leading-relaxed text-primary placeholder:text-faint focus:outline-none max-h-40"
+                  placeholder={`发消息给 ${getDisplayName(selectedChat.id, selectedChat.displayName)}…（支持拖拽或 ⌘V 发送图片与文件）`}
+                  className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14px] leading-relaxed text-primary placeholder:text-faint focus:outline-none max-h-[168px] overflow-y-auto"
                 />
 
                 <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2">

@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
+  Timer,
   Volume2,
   X,
 } from "lucide-react";
@@ -47,6 +48,7 @@ import type {
 } from "@shared/types";
 import { UI_SKINS, resolveUiSkin } from "../themes";
 import { RBAC_META, RBAC_OPTIONS, type RbacRoleState } from "./ChatWorkbench";
+import { NumericInput } from "./NumericInput";
 import { ScheduledTasksSection } from "./ScheduledTasksSection";
 
 const DEFAULT_DESKTOP_PET: DesktopPetConfig = {
@@ -1119,102 +1121,95 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                         ...DEFAULT_SUBAGENT_LIMITS,
                         ...(draft.subagentLimits || {}),
                       };
-                      const patchLim = (patch: Partial<SubagentLimitsConfig>) =>
+                      const patchLim = (patch: Partial<SubagentLimitsConfig>) => {
+                        const merged = { ...lim, ...patch };
+                        const globalMaxTotal = Math.max(1, Math.min(32, merged.globalMaxTotal));
+                        const friendMaxTotal = Math.max(
+                          0,
+                          Math.min(globalMaxTotal, merged.friendMaxTotal),
+                        );
+                        const friendMaxPerThread = Math.max(
+                          0,
+                          Math.min(friendMaxTotal, merged.friendMaxPerThread),
+                        );
+                        const ownerMaxPerThread = Math.max(
+                          1,
+                          Math.min(globalMaxTotal, merged.ownerMaxPerThread),
+                        );
                         setDraft({
                           ...draft,
-                          subagentLimits: { ...lim, ...patch },
+                          subagentLimits: {
+                            ...merged,
+                            globalMaxTotal,
+                            friendMaxTotal,
+                            friendMaxPerThread,
+                            ownerMaxPerThread,
+                          },
                         });
+                      };
                       return (
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 text-[12px] text-muted">
                           <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
                             <span>好友单会话并发</span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               max={lim.friendMaxTotal}
                               value={lim.friendMaxPerThread}
-                              onChange={(e) =>
-                                patchLim({
-                                  friendMaxPerThread: Math.max(0, Number(e.target.value) || 0),
-                                })
-                              }
+                              onChange={(friendMaxPerThread) => patchLim({ friendMaxPerThread })}
                               className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
                             />
                           </label>
                           <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
                             <span>好友全局上限</span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               max={lim.globalMaxTotal}
                               value={lim.friendMaxTotal}
-                              onChange={(e) =>
-                                patchLim({
-                                  friendMaxTotal: Math.max(0, Number(e.target.value) || 0),
-                                })
-                              }
+                              onChange={(friendMaxTotal) => patchLim({ friendMaxTotal })}
                               className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
                             />
                           </label>
                           <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
                             <span>好友超时(分)</span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               max={180}
                               title="0 表示不限超时"
                               value={lim.friendTimeoutMinutes}
-                              onChange={(e) =>
-                                patchLim({
-                                  friendTimeoutMinutes: Math.max(0, Number(e.target.value) || 0),
-                                })
+                              onChange={(friendTimeoutMinutes) =>
+                                patchLim({ friendTimeoutMinutes })
                               }
                               className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
                             />
                           </label>
                           <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
                             <span>好友日限次</span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               max={200}
                               title="0 表示不限次数"
                               value={lim.friendDailyLimit}
-                              onChange={(e) =>
-                                patchLim({
-                                  friendDailyLimit: Math.max(0, Number(e.target.value) || 0),
-                                })
-                              }
+                              onChange={(friendDailyLimit) => patchLim({ friendDailyLimit })}
                               className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
                             />
                           </label>
                           <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
                             <span>Owner 单会话</span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={1}
                               max={lim.globalMaxTotal}
                               value={lim.ownerMaxPerThread}
-                              onChange={(e) =>
-                                patchLim({
-                                  ownerMaxPerThread: Math.max(1, Number(e.target.value) || 1),
-                                })
-                              }
+                              onChange={(ownerMaxPerThread) => patchLim({ ownerMaxPerThread })}
                               className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
                             />
                           </label>
                           <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
                             <span>全局总上限</span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={1}
                               max={32}
                               value={lim.globalMaxTotal}
-                              onChange={(e) =>
-                                patchLim({
-                                  globalMaxTotal: Math.max(1, Number(e.target.value) || 1),
-                                })
-                              }
+                              onChange={(globalMaxTotal) => patchLim({ globalMaxTotal })}
                               className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
                             />
                           </label>
@@ -1281,18 +1276,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                         {hr.typingDelayEnabled && (
                           <div className="flex items-center gap-2.5 text-[12.5px] text-muted">
                             <span>模拟打字速度</span>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={1.5}
                               max={15}
                               step={0.5}
+                              integer={false}
+                              fallback={4.5}
                               value={hr.charsPerSecond}
-                              onChange={(e) => {
-                                const val = Number(e.target.value);
-                                if (Number.isFinite(val)) {
-                                  patchHr({ charsPerSecond: Math.max(1.5, Math.min(15, val)) });
-                                }
-                              }}
+                              onChange={(charsPerSecond) => patchHr({ charsPerSecond })}
                               className="studio-input w-20 h-8 px-2.5 text-[12.5px] font-mono text-right"
                             />
                             <span>字/秒（真人手机约 4～6 字/秒）</span>
@@ -1333,31 +1324,29 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                           <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
                             <div className="flex items-center gap-1.5">
                               <span>入睡</span>
-                              <input
-                                type="number"
+                              <NumericInput
                                 min={0}
                                 max={24}
                                 step={0.5}
+                                integer={false}
                                 value={hr.sleepHoursBeijing[0]}
-                                onChange={(e) => {
-                                  const v = Math.max(0, Math.min(24, Number(e.target.value) || 0));
-                                  patchHr({ sleepHoursBeijing: [v, hr.sleepHoursBeijing[1]] });
-                                }}
+                                onChange={(v) =>
+                                  patchHr({ sleepHoursBeijing: [v, hr.sleepHoursBeijing[1]] })
+                                }
                                 className="studio-input w-20 h-8 px-2 text-[12.5px] font-mono text-right"
                               />
                               <span>点</span>
                               <span className="mx-1">~</span>
                               <span>醒来</span>
-                              <input
-                                type="number"
+                              <NumericInput
                                 min={0}
                                 max={24}
                                 step={0.5}
+                                integer={false}
                                 value={hr.sleepHoursBeijing[1]}
-                                onChange={(e) => {
-                                  const v = Math.max(0, Math.min(24, Number(e.target.value) || 0));
-                                  patchHr({ sleepHoursBeijing: [hr.sleepHoursBeijing[0], v] });
-                                }}
+                                onChange={(v) =>
+                                  patchHr({ sleepHoursBeijing: [hr.sleepHoursBeijing[0], v] })
+                                }
                                 className="studio-input w-20 h-8 px-2 text-[12.5px] font-mono text-right"
                               />
                               <span>点</span>
@@ -1463,78 +1452,63 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">防抖窗口 (ms)</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={0}
+                          max={60000}
                           step={500}
                           value={draft.debounceMs}
-                          onChange={(e) =>
-                            setDraft({ ...draft, debounceMs: Number(e.target.value) || 0 })
-                          }
+                          onChange={(debounceMs) => setDraft({ ...draft, debounceMs })}
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
                         />
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">最大等待 (ms)</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={0}
+                          max={180000}
                           step={1000}
                           value={draft.maxDebounceWaitMs}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              maxDebounceWaitMs: Number(e.target.value) || 0,
-                            })
+                          onChange={(maxDebounceWaitMs) =>
+                            setDraft({ ...draft, maxDebounceWaitMs })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
                         />
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">单次最大气泡</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={1}
                           max={10}
                           value={draft.maxBubbles}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              maxBubbles: Math.max(1, Number(e.target.value) || 1),
-                            })
-                          }
+                          onChange={(maxBubbles) => setDraft({ ...draft, maxBubbles })}
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
                         />
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">每分钟限流</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={1}
+                          max={120}
                           value={draft.maxRepliesPerMinute}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              maxRepliesPerMinute: Math.max(1, Number(e.target.value) || 1),
-                            })
+                          onChange={(maxRepliesPerMinute) =>
+                            setDraft({ ...draft, maxRepliesPerMinute })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
                         />
                       </div>
                       <div className="space-y-1.5 sm:col-span-2">
                         <label className="text-[12px] text-muted">
-                          重任务慢响应先打招呼延迟 (ms，0 关闭)
+                          重任务慢响应先打招呼延迟 (ms，0 关闭，最小 5000)
                         </label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={0}
                           max={120000}
                           step={1000}
                           value={draft.slowAckDelayMs ?? 25000}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             setDraft({
                               ...draft,
-                              slowAckDelayMs: Math.max(0, Number(e.target.value) || 0),
+                              slowAckDelayMs: v > 0 && v < 5000 ? 5000 : v,
                             })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
@@ -1800,21 +1774,18 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
                   <div className="space-y-1.5">
                     <label className="text-[12.5px] text-muted">作息开始 (小时)</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       max={24}
                       step={0.5}
+                      integer={false}
                       value={draft.proactive.activeHoursBeijing[0]}
-                      onChange={(e) =>
+                      onChange={(v) =>
                         setDraft({
                           ...draft,
                           proactive: {
                             ...draft.proactive,
-                            activeHoursBeijing: [
-                              Number(e.target.value) || 0,
-                              draft.proactive.activeHoursBeijing[1],
-                            ],
+                            activeHoursBeijing: [v, draft.proactive.activeHoursBeijing[1]],
                           },
                         })
                       }
@@ -1824,21 +1795,18 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
                   <div className="space-y-1.5">
                     <label className="text-[12.5px] text-muted">作息结束 (小时)</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       max={24}
                       step={0.5}
+                      integer={false}
                       value={draft.proactive.activeHoursBeijing[1]}
-                      onChange={(e) =>
+                      onChange={(v) =>
                         setDraft({
                           ...draft,
                           proactive: {
                             ...draft.proactive,
-                            activeHoursBeijing: [
-                              draft.proactive.activeHoursBeijing[0],
-                              Number(e.target.value) || 0,
-                            ],
+                            activeHoursBeijing: [draft.proactive.activeHoursBeijing[0], v],
                           },
                         })
                       }
@@ -1849,32 +1817,32 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   <div className="space-y-1.5">
                     <label className="text-[12.5px] text-muted">静默区间 (分钟)</label>
                     <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
+                      <NumericInput
                         min={5}
+                        max={10080}
                         value={draft.proactive.minSilenceMinutes}
-                        onChange={(e) =>
+                        onChange={(minSilenceMinutes) =>
                           setDraft({
                             ...draft,
                             proactive: {
                               ...draft.proactive,
-                              minSilenceMinutes: Number(e.target.value) || 0,
+                              minSilenceMinutes,
                             },
                           })
                         }
                         className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
                       />
                       <span className="text-faint">–</span>
-                      <input
-                        type="number"
+                      <NumericInput
                         min={5}
+                        max={10080}
                         value={draft.proactive.maxSilenceMinutes}
-                        onChange={(e) =>
+                        onChange={(maxSilenceMinutes) =>
                           setDraft({
                             ...draft,
                             proactive: {
                               ...draft.proactive,
-                              maxSilenceMinutes: Number(e.target.value) || 0,
+                              maxSilenceMinutes,
                             },
                           })
                         }
@@ -1885,16 +1853,16 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
                   <div className="space-y-1.5">
                     <label className="text-[12.5px] text-muted">每日每会话上限</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={1}
+                      max={50}
                       value={draft.proactive.maxPerThreadPerDay}
-                      onChange={(e) =>
+                      onChange={(maxPerThreadPerDay) =>
                         setDraft({
                           ...draft,
                           proactive: {
                             ...draft.proactive,
-                            maxPerThreadPerDay: Math.max(1, Number(e.target.value) || 1),
+                            maxPerThreadPerDay,
                           },
                         })
                       }
@@ -1904,16 +1872,16 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
                   <div className="space-y-1.5">
                     <label className="text-[12.5px] text-muted">未回不连发上限</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={1}
+                      max={20}
                       value={draft.proactive.maxUnanswered}
-                      onChange={(e) =>
+                      onChange={(maxUnanswered) =>
                         setDraft({
                           ...draft,
                           proactive: {
                             ...draft.proactive,
-                            maxUnanswered: Math.max(1, Number(e.target.value) || 1),
+                            maxUnanswered,
                           },
                         })
                       }
@@ -1923,16 +1891,16 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
 
                   <div className="space-y-1.5">
                     <label className="text-[12.5px] text-muted">后台检查间隔 (秒)</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={30}
+                      max={3600}
                       value={draft.proactive.checkIntervalSeconds}
-                      onChange={(e) =>
+                      onChange={(checkIntervalSeconds) =>
                         setDraft({
                           ...draft,
                           proactive: {
                             ...draft.proactive,
-                            checkIntervalSeconds: Math.max(30, Number(e.target.value) || 30),
+                            checkIntervalSeconds,
                           },
                         })
                       }
@@ -2079,17 +2047,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">时效 (小时)</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={1}
+                          max={720}
                           value={draft.moments.maxPostAgeHours}
-                          onChange={(e) =>
+                          onChange={(maxPostAgeHours) =>
                             setDraft({
                               ...draft,
-                              moments: {
-                                ...draft.moments,
-                                maxPostAgeHours: Math.max(1, Number(e.target.value) || 1),
-                              },
+                              moments: { ...draft.moments, maxPostAgeHours },
                             })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
@@ -2097,17 +2062,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">每日点赞上限</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={0}
+                          max={200}
                           value={draft.moments.maxLikesPerDay}
-                          onChange={(e) =>
+                          onChange={(maxLikesPerDay) =>
                             setDraft({
                               ...draft,
-                              moments: {
-                                ...draft.moments,
-                                maxLikesPerDay: Math.max(0, Number(e.target.value) || 0),
-                              },
+                              moments: { ...draft.moments, maxLikesPerDay },
                             })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
@@ -2115,17 +2077,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">每日评论上限</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={0}
+                          max={100}
                           value={draft.moments.maxCommentsPerDay}
-                          onChange={(e) =>
+                          onChange={(maxCommentsPerDay) =>
                             setDraft({
                               ...draft,
-                              moments: {
-                                ...draft.moments,
-                                maxCommentsPerDay: Math.max(0, Number(e.target.value) || 0),
-                              },
+                              moments: { ...draft.moments, maxCommentsPerDay },
                             })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
@@ -2133,21 +2092,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">最多看图 (1-9)</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={1}
                           max={9}
                           value={draft.moments.maxPhotosPerPost ?? 9}
-                          onChange={(e) =>
+                          onChange={(maxPhotosPerPost) =>
                             setDraft({
                               ...draft,
-                              moments: {
-                                ...draft.moments,
-                                maxPhotosPerPost: Math.max(
-                                  1,
-                                  Math.min(9, Math.floor(Number(e.target.value) || 1)),
-                                ),
-                              },
+                              moments: { ...draft.moments, maxPhotosPerPost },
                             })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
@@ -2155,17 +2107,14 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-[12px] text-muted">巡检间隔 (分)</label>
-                        <input
-                          type="number"
+                        <NumericInput
                           min={5}
+                          max={1440}
                           value={draft.moments.checkIntervalMinutes}
-                          onChange={(e) =>
+                          onChange={(checkIntervalMinutes) =>
                             setDraft({
                               ...draft,
-                              moments: {
-                                ...draft.moments,
-                                checkIntervalMinutes: Math.max(5, Number(e.target.value) || 5),
-                              },
+                              moments: { ...draft.moments, checkIntervalMinutes },
                             })
                           }
                           className="studio-input w-full h-9 px-2.5 text-[13px] font-mono"
@@ -2965,6 +2914,26 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                         <MessageCircle className="w-3.5 h-3.5 text-emerald-tone" />
                         <span>预览新消息冒泡</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.studio?.startDesktopPetTimer) {
+                            onNotify("info", "预览模式：将在桌宠开启 25 分钟番茄专注");
+                            return;
+                          }
+                          const res = await window.studio.startDesktopPetTimer(
+                            25,
+                            "25 分钟番茄专注",
+                          );
+                          if (res.ok && res.active) {
+                            onNotify("success", "已在桌面灵宠开启 25 分钟番茄专注（右键灵宠可管理）");
+                          }
+                        }}
+                        className="studio-btn studio-btn-secondary h-8 px-3 text-[12px]"
+                      >
+                        <Timer className="w-3.5 h-3.5 text-accent" />
+                        <span>开启 25 分番茄钟</span>
+                      </button>
                     </div>
 
                     <button
@@ -2991,21 +2960,13 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       max={1440}
                       value={draft.manualSendPauseMinutes ?? 10}
-                      onChange={(e) => {
-                        const raw =
-                          e.target.value === ""
-                            ? 0
-                            : Math.floor(Number(e.target.value));
-                        const val = Number.isFinite(raw)
-                          ? Math.max(0, Math.min(1440, raw))
-                          : 0;
-                        setDraft({ ...draft, manualSendPauseMinutes: val });
-                      }}
+                      onChange={(manualSendPauseMinutes) =>
+                        setDraft({ ...draft, manualSendPauseMinutes })
+                      }
                       className="studio-input w-24 h-9 px-3 text-[13px] font-mono text-right"
                     />
                     <span className="text-[12.5px] text-muted">分钟</span>

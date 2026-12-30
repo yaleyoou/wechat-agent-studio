@@ -22,6 +22,7 @@ import type {
   UpsertScheduledTaskInput,
   WeChatChat,
 } from "@shared/types";
+import { NumericInput } from "./NumericInput";
 
 interface ScheduledTasksSectionProps {
   tasks: ScheduledTask[];
@@ -496,15 +497,12 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
           <div className="py-3 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-[12.5px] text-muted">
             <label className="flex items-center gap-2">
               <span>休眠错过补发宽限</span>
-              <input
-                type="number"
+              <NumericInput
                 min={1}
                 max={180}
+                fallback={15}
                 value={schCfg.missedGraceMinutes}
-                onChange={(e) => {
-                  const val = Math.max(1, Math.min(180, Number(e.target.value) || 15));
-                  onPatchScheduledConfig({ missedGraceMinutes: val });
-                }}
+                onChange={(val) => onPatchScheduledConfig({ missedGraceMinutes: val })}
                 className="studio-input w-16 h-8 px-2 text-right font-mono text-[12.5px]"
               />
               <span>分钟</span>
@@ -513,15 +511,14 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
             {schCfg.allowFriendReminders && (
               <label className="flex items-center gap-2">
                 <span>单好友最多有效提醒</span>
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={20}
+                  fallback={5}
                   value={schCfg.maxFriendRemindersPerThread}
-                  onChange={(e) => {
-                    const val = Math.max(1, Math.min(20, Number(e.target.value) || 5));
-                    onPatchScheduledConfig({ maxFriendRemindersPerThread: val });
-                  }}
+                  onChange={(val) =>
+                    onPatchScheduledConfig({ maxFriendRemindersPerThread: val })
+                  }
                   className="studio-input w-16 h-8 px-2 text-right font-mono text-[12.5px]"
                 />
                 <span>条</span>
@@ -970,15 +967,15 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                 {editor.scheduleKind === "interval" && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <span className="text-[12.5px] text-muted">每隔</span>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={1}
                       max={10080}
+                      fallback={30}
                       value={editor.intervalMinutes}
-                      onChange={(e) =>
+                      onChange={(intervalMinutes) =>
                         setEditor({
                           ...editor,
-                          intervalMinutes: Math.max(1, Number(e.target.value) || 30),
+                          intervalMinutes,
                         })
                       }
                       className="studio-input w-24 h-9 px-3 text-right font-mono text-[13px]"
@@ -989,6 +986,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                         <button
                           key={m}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => setEditor({ ...editor, intervalMinutes: m })}
                           className="px-2 py-1 rounded-md bg-surface-2 hover:bg-surface-3 text-[11.5px] text-secondary"
                         >

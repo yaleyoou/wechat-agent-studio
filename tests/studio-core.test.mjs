@@ -7,12 +7,15 @@ import test from "node:test";
 import { AppStore } from "../dist-electron/electron/store/app-store.js";
 import { ScheduledTaskManager } from "../dist-electron/electron/agent/scheduled-task-manager.js";
 import { ProactiveScheduler } from "../dist-electron/electron/agent/proactive-scheduler.js";
+import { MomentsEngine } from "../dist-electron/electron/agent/moments-engine.js";
+import { StickerManager } from "../dist-electron/electron/agent/sticker-manager.js";
+import { ProviderManager } from "../dist-electron/electron/harness/provider-manager.js";
 import { AgentEngine } from "../dist-electron/electron/agent/agent-engine.js";
 import {
   detectPersonaLeak,
   humanizeWeChatBubble,
 } from "../dist-electron/electron/agent/persona-guard.js";
-import { randomInRange } from "../dist-electron/electron/agent/memory-manager.js";
+import { MemoryManager, randomInRange } from "../dist-electron/electron/agent/memory-manager.js";
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `was-test-${prefix}-`));
@@ -364,5 +367,281 @@ test("PersonaGuard & Built CSS regression checks", () => {
     "data-skin=aurora",
   ]) {
     assert.ok(css.includes(token), `Expected built CSS to contain ${token}`);
+  }
+});
+
+test("MomentsEngine does not mark post seen when comment fails and succeeds on retry with salted idempotency key", async () => {
+  const dir = makeTempDir("moments");
+  try {
+    const store = new AppStore(dir);
+    store.updateAgentConfig({
+      dryRun: false,
+      moments: {
+        ...store.getAgentConfig().moments,
+        enabled: true,
+        allowLike: false,
+        allowComment: true,
+        allowAuthors: ["wxid_friend_book"],
+        activeHoursBeijing: [0, 24],
+        delaySeconds: [0, 0],
+      },
+    });
+    const memoryManager = new MemoryManager({
+      storeDir: dir,
+      workspaceDir: store.workspaceDir,
+    });
+
+    let failComment = true;
+    const commentKeys = [];
+    const mockClient = {
+      listMoments: async () => [
+        {
+          id: "post-1001",
+          author: "wxid_friend_book",
+          authorName: "板栗饼",
+          text: "今天看完了第三章",
+          createdAt: Math.floor(Date.now() / 1000) - 60,
+          media: [],
+          comments: [],
+        },
+      ],
+      listAccounts: async () => [
+        {
+          id: "acc-1",
+          authenticated: true,
+          ownUsername: "wxid_me",
+        },
+      ],
+      likeMoment: async () => {},
+      commentMoment: async (_accId, _postId, _text, idempKey) => {
+        commentKeys.push(idempKey);
+        if (failComment) throw new Error("HTTP 502 (moments_request_failed)");
+      },
+    };
+
+    const moments = new MomentsEngine({
+      storeDir: dir,
+      workspaceDir: store.workspaceDir,
+      hubManager: {
+        getClient: () => mockClient,
+        getActiveAccountId: () => "acc-1",
+      },
+      providerManager: {
+        runWithHarness: async () => ({
+          reply: JSON.stringify({ like: false, comment: "太自律了吧" }),
+        }),
+      },
+      memoryManager,
+      getConfig: () => store.getAgentConfig(),
+    });
+
+    // First patrol: comment throws 502 -> post MUST NOT be added to seenPostIds
+    const first = await moments.checkAndInteract({ force: false });
+    assert.equal(first.commented, 0);
+    const statePath = path.join(dir, "state", "moments.json");
+    const afterFirstState = fs.existsSync(statePath)
+      ? JSON.parse(fs.readFileSync(statePath, "utf8"))
+      : { seenPostIds: [] };
+    assert.equal(afterFirstState.seenPostIds.includes("post-1001"), false);
+
+    // Second patrol (force=false): since post was not marked seen, it is retried and succeeds!
+    failComment = false;
+    const second = await moments.checkAndInteract({ force: false });
+    assert.equal(second.commented, 1);
+    assert.ok(commentKeys.length >= 2);
+    assert.notEqual(
+      commentKeys[0],
+      commentKeys[1],
+      "Retry comment must generate a fresh salted idempotency key"
+    );
+    const afterSecondState = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    assert.equal(afterSecondState.seenPostIds.includes("post-1001"), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MomentsEngine avoids double-liking a post when like succeeded before comment failed", async () => {
+  const dir = makeTempDir("moments-like");
+  try {
+    const store = new AppStore(dir);
+    store.updateAgentConfig({
+      dryRun: false,
+      moments: {
+        ...store.getAgentConfig().moments,
+        enabled: true,
+        allowLike: true,
+        allowComment: true,
+        allowAuthors: ["wxid_friend_book"],
+        activeHoursBeijing: [0, 24],
+        delaySeconds: [0, 0],
+      },
+    });
+    const memoryManager = new MemoryManager({
+      storeDir: dir,
+      workspaceDir: store.workspaceDir,
+    });
+
+    let likeCount = 0;
+    let failComment = true;
+    const mockClient = {
+      listMoments: async () => [
+        {
+          id: "post-2002",
+          author: "wxid_friend_book",
+          authorName: "板栗饼",
+          text: "坚持打卡第四天",
+          createdAt: Math.floor(Date.now() / 1000) - 30,
+          media: [],
+          comments: [],
+        },
+      ],
+      listAccounts: async () => [{ id: "acc-1", authenticated: true, ownUsername: "wxid_me" }],
+      likeMoment: async () => {
+        likeCount += 1;
+      },
+      commentMoment: async () => {
+        if (failComment) throw new Error("HTTP 502 (moments_request_failed)");
+      },
+    };
+
+    const moments = new MomentsEngine({
+      storeDir: dir,
+      workspaceDir: store.workspaceDir,
+      hubManager: {
+        getClient: () => mockClient,
+        getActiveAccountId: () => "acc-1",
+      },
+      providerManager: {
+        runWithHarness: async () => ({
+          reply: JSON.stringify({ like: true, comment: "牛的" }),
+        }),
+      },
+      memoryManager,
+      getConfig: () => store.getAgentConfig(),
+    });
+
+    const first = await moments.checkAndInteract({ force: false });
+    assert.equal(first.liked, 1);
+    assert.equal(first.commented, 0);
+    assert.equal(likeCount, 1);
+
+    failComment = false;
+    const second = await moments.checkAndInteract({ force: false });
+    assert.equal(second.liked, 0);
+    assert.equal(second.commented, 1);
+    assert.equal(likeCount, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ProviderManager.reload syncs external edits and deleteProvider preserves valid active provider", () => {
+  const dir = makeTempDir("providers");
+  try {
+    let diskList = [
+      {
+        id: "custom-claude-1",
+        harness: "claude",
+        name: "Custom Claude 1",
+        useSystemDefault: false,
+        baseUrl: "https://api.example.com",
+        apiKey: "sk-test-12345678",
+        model: "claude-sonnet-4-6",
+        createdAt: 10,
+        updatedAt: 10,
+      },
+    ];
+    const pm = new ProviderManager({
+      isolatedRoot: path.join(dir, "isolated"),
+      loadProviders: () => diskList,
+      saveProviders: (next) => {
+        diskList = next;
+      },
+    });
+    assert.ok(pm.listProviders().some((p) => p.id === "custom-claude-1"));
+    assert.ok(pm.listProviders().some((p) => p.id === "claude-system"));
+
+    // Simulate external file update adding custom-codex-2
+    diskList = [
+      ...diskList,
+      {
+        id: "custom-codex-2",
+        harness: "codex",
+        name: "Custom Codex 2",
+        useSystemDefault: false,
+        baseUrl: "https://codex.example.com/v1",
+        apiKey: "sk-codex-87654321",
+        model: "gpt-5.4",
+        createdAt: 20,
+        updatedAt: 20,
+      },
+    ];
+    pm.reload();
+    assert.ok(pm.listProviders().some((p) => p.id === "custom-codex-2"));
+
+    pm.deleteProvider("custom-claude-1");
+    assert.equal(
+      pm.listProviders().some((p) => p.id === "custom-claude-1"),
+      false
+    );
+    assert.equal(pm.getActiveProvider("claude", "custom-claude-1").id, "claude-system");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("StickerManager serializes metadata updates and cleans up unreferenced preview files on delete", async () => {
+  const dir = makeTempDir("stickers");
+  try {
+    const store = new AppStore(dir);
+    const previewDir = path.join(store.workspaceDir, "stickers");
+    fs.mkdirSync(previewDir, { recursive: true });
+    const previewFile = path.join(previewDir, "stk-1.png");
+    // Minimal 1x1 PNG header bytes
+    fs.writeFileSync(
+      previewFile,
+      Buffer.from(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+        "hex"
+      )
+    );
+    fs.mkdirSync(path.join(dir, "state"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "state", "stickers.json"),
+      JSON.stringify({
+        "stk-1": {
+          id: "stk-1",
+          meaning: "旧含义",
+          tags: ["旧"],
+          from: "local-import",
+          previewPath: previewFile,
+          addedAt: 1,
+        },
+      })
+    );
+
+    const mgr = new StickerManager({
+      storeDir: dir,
+      workspaceDir: store.workspaceDir,
+      hubManager: {
+        getClient: () => null,
+        getActiveAccountId: () => null,
+      },
+      providerManager: {
+        runWithHarness: async () => ({ reply: "" }),
+      },
+      getConfig: () => store.getAgentConfig(),
+    });
+
+    const [afterUpdate, afterRemove] = await Promise.all([
+      mgr.updateStickerMeta("stk-1", { meaning: "开心笑哭", tags: ["开心", "笑"] }),
+      mgr.removeSticker("stk-1"),
+    ]);
+    assert.equal(afterUpdate[0].meaning, "开心笑哭");
+    assert.equal(afterRemove.length, 0);
+    assert.equal(fs.existsSync(previewFile), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

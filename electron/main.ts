@@ -41,7 +41,11 @@ import type {
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
 import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
-import { DesktopPetManager, type DesktopPetPosition } from "./desktop-pet.js";
+import {
+  DesktopPetManager,
+  type DesktopPetFocusTimer,
+  type DesktopPetPosition,
+} from "./desktop-pet.js";
 import { ImageGenService, ProviderManager } from "./harness/index.js";
 import { NotificationBanner } from "./notification-banner.js";
 import { AppStore } from "./store/app-store.js";
@@ -72,6 +76,8 @@ let agentEngine: AgentEngine;
 let cachedAccounts: WeChatAccount[] = [];
 let cachedHarnesses: HarnessDetection[] = [];
 const recentLogs: ActivityEvent[] = [];
+let rendererReadyForNav = false;
+const pendingRendererPushes: Array<{ channel: string; payload: unknown }> = [];
 
 function resolveIconPath(filename: string): string | null {
   const candidates: string[] = [];
@@ -199,15 +205,25 @@ function pushToRenderer(channel: string, payload: unknown): void {
   mainWindow.webContents.send(channel, payload);
 }
 
+function flushPendingRendererPushes(): void {
+  if (!rendererReadyForNav || !mainWindow || mainWindow.isDestroyed()) return;
+  if (pendingRendererPushes.length === 0) return;
+  const items = pendingRendererPushes.splice(0, pendingRendererPushes.length);
+  for (const item of items) {
+    mainWindow.webContents.send(item.channel, item.payload);
+  }
+}
+
 function pushWhenReady(channel: string, payload: unknown): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const wc = mainWindow.webContents;
-  if (wc.isLoadingMainFrame()) {
-    wc.once("did-finish-load", () => {
-      if (!wc.isDestroyed()) {
-        wc.send(channel, payload);
-      }
-    });
+  if (!rendererReadyForNav || wc.isLoadingMainFrame()) {
+    // Coalesce duplicate channel pushes (keep latest target)
+    const existingIdx = pendingRendererPushes.findIndex((p) => p.channel === channel);
+    if (existingIdx >= 0) {
+      pendingRendererPushes.splice(existingIdx, 1);
+    }
+    pendingRendererPushes.push({ channel, payload });
     return;
   }
   wc.send(channel, payload);
@@ -805,6 +821,7 @@ const SKIN_BG_HEX: Record<string, string> = {
 };
 
 function createWindow(): BrowserWindow {
+  rendererReadyForNav = false;
   const savedSkin = store?.getAgentConfig()?.uiSkin || "obsidian";
   const win = new BrowserWindow({
     width: 1320,
@@ -856,7 +873,10 @@ function createWindow(): BrowserWindow {
   });
 
   win.on("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      rendererReadyForNav = false;
+    }
   });
 
   return win;
@@ -1632,7 +1652,10 @@ function registerIpcHandlers(): void {
           }
           targetPath = picked.filePaths[0];
         }
-        await client.sendImage(
+        if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+          return { ok: false, error: "所选路径不是有效文件（暂不支持直接发送文件夹）" };
+        }
+        const res = await client.sendImage(
           accountId,
           threadId,
           targetPath,
@@ -1648,7 +1671,7 @@ function registerIpcHandlers(): void {
           path.basename(targetPath),
           { threadId }
         );
-        return { ok: true, filePath: targetPath };
+        return { ok: true, id: res.id, filePath: targetPath };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
@@ -1669,11 +1692,14 @@ function registerIpcHandlers(): void {
         }
         targetPath = picked.filePaths[0];
       }
-      await client.sendFile(accountId, threadId, targetPath, `studio-file-${randomUUID()}`);
+      if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+        return { ok: false, error: "所选路径不是有效文件（暂不支持直接发送文件夹）" };
+      }
+      const res = await client.sendFile(accountId, threadId, targetPath, `studio-file-${randomUUID()}`);
       void client.markChatRead(accountId, threadId).catch(() => {});
       applyManualSendAutoPause(threadId);
       emitActivity("success", "chat", "手动发送文件", path.basename(targetPath), { threadId });
-      return { ok: true, filePath: targetPath };
+      return { ok: true, id: res.id, filePath: targetPath };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -1705,7 +1731,7 @@ function registerIpcHandlers(): void {
         const base = (filename || `paste-${Date.now()}`).replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.[^.]+$/, "");
         const outPath = path.join(dir, `${base}-${Date.now()}${ext}`);
         fs.writeFileSync(outPath, buf, { mode: 0o600 });
-        await client.sendImage(
+        const res = await client.sendImage(
           accountId,
           threadId,
           outPath,
@@ -1715,7 +1741,7 @@ function registerIpcHandlers(): void {
         void client.markChatRead(accountId, threadId).catch(() => {});
         applyManualSendAutoPause(threadId);
         emitActivity("success", "chat", "发送剪贴板截图", path.basename(outPath), { threadId });
-        return { ok: true };
+        return { ok: true, id: res.id };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
@@ -2311,6 +2337,24 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle(
+    "studio:startDesktopPetTimer",
+    async (_e, minutes: number, label?: string) => {
+      if (!desktopPet) return { ok: false, active: false };
+      const res = await desktopPet.setFocusTimer(Number(minutes), label);
+      if (res.ok) {
+        emitActivity(
+          "info",
+          "schedule",
+          res.active
+            ? `已开启桌面灵宠专注倒计时：${res.label}`
+            : "已取消桌面灵宠专注倒计时"
+        );
+      }
+      return res;
+    }
+  );
+
   ipcMain.handle("studio:resetDesktopPetPosition", async () => {
     if (desktopPet) {
       await desktopPet.resetPosition();
@@ -2336,6 +2380,8 @@ function registerIpcHandlers(): void {
       ) {
         notificationBanner?.hideGraceful();
       }
+      rendererReadyForNav = true;
+      flushPendingRendererPushes();
     }
   );
 
@@ -2497,6 +2543,34 @@ async function bootstrapServices(): Promise<void> {
     savePosition: (pos) => {
       store.saveStateJson("desktop-pet.json", pos);
     },
+    loadFocusTimer: () => {
+      const saved = store.loadStateJson<Partial<DesktopPetFocusTimer> | null>(
+        "desktop-pet-timer.json",
+        null
+      );
+      if (
+        saved &&
+        typeof saved.endAt === "number" &&
+        Number.isFinite(saved.endAt) &&
+        typeof saved.label === "string"
+      ) {
+        return {
+          label: saved.label,
+          endAt: saved.endAt,
+          durationMinutes: Number(saved.durationMinutes) || 25,
+        };
+      }
+      return null;
+    },
+    saveFocusTimer: (timer) => {
+      store.saveStateJson("desktop-pet-timer.json", timer);
+    },
+    onFocusTimerCompleted: ({ label }) => {
+      if (store.getAgentConfig().notificationSound !== false) {
+        playNotificationSound({ force: true });
+      }
+      emitActivity("success", "schedule", `桌面灵宠专注倒计时结束：${label}`);
+    },
     onOpenMain: () => {
       showAndFocusWindow();
     },
@@ -2565,20 +2639,17 @@ async function bootstrapServices(): Promise<void> {
   registerIpcHandlers();
   setupTray();
 
-  let lastWatchedAutoReply = Boolean(initialCfg.autoReplyEnabled);
   stopStoreWatcher = store.watchExternalFiles((changes) => {
     const patch: Partial<AppSnapshot> = {};
     const changedFiles: string[] = [];
     if (changes.agentConfigChanged) {
       const nextCfg = store.getAgentConfig();
       const nextAutoReply = Boolean(nextCfg.autoReplyEnabled);
-      if (nextAutoReply !== lastWatchedAutoReply) {
-        lastWatchedAutoReply = nextAutoReply;
-        if (!nextAutoReply) {
-          agentEngine.pauseAutoReply();
-        } else if (hubManager.getStatus().healthy) {
-          void agentEngine.start().catch(() => {});
-        }
+      const curRunning = agentEngine.getRuntimeState().running;
+      if (!nextAutoReply && curRunning) {
+        agentEngine.pauseAutoReply();
+      } else if (nextAutoReply && !curRunning && hubManager.getStatus().healthy) {
+        void agentEngine.start().catch(() => {});
       }
       patch.agentConfig = nextCfg;
       patch.agentState = agentEngine.getRuntimeState();
