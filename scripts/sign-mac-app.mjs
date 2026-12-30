@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertAppStopped, installSignedApp } from "./install-mac-app.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_LOCAL_CERT = "WeChat Agent Studio Local Signer";
@@ -98,23 +99,9 @@ function main() {
   }
 
   const { appPath, install, identity: explicitIdentity } = parseArgs(process.argv.slice(2));
-  let targetApp = appPath ? path.resolve(appPath) : BUILT_APP;
-
-  if (install) {
-    if (!fs.existsSync(BUILT_APP)) {
-      throw new Error(`Built app not found at ${BUILT_APP}. Run 'npm run pack:mac' first.`);
-    }
-    try {
-      execFileSync("pkill", ["-f", `${INSTALLED_APP}/Contents/MacOS/WeChat Agent Studio`], {
-        stdio: "ignore",
-      });
-    } catch {
-      // App was not running
-    }
-    fs.rmSync(INSTALLED_APP, { recursive: true, force: true });
-    execFileSync("ditto", [BUILT_APP, INSTALLED_APP], { stdio: "inherit" });
-    targetApp = INSTALLED_APP;
-  }
+  const targetApp = appPath ? path.resolve(appPath) : BUILT_APP;
+  if (install) assertAppStopped(INSTALLED_APP);
+  assertAppStopped(targetApp);
 
   if (!fs.existsSync(targetApp)) {
     throw new Error(`Target app bundle not found: ${targetApp}`);
@@ -122,7 +109,7 @@ function main() {
 
   const chosen = resolveSigningIdentity(explicitIdentity);
   console.log(`[sign-mac] Signing ${targetApp} with: ${chosen.label}`);
-  if (!chosen.persistent) {
+  if (!chosen.persistent && !explicitIdentity) {
     const all = listCodeSignIdentities(false);
     const untrusted = all.find((i) => i.name === DEFAULT_LOCAL_CERT);
     if (untrusted) {
@@ -158,6 +145,8 @@ function main() {
   } catch {
     // Non-fatal
   }
+
+  if (install) installSignedApp(targetApp, INSTALLED_APP);
 
   if (chosen.persistent) {
     console.log("[sign-mac] OK: Signed with persistent identity — macOS TCC permissions will persist across rebuilds.");

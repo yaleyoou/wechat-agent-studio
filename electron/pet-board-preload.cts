@@ -1,13 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { PetBoardOptions } from "../shared/types.js";
 
 contextBridge.exposeInMainWorld("petBoardBridge", {
   getInitialState: () => ipcRenderer.invoke("studio-pet-board:getState"),
-  setOptions: (patch: {
-    pinned?: boolean;
-    alwaysOnTop?: boolean;
-    visible?: boolean;
-    tab?: "memos" | "assistant" | "timer";
-  }) => ipcRenderer.invoke("studio-pet-board:setOptions", patch),
+  setOptions: (patch: PetBoardOptions) => ipcRenderer.invoke("studio-pet-board:setOptions", patch),
   upsertMemo: (input: Record<string, unknown>) =>
     ipcRenderer.invoke("studio-pet-board:upsertMemo", input),
   toggleMemoDone: (id: string, done?: boolean) =>

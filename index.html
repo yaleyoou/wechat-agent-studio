@@ -25,6 +25,21 @@
   </head>
   <body class="antialiased selection:bg-accent/20 selection:text-inherit overflow-hidden">
     <div id="root"></div>
+    <!-- A failed entry script or lazy chunk can leave React's root empty. Keep recovery outside React. -->
+    <style>
+      #root:not(:empty) ~ #workbench-recovery { display: none; }
+      #workbench-recovery {
+        position: fixed; inset: 0; display: grid; place-content: center; gap: 12px;
+        text-align: center; font: 15px system-ui; color: #f4f4f5; background: #0f1012;
+        animation: reveal-recovery 0s 2s backwards;
+      }
+      @keyframes reveal-recovery { from { visibility: hidden; } to { visibility: visible; } }
+      #workbench-recovery button { color: inherit; cursor: pointer; text-decoration: underline; }
+    </style>
+    <section id="workbench-recovery">
+      工作台未能显示。若刚更新过应用，请等后台任务完成后再退出重开。
+      <button type="button" onclick="location.reload()">仅重新加载工作台</button>
+    </section>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

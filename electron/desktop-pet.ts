@@ -833,6 +833,7 @@ const PET_HTML = `<!doctype html>
     let overDock = false;
     let dragging = false;
     let dragMoved = false;
+    let firstClickDragged = false;
     let downX = 0;
     let downY = 0;
     let lastHit = null;
@@ -1037,18 +1038,16 @@ const PET_HTML = `<!doctype html>
     // Dragging & Click / Double-Click / Right-Click (Pointer Events with capture so rapid drags never stick)
     let activePointerId = null;
     petWrap.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || memoCorner.contains(e.target)) return;
       downX = e.screenX;
       downY = e.screenY;
       dragMoved = false;
-      if (!locked) {
-        dragging = true;
-        activePointerId = e.pointerId;
-        try {
-          petWrap.setPointerCapture(e.pointerId);
-        } catch {}
-        window.petBridge && window.petBridge.dragStart(e.screenX, e.screenY);
-      }
+      dragging = true;
+      activePointerId = e.pointerId;
+      try {
+        petWrap.setPointerCapture(e.pointerId);
+      } catch {}
+      if (!locked) window.petBridge?.dragStart(downX, downY);
     });
 
     const finishDrag = (pointerId) => {
@@ -1062,7 +1061,7 @@ const PET_HTML = `<!doctype html>
         } catch {}
       }
       activePointerId = null;
-      window.petBridge && window.petBridge.dragEnd();
+      if (!locked) window.petBridge?.dragEnd();
       syncHitTest();
     };
 
@@ -1091,9 +1090,7 @@ const PET_HTML = `<!doctype html>
       if (Math.abs(e.screenX - downX) > 4 || Math.abs(e.screenY - downY) > 4) {
         dragMoved = true;
       }
-      if (dragMoved) {
-        window.petBridge && window.petBridge.dragMove(e.screenX, e.screenY);
-      }
+      if (dragMoved && !locked) window.petBridge?.dragMove(e.screenX, e.screenY);
     });
 
     window.addEventListener("pointerup", (e) => finishDrag(e.pointerId));
@@ -1131,7 +1128,8 @@ const PET_HTML = `<!doctype html>
     };
 
     petWrap.addEventListener("click", (e) => {
-      if (dragMoved) return;
+      if (e.detail === 1) firstClickDragged = dragMoved;
+      if (dragMoved || e.detail > 1) return;
       e.stopPropagation();
       spawnHearts("💛");
       setTempState("happy", 1400);
@@ -1153,9 +1151,9 @@ const PET_HTML = `<!doctype html>
     });
 
     petWrap.addEventListener("dblclick", (e) => {
-      if (dragMoved) return;
+      if (e.button !== 0 || dragMoved || firstClickDragged || memoCorner.contains(e.target)) return;
       e.stopPropagation();
-      window.petBridge && window.petBridge.action("openBoard", { toggle: true });
+      window.petBridge?.action("openMain");
     });
 
     memoCorner.addEventListener("click", (e) => {
@@ -1488,9 +1486,10 @@ export class DesktopPetManager {
   private readonly handleDragEnd = (event: Electron.IpcMainEvent) => {
     if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
     if (!this.dragAnchor) return;
+    const { winX, winY } = this.dragAnchor;
     this.dragAnchor = null;
     const [x, y] = this.win.getPosition();
-    this.savePosition({ x, y });
+    if (x !== winX || y !== winY) this.savePosition({ x, y });
   };
 
   private readonly handleAction = (

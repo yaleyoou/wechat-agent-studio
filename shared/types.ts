@@ -772,7 +772,23 @@ export interface PetBoardState {
   pinned: boolean;
   alwaysOnTop: boolean;
   activeTab: PetBoardTab;
+  /** Percentage of the desktop showing through the background, not the content. */
+  backgroundTransparency: number;
 }
+
+export type PetBoardOptions = Partial<Omit<PetBoardState, "activeTab">> & {
+  tab?: PetBoardTab;
+  panelSize?: "compact" | "overview";
+  weatherCity?: string;
+};
+
+export const DEFAULT_PET_BOARD_STATE: Readonly<PetBoardState> = {
+  visible: false,
+  pinned: false,
+  alwaysOnTop: true,
+  activeTab: "schedule",
+  backgroundTransparency: 75,
+};
 
 export interface DesktopPetFocusTimerSnapshot {
   active: boolean;
@@ -1015,12 +1031,7 @@ export interface StudioApi {
     pinned?: boolean;
     toggle?: boolean;
   }) => Promise<PetBoardState>;
-  setPetBoardOptions: (patch: {
-    pinned?: boolean;
-    alwaysOnTop?: boolean;
-    visible?: boolean;
-    tab?: PetBoardTab;
-  }) => Promise<PetBoardState>;
+  setPetBoardOptions: (patch: PetBoardOptions) => Promise<PetBoardState>;
   resetDesktopPetPosition: () => Promise<{ ok: boolean }>;
 
   // Local Full-Access Personal Assistant (independent of WeChat)

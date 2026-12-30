@@ -194,12 +194,7 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:captureOwnWindow", target) as Promise<OwnWindowCaptureResult>,
   openPetBoard: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) =>
     ipcRenderer.invoke("studio:openPetBoard", opts),
-  setPetBoardOptions: (patch: {
-    pinned?: boolean;
-    alwaysOnTop?: boolean;
-    visible?: boolean;
-    tab?: PetBoardTab;
-  }) => ipcRenderer.invoke("studio:setPetBoardOptions", patch),
+  setPetBoardOptions: (patch) => ipcRenderer.invoke("studio:setPetBoardOptions", patch),
   resetDesktopPetPosition: () => ipcRenderer.invoke("studio:resetDesktopPetPosition"),
 
   // Local Full-Access Personal Assistant

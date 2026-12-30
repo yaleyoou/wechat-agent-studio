@@ -23,6 +23,7 @@ import {
 } from "electron";
 import {
   ASSISTANT_THREAD_ID,
+  DEFAULT_PET_BOARD_STATE,
   type ActivityEvent,
   type AgentConfig,
   type AppSnapshot,
@@ -38,6 +39,7 @@ import {
   type OwnWindowCaptureResult,
   type MessageFileActionResult,
   type MessageFileInfoResult,
+  type PetBoardOptions,
   type PetBoardTab,
   type ProviderProfile,
   type ScrapeDesktopWeChatRequest,
@@ -50,6 +52,7 @@ import {
   type WeChatChat,
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
+import { clampMainWindowToVisibleDisplay, createWorkbenchWindow, revealWorkbench } from "./workbench-window.js";
 import { resolvePetBoardTaskScope } from "./agent/pet-board-scope.js";
 import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
 import {
@@ -67,8 +70,6 @@ import { AppStore } from "./store/app-store.js";
 import { HubManager } from "./wechat/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DIST_RENDERER_HTML = path.resolve(__dirname, "../../dist/index.html");
-const PRELOAD_PATH = path.resolve(__dirname, "./preload.cjs");
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
 const MAX_RECENT_LOGS = 250;
@@ -219,7 +220,7 @@ function hydrateRecentLogsFromDisk(): void {
 }
 
 function pushToRenderer(channel: string, payload: unknown): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isCrashed()) return;
   mainWindow.webContents.send(channel, payload);
 }
 
@@ -247,42 +248,11 @@ function pushWhenReady(channel: string, payload: unknown): void {
   wc.send(channel, payload);
 }
 
-function clampMainWindowToVisibleDisplay(win: BrowserWindow): void {
-  if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return;
-  try {
-    const bounds = win.getBounds();
-    const display = screen.getDisplayMatching(bounds) || screen.getPrimaryDisplay();
-    const area = display.workArea;
-    const width = Math.min(bounds.width, area.width);
-    const height = Math.min(bounds.height, area.height);
-    const x = Math.max(area.x, Math.min(bounds.x, area.x + area.width - width));
-    const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
-    if (
-      x !== bounds.x ||
-      y !== bounds.y ||
-      width !== bounds.width ||
-      height !== bounds.height
-    ) {
-      win.setBounds({ x, y, width, height }, false);
-    }
-  } catch {
-    // ignore display query race
-  }
-}
-
 function showAndFocusWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = createWindow();
   }
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore();
-  }
-  clampMainWindowToVisibleDisplay(mainWindow);
-  mainWindow.show();
-  mainWindow.focus();
-  if (process.platform === "darwin") {
-    app.focus({ steal: true });
-  }
+  revealWorkbench(mainWindow);
 }
 
 function updateTrayMenu(): void {
@@ -867,12 +837,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     memos: agentEngine.listMemos(),
     assistantMessages: agentEngine.listAssistantMessages(),
     petFocusTimer: desktopPet?.getFocusTimerSnapshot() ?? { active: false },
-    petBoardState: petBoard?.getState() ?? {
-      visible: false,
-      pinned: false,
-      alwaysOnTop: true,
-      activeTab: "schedule",
-    },
+    petBoardState: petBoard?.getState() ?? DEFAULT_PET_BOARD_STATE,
     recentLogs: recentLogs.slice(-150),
   };
 }
@@ -889,42 +854,15 @@ const SKIN_BG_HEX: Record<string, string> = {
 function createWindow(): BrowserWindow {
   rendererReadyForNav = false;
   const savedSkin = store?.getAgentConfig()?.uiSkin || "obsidian";
-  const win = new BrowserWindow({
-    width: 1320,
-    height: 860,
-    minWidth: 1024,
-    minHeight: 680,
-    title: "WeChat Agent Studio",
-    backgroundColor: SKIN_BG_HEX[savedSkin] || "#0f1012",
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
-    trafficLightPosition: process.platform === "darwin" ? { x: 14, y: 13 } : undefined,
-    webPreferences: {
-      preload: PRELOAD_PATH,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+  const win = createWorkbenchWindow(SKIN_BG_HEX[savedSkin] || "#0f1012", (reason) => {
+    if (!isQuitting && mainWindow === win) emitActivity("error", "system", reason);
   });
-
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
-      void shell.openExternal(url);
-    }
-    return { action: "deny" };
-  });
-
   win.webContents.on("did-start-navigation", (_e, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) {
-      rendererReadyForNav = false;
-    }
+    if (isMainFrame && !isInPlace) rendererReadyForNav = false;
   });
-
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
-    void win.loadURL(devUrl);
-  } else {
-    void win.loadFile(DIST_RENDERER_HTML);
-  }
+  win.webContents.on("render-process-gone", () => {
+    if (mainWindow === win) rendererReadyForNav = false;
+  });
 
   win.on("close", (event) => {
     if (process.platform === "darwin" && !isQuitting && tray) {
@@ -2513,7 +2451,7 @@ function registerIpcHandlers(): void {
     "studio:openPetBoard",
     async (_e, opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => {
       if (!petBoard) {
-        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "schedule" as const };
+        return DEFAULT_PET_BOARD_STATE;
       }
       return petBoard.open(opts);
     }
@@ -2521,12 +2459,9 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     "studio:setPetBoardOptions",
-    async (
-      _e,
-      patch: { pinned?: boolean; alwaysOnTop?: boolean; visible?: boolean; tab?: PetBoardTab }
-    ) => {
+    async (_e, patch: PetBoardOptions) => {
       if (!petBoard) {
-        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "schedule" as const };
+        return DEFAULT_PET_BOARD_STATE;
       }
       return petBoard.setOptions(patch || {});
     }
