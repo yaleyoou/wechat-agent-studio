@@ -155,6 +155,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       sleepMode: "groggy",
       dynamicStateEnabled: true,
       antiTuringTestGuard: true,
+      humanizerZhEnabled: true,
     },
     scheduledTasks: {
       enabled: true,

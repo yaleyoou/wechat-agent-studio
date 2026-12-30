@@ -331,6 +331,41 @@ export interface HumanRealismConfig {
   dynamicStateEnabled: boolean;
   /** Catch corporate AI clichés & Turing-test traps (mental math, translation, poetry, letter-counting) */
   antiTuringTestGuard: boolean;
+  /** Strip Chinese AI writing tells inspired by Humanizer-zh (default true) */
+  humanizerZhEnabled?: boolean;
+}
+
+export interface DistillStyleRequest {
+  /** Self display names/nicknames to extract from pasted/exported chat logs (e.g. ["YxY", "我"]) */
+  selfNames: string[];
+  /** Pasted chat logs or imported export file content (.txt/.json/.csv) */
+  rawText?: string;
+  /** Treat every non-empty line in rawText as self speech even without sender prefixes */
+  allLinesAreSelf?: boolean;
+  /** Optional current-Hub thread IDs to also pull messages from */
+  hubThreadIds?: string[];
+  /** Which message direction in hubThreadIds represents the user ("incoming" for owner peer, "outgoing" for self account, "both") */
+  hubDirection?: "incoming" | "outgoing" | "both";
+  /** If true, merge directly into memory.md after distilling; default false (preview first) */
+  applyToMemory?: boolean;
+}
+
+export interface DistillStyleStats {
+  sampleCount: number;
+  pairCount: number;
+  avgChars: number;
+  periodRatePct: number;
+  spaceBreakRatePct: number;
+  topCatchphrases: string[];
+  redactedItems: number;
+}
+
+export interface DistillStyleResult {
+  ok: boolean;
+  markdown?: string;
+  mergedMemory?: string;
+  stats?: DistillStyleStats;
+  error?: string;
 }
 
 export type ScheduledTaskMode = "remind" | "subagent";
@@ -680,6 +715,15 @@ export interface StudioApi {
   toggleAgentRunning: (running: boolean) => Promise<AgentRuntimeState>;
   getMemory: () => Promise<string>;
   saveMemory: (content: string) => Promise<{ ok: boolean }>;
+  pickChatExportFile: () => Promise<{
+    ok: boolean;
+    filename?: string;
+    content?: string;
+    byteLength?: number;
+    canceled?: boolean;
+    error?: string;
+  }>;
+  distillSpeakingStyle: (req: DistillStyleRequest) => Promise<DistillStyleResult>;
   listThreadMemories: () => Promise<ThreadMemoryRecord[]>;
   getThreadMemory: (threadId: string) => Promise<ThreadMemoryRecord>;
   saveThreadMemory: (

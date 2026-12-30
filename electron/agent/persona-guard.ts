@@ -58,9 +58,35 @@ export const PERSONA_LEAK_PATTERNS: Array<{ name: string; re: RegExp }> = [
 const SUPERHUMAN_DIGITS_RE = /(?:3\.1415926535\d{3,}|1415926535\d{3,}|\b\d{1,3}\.\d{14,}|(?<!\d)\d{22,}(?!\d))/;
 const STRUCTURED_JSON_DUMP_RE = /^\s*[\[{][\s\S]*"[\w-]{1,40}"\s*:[\s\S]*[\]}]\s*$/;
 const AI_SERVICE_SIGNOFF_RE =
-  /(?:希望这能帮到[你您]|希望对[你您]有所帮助|如果[你您]还有(?:其他|任何)(?:问题|需要)|有(?:任何|其他)问题随时告诉我|随时向我提问|很(?:高兴|荣幸)为[你您](?:服务|解答)|乐意为[你您]效劳|以下(?:是|为)[你您]?整理的)/;
+  /(?:希望这能帮到[你您]|希望对[你您]有所(?:帮助|启发)|如果[你您]还有(?:其他|任何)(?:问题|需要)|有(?:任何|其他)问题随时告诉我|随时向我提问|很(?:高兴|荣幸)为[你您](?:服务|解答)|非常?乐意为[你您](?:效劳|解答)|以下(?:是|为)[你您]?整理的|^(?:当然可以|这是一个非常?好的问题|让我们深入探讨一下)[！!，,。]?|让我们(?:一起|共同)迎接|未来可期)/;
 const AI_ESSAY_CONNECTOR_RE =
   /(?:总而言之|综上所述|可以?从以下几个方面(?:来看|来说|分析)|需要注意以下几点)/;
+
+// Absorbed from op7418/Humanizer-zh (Chinese AI writing tell categories, tuned for zero false positives in chat)
+const HUMANIZER_ZH_HYPE_RE =
+  /(?:具有深远的历史?意义|标志着一个新时代|无与伦比的|令人叹为观止|无缝衔接|全方位赋能|不仅是一次.{1,10}更是一次|专家普遍认为|多方研究表明|业内普遍认为)/;
+const HUMANIZER_ZH_NEG_PARALLEL_RE =
+  /(?:不仅仅?是.{1,18}[，,]?\s*更是|与其说.{1,18}[，,]?\s*不如说)/;
+const HUMANIZER_ZH_BUZZWORD_RE =
+  /(?:值得注意的?是|不可否认的?是|换句话说|底层逻辑|核心抓手|形成闭环|从宏观到微观|从理论到实践|充当了.{1,8}的角色|作为.{1,12}的体现|综合来看|总体而言)/;
+const HUMANIZER_ZH_TRIAD_RE =
+  /首先[\s\S]{4,140}其次[\s\S]{4,140}(?:最后|此外|再次)/;
+
+function detectHumanizerZhTell(visible: string, role?: ThreadRole): boolean {
+  if (!visible || visible.length < 14) return false;
+  let hits = 0;
+  const hasHype = HUMANIZER_ZH_HYPE_RE.test(visible);
+  if (hasHype) hits += 2;
+  if (HUMANIZER_ZH_NEG_PARALLEL_RE.test(visible)) hits += 1;
+  if (HUMANIZER_ZH_BUZZWORD_RE.test(visible)) hits += 1;
+  if (HUMANIZER_ZH_TRIAD_RE.test(visible)) hits += 1;
+  const emDashCount = (visible.match(/——/g) || []).length;
+  if (emDashCount >= 2 && visible.length <= 220) hits += 1;
+
+  if (role === "guest") return hits >= 1;
+  // For Friend, require strong hype OR >= 2 stacked AI patterns so real work/tech talk isn't false-positived
+  return hits >= 2;
+}
 
 const TURING_MATH_PROMPT_RE =
   /(?:\d{3,}\s*[*×x/÷^]\s*\d{2,}|\d{2,}\s*[*×x/÷^]\s*\d{3,}|开根号|平方根|立方根|阶乘|质因数|素数|圆周率|π.*?(?:后|位|小数)|算一下.{0,20}\d{3,})/;
@@ -73,6 +99,7 @@ const TURING_LETTER_COUNT_PROMPT_RE =
 
 export interface DetectPersonaLeakOptions {
   antiTuringTestGuard?: boolean;
+  humanizerZhEnabled?: boolean;
   messageBlock?: string;
 }
 
@@ -108,6 +135,9 @@ export function detectPersonaLeak(
       // so Friend work outputs (reports/summaries) are never false-positived.
       if (role === "guest" && AI_ESSAY_CONNECTOR_RE.test(visible)) {
         return "ai_corporate_tone";
+      }
+      if (opts?.humanizerZhEnabled !== false && detectHumanizerZhTell(visible, role)) {
+        return "ai_humanizer_zh_tell";
       }
     }
 
@@ -267,7 +297,7 @@ export function pickPersonaLeakFallback(
   if (leakKind === "guest_superhuman_ai_dump") {
     return pickGuestLengthBrushOffFallback();
   }
-  if (leakKind === "ai_corporate_tone") {
+  if (leakKind === "ai_corporate_tone" || leakKind === "ai_humanizer_zh_tell") {
     return pickRandom([
       "差不多就这样吧 有啥事你再喊我",
       "大概就是这么回事 没你想的那么复杂哈哈",
@@ -438,11 +468,16 @@ export function sanitizeSearchCitationsAndUrls(
  * - Decorative AI bullet prefixes (• / ▪ / 📌 / 💡)
  * - Stiff trailing full-width period "。" on short/medium single-paragraph casual bubbles
  */
-export function humanizeWeChatBubble(text: string, role: ThreadRole): string {
+export function humanizeWeChatBubble(
+  text: string,
+  role: ThreadRole,
+  opts?: { humanizerZhEnabled?: boolean }
+): string {
   if (!text || role === "owner") return text;
   // Preserve explicit code blocks untouched
   if (text.includes("```")) return text;
 
+  const humanizerOn = opts?.humanizerZhEnabled !== false;
   let out = text
     // Strip Markdown heading prefixes at start of lines
     .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
@@ -453,9 +488,25 @@ export function humanizeWeChatBubble(text: string, role: ThreadRole): string {
     // Strip standalone numeric footnote citations like [1] [12] without touching [m12] or [捂脸]
     .replace(/(?<!\[)\[\d{1,2}\](?!\])/g, "")
     // Strip AI decorative bullet prefixes at line start
-    .replace(/^[ \t]*[•▪▸▹🔸🔹📌✨💡✅❌][ \t]+/gm, "")
+    .replace(/^[ \t]*[•▪▸▹🔸🔹📌✨💡✅❌🚀🎯🔥🌟][ \t]+/gm, "")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+
+  if (humanizerOn) {
+    // Strip robotic chat-assistant opening filler only when real content follows
+    const openerStripped = out.replace(
+      /^(?:当然可以|好的[，,]?没问题|这是一个非常?好的问题|很高兴为你解答)[！!，,。\s]+/,
+      ""
+    );
+    if (openerStripped.length >= 2) {
+      out = openerStripped;
+    }
+
+    // Soften AI em-dash overuse (2+ "——" in a casual short/medium bubble)
+    if (out.length <= 160 && !out.includes("\n") && (out.match(/——/g) || []).length >= 2) {
+      out = out.replace(/\s*——\s*/g, "，").replace(/，{2,}/g, "，").replace(/^，|，$/g, "").trim();
+    }
+  }
 
   // Strip a single stiff trailing "。" on casual short/medium bubbles without URLs or ellipsis
   if (

@@ -3,6 +3,7 @@ import type {
   ActivityEvent,
   AgentConfig,
   AppSnapshot,
+  DistillStyleRequest,
   FetchModelsRequest,
   HarnessId,
   HubConfig,
@@ -119,6 +120,9 @@ const api: StudioApi = {
   toggleAgentRunning: (running: boolean) => ipcRenderer.invoke("studio:toggleAgentRunning", running),
   getMemory: () => ipcRenderer.invoke("studio:getMemory"),
   saveMemory: (content: string) => ipcRenderer.invoke("studio:saveMemory", content),
+  pickChatExportFile: () => ipcRenderer.invoke("studio:pickChatExportFile"),
+  distillSpeakingStyle: (req: DistillStyleRequest) =>
+    ipcRenderer.invoke("studio:distillSpeakingStyle", req),
   listThreadMemories: () => ipcRenderer.invoke("studio:listThreadMemories"),
   getThreadMemory: (threadId: string) => ipcRenderer.invoke("studio:getThreadMemory", threadId),
   saveThreadMemory: (

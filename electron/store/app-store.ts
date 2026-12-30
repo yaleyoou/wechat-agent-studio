@@ -365,6 +365,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     sleepMode: "groggy",
     dynamicStateEnabled: true,
     antiTuringTestGuard: true,
+    humanizerZhEnabled: true,
   };
 
   const scheduledTasks: ScheduledTasksConfig = {
@@ -851,6 +852,7 @@ export class AppStore {
           sleepMode: "groggy" as const,
           dynamicStateEnabled: true,
           antiTuringTestGuard: true,
+          humanizerZhEnabled: true,
         };
         const rawHours = patch.humanRealism?.sleepHoursBeijing;
         let sleepHoursBeijing: [number, number] = [...baseHr.sleepHoursBeijing];
@@ -892,6 +894,10 @@ export class AppStore {
             typeof patch.humanRealism?.antiTuringTestGuard === "boolean"
               ? patch.humanRealism.antiTuringTestGuard
               : baseHr.antiTuringTestGuard,
+          humanizerZhEnabled:
+            typeof patch.humanRealism?.humanizerZhEnabled === "boolean"
+              ? patch.humanRealism.humanizerZhEnabled
+              : (baseHr.humanizerZhEnabled ?? true),
         };
       })(),
       scheduledTasks: (() => {

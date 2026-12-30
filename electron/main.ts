@@ -23,6 +23,7 @@ import type {
   ActivityEvent,
   AgentConfig,
   AppSnapshot,
+  DistillStyleRequest,
   FetchModelsRequest,
   HarnessDetection,
   HarnessId,
@@ -1672,6 +1673,44 @@ function registerIpcHandlers(): void {
     emitActivity("success", "system", "全局记忆已保存并热同步");
     emitState({ memoryText: store.getMemory() });
     return { ok: true };
+  });
+
+  ipcMain.handle("studio:pickChatExportFile", async () => {
+    try {
+      const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+        title: "选择大号微信聊天记录导出文件",
+        properties: ["openFile"],
+        filters: [
+          { name: "聊天记录文件", extensions: ["txt", "json", "csv", "md"] },
+          { name: "所有文件", extensions: ["*"] },
+        ],
+      });
+      if (picked.canceled || !picked.filePaths[0]) {
+        return { ok: false, canceled: true };
+      }
+      const filePath = picked.filePaths[0];
+      const st = fs.statSync(filePath);
+      if (st.size > 4 * 1024 * 1024) {
+        return { ok: false, error: "文件超过 4MB，请截取近期几百条日常聊天再导入" };
+      }
+      const content = fs.readFileSync(filePath, "utf8");
+      return {
+        ok: true,
+        filename: path.basename(filePath),
+        content,
+        byteLength: st.size,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("studio:distillSpeakingStyle", async (_e, req: DistillStyleRequest) => {
+    const res = await agentEngine.distillSpeakingStyle(req);
+    if (res.ok && req.applyToMemory) {
+      emitState({ memoryText: store.getMemory() });
+    }
+    return res;
   });
 
   ipcMain.handle("studio:listThreadMemories", async () => agentEngine.listThreadMemories());

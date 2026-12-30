@@ -25,6 +25,7 @@ import type {
   WeChatChat,
 } from "@shared/types";
 import { ContactAvatar } from "./ContactAvatar";
+import { StyleDistillerModal } from "./StyleDistillerModal";
 
 interface MemoryPersonaPanelProps {
   memoryText: string;
@@ -190,6 +191,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const [savingPerson, setSavingPerson] = useState(false);
   const [consolidatingMode, setConsolidatingMode] = useState<"extract" | "rotate" | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
+  const [distillerOpen, setDistillerOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const snippetMenuRef = useRef<HTMLDivElement | null>(null);
@@ -657,6 +659,16 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         <div className="flex items-center gap-2 shrink-0 no-drag">
           {activeDoc === "memory" && (
             <>
+              <button
+                type="button"
+                onClick={() => setDistillerOpen(true)}
+                className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                title="从大号历史聊天记录中提炼真实口癖与 Few-Shot 写入全局记忆"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-accent" />
+                <span>蒸馏大号风格</span>
+              </button>
+
               {/* Insert Template Dropdown */}
               <div className="relative" ref={snippetMenuRef}>
                 <button
@@ -1409,6 +1421,18 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
           </div>
         </div>
       )}
+
+      <StyleDistillerModal
+        open={distillerOpen}
+        chats={chats}
+        agentConfig={agentConfig}
+        onClose={() => setDistillerOpen(false)}
+        onApplyMergedMemory={async (merged) => {
+          await onSaveMemory(merged);
+          setDraft(merged);
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

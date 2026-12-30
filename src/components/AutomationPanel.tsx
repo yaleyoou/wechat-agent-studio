@@ -59,6 +59,7 @@ const DEFAULT_HUMAN_REALISM: HumanRealismConfig = {
   sleepMode: "groggy",
   dynamicStateEnabled: true,
   antiTuringTestGuard: true,
+  humanizerZhEnabled: true,
 };
 
 const DEFAULT_SUBAGENT_LIMITS: SubagentLimitsConfig = {
@@ -1276,6 +1277,13 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                         desc="自动拦截 AI 客服腔、超长圆周率、对 Guest 的算大数/外语翻译/写诗/数字母试探（不硬卡正常聊天字数）"
                         checked={hr.antiTuringTestGuard}
                         onChange={(v) => patchHr({ antiTuringTestGuard: v })}
+                      />
+
+                      <SwitchRow
+                        title="中文去 AI 味增强（Humanizer-zh）"
+                        desc="拦截并改写“不仅是…更是… / 值得注意的是 / 底层逻辑 / 机械三段式 / 滥用破折号 / 客服客套”等中文 AI 痕迹"
+                        checked={hr.humanizerZhEnabled !== false}
+                        onChange={(v) => patchHr({ humanizerZhEnabled: v })}
                       />
                     </div>
                   </section>
