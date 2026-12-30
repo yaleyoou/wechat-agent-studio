@@ -122,6 +122,8 @@ const api: StudioApi = {
   fetchProviderModels: (req: FetchModelsRequest) =>
     ipcRenderer.invoke("studio:fetchProviderModels", req),
   testProvider: (providerId: string) => ipcRenderer.invoke("studio:testProvider", providerId),
+  testImageGen: (override?: Partial<AgentConfig["imageGen"]>) =>
+    ipcRenderer.invoke("studio:testImageGen", override),
 
   // Agent config, Memory, Automation
   updateAgentConfig: (patch: Partial<AgentConfig>) => ipcRenderer.invoke("studio:updateAgentConfig", patch),

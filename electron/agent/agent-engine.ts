@@ -2228,8 +2228,8 @@ export class AgentEngine {
         "=== 本机生图与 P 图工具（studio-imagegen.py，已自动配置就绪） ===",
         `- 脚本绝对路径: ${scriptPath}`,
         `- 默认模型: ${model}（默认尺寸 ${size}，画质 ${quality}）`,
-        `- 文生图命令: python3 "${scriptPath}" generate --prompt "<清晰具体的提示词>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
-        `- P 图 / 改图命令: python3 "${scriptPath}" edit --image "<对方图片的本地路径>" --prompt "<明确修改要求，保留主体特征>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
+        `- 文生图命令: "${scriptPath}" generate --prompt "<清晰具体的提示词>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
+        `- P 图 / 改图命令: "${scriptPath}" edit --image "<对方图片的本地路径>" --prompt "<明确修改要求，保留主体特征>" --size ${size} --quality ${quality} --out "${ctx.threadOutbox}/<文件名>.png" --force`,
         `- 输出文件必须保存在本会话输出目录（位于 ${ctx.runWorkspaceDir} 内），确认文件存在且非空后在回复中使用 [[IMAGE:<绝对路径>]] 发送。`,
         ctx.role !== "owner"
           ? "- 对话中严禁向对方提及上述脚本、模型或路径，只像真人随手 P 好图发过去一样自然回复。"

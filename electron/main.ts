@@ -2578,6 +2578,130 @@ function registerIpcHandlers(): void {
     }
   });
 
+  const runDetachedChild = (
+    cmd: string,
+    args: string[],
+    timeoutMs: number,
+    timeoutLabel = "AI 生图超时，请检查生图 API 配置后重试"
+  ): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const child = spawn(cmd, args, {
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderr.length < 4096) stderr += chunk.toString("utf8");
+      });
+      let settled = false;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          if (child.pid) process.kill(-child.pid, "SIGKILL");
+        } catch {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+        finish(new Error(timeoutLabel));
+      }, timeoutMs);
+      child.on("error", (err) => finish(err));
+      child.on("close", (code) => {
+        if (code === 0) finish();
+        else finish(new Error((stderr || `生图进程退出码 ${code ?? "unknown"}`).trim().slice(0, 260)));
+      });
+    });
+
+  ipcMain.handle(
+    "studio:testImageGen",
+    async (_e, override?: Partial<AgentConfig["imageGen"]>) => {
+      const started = Date.now();
+      const cfg = store.getAgentConfig();
+      const effectiveCfg: AgentConfig["imageGen"] = {
+        ...cfg.imageGen,
+        ...(override || {}),
+      };
+      const model = effectiveCfg.model?.trim() || "gpt-image-2.6-sunburst";
+      let activeCodexProvider: ProviderProfile | undefined;
+      try {
+        activeCodexProvider = providerManager.getActiveProvider("codex", cfg.activeProviderIds);
+      } catch {
+        activeCodexProvider = undefined;
+      }
+
+      const testDir = path.join(os.tmpdir(), `was-img-test-${Date.now()}-${randomUUID().slice(0, 6)}`);
+      const outPath = path.join(testDir, "preview.png");
+      try {
+        await fsp.mkdir(testDir, { recursive: true, mode: 0o700 });
+        const scriptPath = await imageGenService.ensureToolScript(
+          testDir,
+          effectiveCfg,
+          activeCodexProvider
+        );
+        emitActivity("info", "image", `正在测试生图模型：${model}`);
+        await runDetachedChild(
+          scriptPath,
+          [
+            "generate",
+            "--prompt",
+            "A minimal glossy 3D pastel cube icon centered on pure white background, clean studio lighting, no text",
+            "--size",
+            "1024x1024",
+            "--quality",
+            "low",
+            "--out",
+            outPath,
+            "--force",
+          ],
+          90_000,
+          "生图连通测试超时（>90s），请检查网络代理或生图 API 配置"
+        );
+
+        if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+          return {
+            ok: false,
+            latencyMs: Date.now() - started,
+            model,
+            error: "生图执行完成但未生成图片文件",
+          };
+        }
+
+        const latencyMs = Date.now() - started;
+        let previewDataUrl: string | undefined;
+        try {
+          const img = nativeImage.createFromPath(outPath);
+          if (!img.isEmpty()) {
+            const thumb = img.resize({ width: 160, quality: "good" });
+            previewDataUrl = `data:image/png;base64,${thumb.toPNG().toString("base64")}`;
+          }
+        } catch {
+          // preview thumbnail is optional
+        }
+
+        emitActivity("success", "image", `生图测试通过 (${latencyMs}ms)`, model);
+        return { ok: true, latencyMs, model, ...(previewDataUrl ? { previewDataUrl } : {}) };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        emitActivity("error", "image", `生图测试失败：${model}`, msg);
+        return { ok: false, latencyMs: Date.now() - started, model, error: msg };
+      } finally {
+        try {
+          fs.rmSync(testDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+  );
+
   ipcMain.handle("studio:generateCustomPetImage", async (_e, rawPrompt: string) => {
     const prompt = String(rawPrompt || "").trim();
     if (!prompt) {
@@ -2610,43 +2734,6 @@ function registerIpcHandlers(): void {
           // ignore cleanup failure
         }
       };
-
-      const runDetachedChild = (cmd: string, args: string[], timeoutMs: number): Promise<void> =>
-        new Promise((resolve, reject) => {
-          const child = spawn(cmd, args, {
-            detached: true,
-            stdio: ["ignore", "pipe", "pipe"],
-          });
-          let stderr = "";
-          child.stderr?.on("data", (chunk: Buffer) => {
-            if (stderr.length < 4096) stderr += chunk.toString("utf8");
-          });
-          let settled = false;
-          const finish = (err?: Error) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            if (err) reject(err);
-            else resolve();
-          };
-          const timer = setTimeout(() => {
-            try {
-              if (child.pid) process.kill(-child.pid, "SIGKILL");
-            } catch {
-              try {
-                child.kill("SIGKILL");
-              } catch {
-                // ignore
-              }
-            }
-            finish(new Error("AI 生图超时，请检查生图 API 配置后重试"));
-          }, timeoutMs);
-          child.on("error", (err) => finish(err));
-          child.on("close", (code) => {
-            if (code === 0) finish();
-            else finish(new Error((stderr || `生图进程退出码 ${code ?? "unknown"}`).trim().slice(0, 260)));
-          });
-        });
 
       const fullPrompt = [
         `Cute chibi desktop pet mascot sticker illustration of: ${prompt}.`,

@@ -7,6 +7,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   Info,
   Loader2,
   MessageCircle,
@@ -27,6 +28,7 @@ import type {
   AgentConfig,
   HarnessDetection,
   HarnessId,
+  ImageGenConfig,
   ProviderProfile,
   ProviderTestResult,
   ThreadModelOverride,
@@ -34,7 +36,11 @@ import type {
 } from "@shared/types";
 import { ModelCombobox } from "./ModelCombobox";
 
+export type HarnessSubTab = "providers" | "routing" | "imagegen";
+
 interface HarnessPanelProps {
+  initialSubTab?: HarnessSubTab;
+  subTabSeq?: number;
   agentConfig: AgentConfig;
   providers: ProviderProfile[];
   harnesses: HarnessDetection[];
@@ -43,7 +49,13 @@ interface HarnessPanelProps {
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
-type HarnessSubTab = "providers" | "routing";
+const IMAGE_MODEL_PRESETS = [
+  "gpt-image-2.6-sunburst",
+  "gpt-image-1.5",
+  "gpt-image-1",
+  "gpt-image-1-mini",
+  "dall-e-3",
+];
 
 const ROLE_OVERRIDE_ITEMS: Array<{
   key: string;
@@ -156,6 +168,8 @@ function shortVersion(raw?: string | null): string {
 }
 
 export const HarnessPanel: React.FC<HarnessPanelProps> = ({
+  initialSubTab = "providers",
+  subTabSeq = 0,
   agentConfig,
   providers,
   harnesses,
@@ -163,7 +177,136 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   onUpdateAgentConfig,
   onNotify,
 }) => {
-  const [subTab, setSubTab] = useState<HarnessSubTab>("providers");
+  const [subTab, setSubTab] = useState<HarnessSubTab>(initialSubTab);
+
+  useEffect(() => {
+    if (subTabSeq > 0) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab, subTabSeq]);
+
+  // Image Generation draft & test state
+  const normalizeImgCfg = (raw?: ImageGenConfig): ImageGenConfig => ({
+    enabled: raw?.enabled !== false,
+    model: raw?.model || "gpt-image-2.6-sunburst",
+    baseUrl: raw?.baseUrl || "",
+    apiKey: raw?.apiKey || "",
+    defaultSize: raw?.defaultSize || "1024x1024",
+    defaultQuality: raw?.defaultQuality || "medium",
+  });
+  const [imgDraft, setImgDraft] = useState<ImageGenConfig>(() =>
+    normalizeImgCfg(agentConfig.imageGen),
+  );
+  const lastSyncedImgRef = useRef<string>(JSON.stringify(normalizeImgCfg(agentConfig.imageGen)));
+  const [showImgApiKey, setShowImgApiKey] = useState(false);
+  const [savingImg, setSavingImg] = useState(false);
+  const [testingImg, setTestingImg] = useState(false);
+  const [imgTestResult, setImgTestResult] = useState<{
+    ok: boolean;
+    latencyMs: number;
+    model: string;
+    previewDataUrl?: string;
+    error?: string;
+  } | null>(null);
+
+  const imgDirty = useMemo(
+    () =>
+      JSON.stringify(normalizeImgCfg(imgDraft)) !==
+      JSON.stringify(normalizeImgCfg(agentConfig.imageGen)),
+    [imgDraft, agentConfig.imageGen],
+  );
+
+  useEffect(() => {
+    const incoming = normalizeImgCfg(agentConfig.imageGen);
+    const incomingJson = JSON.stringify(incoming);
+    const prevServerJson = lastSyncedImgRef.current;
+    if (incomingJson === prevServerJson) return;
+    lastSyncedImgRef.current = incomingJson;
+    setImgDraft((cur) => (JSON.stringify(normalizeImgCfg(cur)) === prevServerJson ? incoming : cur));
+  }, [agentConfig.imageGen]);
+
+  const imageModelOptions = useMemo(() => {
+    const fromProviders: string[] = [];
+    for (const p of providers) {
+      for (const m of p.availableModels || []) {
+        if (/(?:image|dall-e|flux|imagen|sdxl|recraft)/i.test(m)) {
+          fromProviders.push(m);
+        }
+      }
+    }
+    return Array.from(
+      new Set([imgDraft.model?.trim() || "", ...IMAGE_MODEL_PRESETS, ...fromProviders].filter(Boolean)),
+    );
+  }, [providers, imgDraft.model]);
+
+  const reusableImageProviders = useMemo(
+    () =>
+      providers.filter(
+        (p) =>
+          p.harness === "codex" &&
+          !p.useSystemDefault &&
+          Boolean(p.baseUrl?.trim() || p.apiKey?.trim()),
+      ),
+    [providers],
+  );
+
+  const handleSaveImageGen = useCallback(async () => {
+    if (savingImg || !imgDirty) return;
+    setSavingImg(true);
+    try {
+      const clean: ImageGenConfig = {
+        enabled: imgDraft.enabled !== false,
+        model: imgDraft.model?.trim() || "gpt-image-2.6-sunburst",
+        baseUrl: imgDraft.baseUrl?.trim() || "",
+        apiKey: imgDraft.apiKey?.trim() || "",
+        defaultSize: imgDraft.defaultSize || "1024x1024",
+        defaultQuality: imgDraft.defaultQuality || "medium",
+      };
+      const ok = await onUpdateAgentConfig({ imageGen: clean });
+      if (ok !== false) {
+        onNotify("success", "生图模型与网关配置已保存");
+      }
+    } finally {
+      setSavingImg(false);
+    }
+  }, [imgDirty, imgDraft, onNotify, onUpdateAgentConfig, savingImg]);
+
+  const handleTestImageGen = useCallback(async () => {
+    if (testingImg) return;
+    if (!window.studio?.testImageGen) {
+      onNotify("warn", "浏览器预览模式无法测试本机生图");
+      return;
+    }
+    setTestingImg(true);
+    setImgTestResult(null);
+    try {
+      const res = await window.studio.testImageGen({
+        enabled: true,
+        model: imgDraft.model?.trim() || "gpt-image-2.6-sunburst",
+        baseUrl: imgDraft.baseUrl?.trim() || "",
+        apiKey: imgDraft.apiKey?.trim() || "",
+        defaultSize: imgDraft.defaultSize || "1024x1024",
+        defaultQuality: imgDraft.defaultQuality || "medium",
+      });
+      setImgTestResult(res);
+      if (res.ok) {
+        onNotify("success", `生图测试通过（${res.model} · ${(res.latencyMs / 1000).toFixed(1)}s）`);
+      } else {
+        onNotify("error", res.error || "生图测试失败");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setImgTestResult({
+        ok: false,
+        latencyMs: 0,
+        model: imgDraft.model?.trim() || "gpt-image-2.6-sunburst",
+        error: msg,
+      });
+      onNotify("error", `生图测试失败：${msg}`);
+    } finally {
+      setTestingImg(false);
+    }
+  }, [imgDraft, onNotify, testingImg]);
   const [selectedHarness, setSelectedHarness] = useState<HarnessId>(
     agentConfig.activeHarness || "codex",
   );
@@ -1018,12 +1161,68 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                   />
                 )}
               </button>
+              <button
+                type="button"
+                data-active={subTab === "imagegen"}
+                onClick={() => setSubTab("imagegen")}
+                className="studio-segment-item"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>生图模型</span>
+                {imgDirty && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                    title="有未保存更改"
+                  />
+                )}
+              </button>
             </div>
 
             {subTab === "providers" && selectedHarness === "agy" && (
               <span className="text-[12.5px] text-muted">
                 AGY 通过本机 <span className="font-mono text-secondary">agy login</span> 完成 Google OAuth 鉴权
               </span>
+            )}
+
+            {subTab === "imagegen" && (
+              <div className="flex items-center gap-2">
+                {imgDirty && (
+                  <button
+                    type="button"
+                    onClick={() => setImgDraft(normalizeImgCfg(agentConfig.imageGen))}
+                    className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>还原</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleTestImageGen()}
+                  disabled={testingImg}
+                  className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                >
+                  {testingImg ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5 text-amber-tone" />
+                  )}
+                  <span>{testingImg ? "生成测试中…" : "测试生图"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveImageGen()}
+                  disabled={savingImg || !imgDirty}
+                  className="studio-btn studio-btn-primary h-8 px-3.5 text-[12.5px]"
+                >
+                  {savingImg ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{imgDirty ? "保存生图配置" : "已保存"}</span>
+                </button>
+              </div>
             )}
 
             {subTab === "routing" && (
@@ -1059,7 +1258,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
           </div>
 
           {/* SUB-TAB 1: Providers List */}
-          {subTab === "providers" ? (
+          {subTab === "providers" && (
             <section className="space-y-3">
               {harnessProviders.length === 0 ? (
                 <div className="studio-card p-10 text-center space-y-3">
@@ -1365,8 +1564,10 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                 </div>
               )}
             </section>
-          ) : (
-            /* SUB-TAB 2: Per-Role & Background Subagent Model Routing */
+          )}
+
+          {/* SUB-TAB 2: Per-Role & Background Subagent Model Routing */}
+          {subTab === "routing" && (
             <section className="space-y-3.5">
               <p className="text-[13px] text-muted">
                 优先级：<span className="text-secondary font-medium">单会话覆盖 &gt; 角色分流 &gt; 全局默认 ({HARNESS_META[agentConfig.activeHarness]?.name || agentConfig.activeHarness})</span>，留空自动继承上级配置。
@@ -1793,6 +1994,225 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                     </div>
                   );
                 })()}
+              </div>
+            </section>
+          )}
+
+          {/* SUB-TAB 3: Dedicated Image Generation Model & Gateway */}
+          {subTab === "imagegen" && (
+            <section className="space-y-4">
+              <p className="text-[13px] text-muted">
+                跨引擎独立生图服务：无论主聊天或 Subagent 切换到 Codex / Claude / AGY，文生图、P 图及「AI 生成自定义桌面灵宠」均统一走此配置。
+              </p>
+
+              {/* Enable & Model Defaults Card */}
+              <div className="studio-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-4 pb-3 border-b border-hairline">
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-semibold text-primary">启用本机生图与 P 图能力</div>
+                    <div className="text-[12.5px] text-muted mt-0.5">
+                      开启后 Owner / Friend 聊天与桌面灵宠 AI 定制均可自动调用下方生图模型
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={imgDraft.enabled !== false}
+                    onClick={() =>
+                      setImgDraft((prev) => ({ ...prev, enabled: !(prev.enabled !== false) }))
+                    }
+                    className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                      imgDraft.enabled !== false ? "bg-emerald-500" : "bg-surface-3"
+                    }`}
+                  >
+                    <span
+                      className={`block w-4 h-4 rounded-full bg-white shadow transform transition-transform ${
+                        imgDraft.enabled !== false ? "translate-x-[18px]" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="space-y-1.5">
+                    <label className="text-[12.5px] text-muted">生图模型</label>
+                    <ModelCombobox
+                      value={imgDraft.model || ""}
+                      onChange={(val) => setImgDraft((prev) => ({ ...prev, model: val }))}
+                      options={imageModelOptions}
+                      placeholder="gpt-image-2.6-sunburst"
+                      inheritLabel="默认 (gpt-image-2.6-sunburst)"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[12.5px] text-muted">默认尺寸</label>
+                    <select
+                      value={imgDraft.defaultSize || "1024x1024"}
+                      onChange={(e) =>
+                        setImgDraft((prev) => ({
+                          ...prev,
+                          defaultSize: e.target.value as ImageGenConfig["defaultSize"],
+                        }))
+                      }
+                      className="studio-input w-full h-9 px-2.5 text-[13px]"
+                    >
+                      <option value="1024x1024">1024×1024（方图）</option>
+                      <option value="1536x1024">1536×1024（横图）</option>
+                      <option value="1024x1536">1024×1536（竖图）</option>
+                      <option value="auto">auto（自动）</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[12.5px] text-muted">默认画质</label>
+                    <select
+                      value={imgDraft.defaultQuality || "medium"}
+                      onChange={(e) =>
+                        setImgDraft((prev) => ({
+                          ...prev,
+                          defaultQuality: e.target.value as ImageGenConfig["defaultQuality"],
+                        }))
+                      }
+                      className="studio-input w-full h-9 px-2.5 text-[13px]"
+                    >
+                      <option value="low">low（快速省费）</option>
+                      <option value="medium">medium（均衡推荐）</option>
+                      <option value="high">high（高清细节）</option>
+                      <option value="auto">auto（自动）</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Independent Gateway & Credentials Card */}
+              <div className="studio-card p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[14px] font-semibold text-primary">
+                      独立生图 API 网关与密钥
+                    </div>
+                    <div className="text-[12px] text-muted mt-0.5">
+                      支持 MLSys 流式网关及任意 OpenAI 兼容生图接口（`/v1/images/generations` & `/edits`）；留空自动继承当前激活 Codex Provider 或 `~/.codex/config.toml`
+                    </div>
+                  </div>
+                  {(imgDraft.baseUrl || imgDraft.apiKey) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setImgDraft((prev) => ({ ...prev, baseUrl: "", apiKey: "" }))
+                      }
+                      className="studio-btn studio-btn-ghost h-7 px-2.5 text-[12px] text-muted"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>留空继承默认</span>
+                    </button>
+                  )}
+                </div>
+
+                {reusableImageProviders.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[12px] text-muted mr-1">一键复用已有供应商：</span>
+                    {reusableImageProviders.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setImgDraft((prev) => ({
+                            ...prev,
+                            baseUrl: p.baseUrl || "",
+                            apiKey: p.apiKey || "",
+                          }));
+                          onNotify("info", `已将「${p.name}」的网关与密钥填入草稿，点击保存生效`);
+                        }}
+                        className="px-2.5 py-1 rounded-full border border-hairline bg-surface-2/60 hover:border-strong text-[12px] text-secondary hover:text-primary transition-colors"
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <label className="space-y-1.5 text-[12.5px] text-muted">
+                    <span>Base URL（留空继承默认）</span>
+                    <input
+                      type="text"
+                      value={imgDraft.baseUrl || ""}
+                      onChange={(e) =>
+                        setImgDraft((prev) => ({ ...prev, baseUrl: e.target.value }))
+                      }
+                      placeholder="https://api.mlsys.online/v1 或 https://api.openai.com/v1"
+                      className="studio-input w-full h-9 px-3 font-mono text-[12.5px] text-primary"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-[12.5px] text-muted">
+                    <span>API Key（留空继承默认）</span>
+                    <div className="relative">
+                      <input
+                        type={showImgApiKey ? "text" : "password"}
+                        value={imgDraft.apiKey || ""}
+                        onChange={(e) =>
+                          setImgDraft((prev) => ({ ...prev, apiKey: e.target.value }))
+                        }
+                        placeholder="sk-...（仅存于本机 0600 权限文件）"
+                        className="studio-input w-full h-9 pl-3 pr-9 font-mono text-[12.5px] text-primary"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowImgApiKey((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary"
+                        aria-label={showImgApiKey ? "隐藏密钥" : "显示密钥"}
+                      >
+                        {showImgApiKey ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </label>
+                </div>
+
+                {/* Live Image Gen Test Result Card */}
+                {imgTestResult && (
+                  <div
+                    className={`p-3.5 rounded-xl border flex items-center gap-3.5 ${
+                      imgTestResult.ok
+                        ? "bg-[var(--emerald-soft)]/50 border-emerald-500/35"
+                        : "bg-[var(--rose-soft)]/60 border-rose-500/35"
+                    }`}
+                  >
+                    {imgTestResult.ok && imgTestResult.previewDataUrl ? (
+                      <img
+                        src={imgTestResult.previewDataUrl}
+                        alt="生图测试预览"
+                        className="w-16 h-16 rounded-lg object-cover border border-hairline shrink-0 bg-white"
+                      />
+                    ) : imgTestResult.ok ? (
+                      <CheckCircle2 className="w-5 h-5 text-emerald-tone shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-5 h-5 text-rose-tone shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1 text-[12.5px]">
+                      <div
+                        className={`font-medium ${
+                          imgTestResult.ok ? "text-emerald-tone" : "text-rose-tone"
+                        }`}
+                      >
+                        {imgTestResult.ok
+                          ? `生图连通测试通过 · ${imgTestResult.model} (${(imgTestResult.latencyMs / 1000).toFixed(1)}s)`
+                          : `生图测试失败 · ${imgTestResult.model}`}
+                      </div>
+                      {imgTestResult.error && (
+                        <div className="text-[12px] text-secondary mt-1 break-all">
+                          {imgTestResult.error}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           )}

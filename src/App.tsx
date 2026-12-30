@@ -280,6 +280,10 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>("chat");
+  const [harnessTarget, setHarnessTarget] = useState<{
+    subTab: "providers" | "routing" | "imagegen";
+    seq: number;
+  }>({ subTab: "providers", seq: 0 });
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [pendingMemoryThreadId, setPendingMemoryThreadId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -1038,8 +1042,11 @@ export default function App() {
               onSelectSkin={handleSelectSkin}
               onUpdateAgentConfig={handleUpdateAgentConfig}
               onOpenAuthModal={() => setAuthModalOpen(true)}
-              onJumpToHarness={() => {
+              onJumpToHarness={(subTab) => {
                 setSettingsState((prev) => ({ ...prev, open: false }));
+                if (subTab) {
+                  setHarnessTarget((prev) => ({ subTab, seq: prev.seq + 1 }));
+                }
                 setActiveTab("harness");
               }}
               onRefreshWallpaper={(file) => void loadWallpaperUrl(file)}
@@ -1132,6 +1139,8 @@ export default function App() {
               >
                 {activeTab === "harness" && (
                   <HarnessPanel
+                    initialSubTab={harnessTarget.subTab}
+                    subTabSeq={harnessTarget.seq}
                     agentConfig={snapshot.agentConfig}
                     providers={snapshot.providers}
                     harnesses={snapshot.harnesses}

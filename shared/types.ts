@@ -811,6 +811,15 @@ export interface StudioApi {
   importLocalProviders: () => Promise<{ imported: ProviderProfile[]; notes: string[] }>;
   fetchProviderModels: (req: FetchModelsRequest) => Promise<FetchModelsResult>;
   testProvider: (providerId: string) => Promise<ProviderTestResult>;
+  testImageGen: (
+    override?: Partial<ImageGenConfig>
+  ) => Promise<{
+    ok: boolean;
+    latencyMs: number;
+    model: string;
+    previewDataUrl?: string;
+    error?: string;
+  }>;
 
   // Agent config, Memory, Automation
   updateAgentConfig: (patch: Partial<AgentConfig>) => Promise<AgentConfig>;

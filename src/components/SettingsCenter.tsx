@@ -75,7 +75,7 @@ interface SettingsCenterProps {
   onSelectSkin: (skin: UiSkinId) => void;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onOpenAuthModal: () => void;
-  onJumpToHarness: () => void;
+  onJumpToHarness: (subTab?: "providers" | "routing" | "imagegen") => void;
   onRefreshWallpaper: (file: string | null) => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
@@ -885,7 +885,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           <div className="pt-2 border-t border-hairline">
             <button
               type="button"
-              onClick={onJumpToHarness}
+              onClick={() => onJumpToHarness()}
               className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] text-[13px] text-secondary hover:text-primary hover:bg-[var(--bg-hover)] transition-colors"
             >
               <span className="flex items-center gap-2.5">
@@ -2024,11 +2024,21 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           {/* 8. IMAGE GEN & VISION */}
           {section === "image" && (
             <>
-              <div>
-                <h1 className="text-[20px] font-semibold text-primary">生图与视觉</h1>
-                <p className="text-[13px] text-muted mt-1">
-                  配置聊天文生图/P图（及自定义灵宠 AI 生成）所用的 GPT Image 模型与网关
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h1 className="text-[20px] font-semibold text-primary">生图与视觉</h1>
+                  <p className="text-[13px] text-muted mt-1">
+                    配置聊天文生图/P图（及自定义灵宠 AI 生成）所用的生图模型与网关，与「模型与 Harness → 生图模型」实时同步
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onJumpToHarness("imagegen")}
+                  className="studio-btn studio-btn-secondary h-8 px-3 text-[12px] shrink-0"
+                >
+                  <Cpu className="w-3.5 h-3.5 text-accent" />
+                  <span>在「模型与 Harness」中管理与测试</span>
+                </button>
               </div>
 
               <div className="studio-card px-5 py-1">
