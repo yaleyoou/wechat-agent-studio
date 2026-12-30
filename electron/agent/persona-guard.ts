@@ -57,8 +57,28 @@ export const PERSONA_LEAK_PATTERNS: Array<{ name: string; re: RegExp }> = [
 
 const SUPERHUMAN_DIGITS_RE = /(?:3\.1415926535\d{3,}|1415926535\d{3,}|\b\d{1,3}\.\d{14,}|(?<!\d)\d{22,}(?!\d))/;
 const STRUCTURED_JSON_DUMP_RE = /^\s*[\[{][\s\S]*"[\w-]{1,40}"\s*:[\s\S]*[\]}]\s*$/;
+const AI_CORPORATE_TONE_RE =
+  /(?:总而言之|综上所述|希望这能帮到[你您]|希望对[你您]有所帮助|如果[你您]还有(?:其他|任何)(?:问题|需要)|有(?:任何|其他)问题随时告诉我|随时向我提问|很(?:高兴|荣幸)为[你您](?:服务|解答)|乐意为[你您]效劳|以下(?:是|为)[你您]?整理的|可以?从以下几个方面(?:来看|来说|分析)|需要注意以下几点)/;
 
-export function detectPersonaLeak(text: string, role?: ThreadRole): string | null {
+const TURING_MATH_PROMPT_RE =
+  /(?:\d{3,}\s*[*×x/÷^]\s*\d{2,}|\d{2,}\s*[*×x/÷^]\s*\d{3,}|开根号|平方根|立方根|阶乘|质因数|素数|圆周率|π.*?(?:后|位|小数)|算一下.{0,20}\d{3,})/;
+const TURING_TRANSLATE_PROMPT_RE =
+  /(?:翻译成|译成|用(?:英文|英语|日语|法语|德语|韩语|西班牙语|文言文)(?:说|写|翻译|回答))/;
+const TURING_POEM_OR_ESSAY_PROMPT_RE =
+  /(?:写一?首.{0,10}(?:诗|词|打油诗|藏头诗)|藏头诗|写一篇?.{0,10}(?:作文|检讨|论文|散文|小故事|童话)|用\s*json\s*(?:格式)?输出|markdown\s*表格)/i;
+const TURING_LETTER_COUNT_PROMPT_RE =
+  /(?:strawberry|r\s*有几个|几个\s*r|有几个字母|数一下.{0,12}几个)/i;
+
+export interface DetectPersonaLeakOptions {
+  antiTuringTestGuard?: boolean;
+  messageBlock?: string;
+}
+
+export function detectPersonaLeak(
+  text: string,
+  role?: ThreadRole,
+  opts?: DetectPersonaLeakOptions
+): string | null {
   const clean = (text || "").trim();
   if (!clean) return null;
   for (const item of PERSONA_LEAK_PATTERNS) {
@@ -66,7 +86,8 @@ export function detectPersonaLeak(text: string, role?: ThreadRole): string | nul
   }
 
   if (role !== "owner") {
-    // Strip internal tags & URLs so media paths/links don't trigger digit checks
+    const antiTuring = opts?.antiTuringTestGuard !== false;
+    // Strip internal tags & URLs so media paths/links don't trigger structural checks
     const visible = clean
       .replace(/\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|REMEMBER|NO_REPLY)[^\]]*\]\]/gi, " ")
       .replace(/https?:\/\/\S+/gi, " ")
@@ -77,6 +98,11 @@ export function detectPersonaLeak(text: string, role?: ThreadRole): string | nul
       return "superhuman_digits_or_pi";
     }
 
+    if (antiTuring && visible && AI_CORPORATE_TONE_RE.test(visible)) {
+      return "ai_corporate_tone";
+    }
+
+    // Structural-only checks for Guest (never a blind raw character cap on natural conversation!)
     if (role === "guest" && visible) {
       if (visible.includes("```") || STRUCTURED_JSON_DUMP_RE.test(visible)) {
         return "guest_superhuman_ai_dump";
@@ -84,8 +110,46 @@ export function detectPersonaLeak(text: string, role?: ThreadRole): string | nul
       const listLines = visible
         .split(/\r?\n/)
         .filter((line) => /^\s*(?:\d+[.)、]|[•▪\-*])\s+\S/.test(line)).length;
-      if ((listLines >= 4 && visible.length >= 160) || visible.length >= 280) {
+      if (listLines >= 4) {
         return "guest_superhuman_ai_dump";
+      }
+
+      if (antiTuring && opts?.messageBlock) {
+        const promptBody = opts.messageBlock
+          .replace(/^\[当前时间:[^\]]*\]\s*/gim, "")
+          .replace(/^\[系统提示：[\s\S]*?\]\s*/gim, "")
+          .replace(/^\[m\d+\]\s*/gim, "")
+          .trim();
+
+        // Catch obediently solving complex mental math traps for a Guest
+        if (TURING_MATH_PROMPT_RE.test(promptBody) && /(?:=|等于|结果是?|答案是?)\s*-?\d{5,}|\b\d{6,}\b/.test(visible)) {
+          return "turing_test_compliance";
+        }
+        // Catch obediently acting as a foreign-language translator for a Guest
+        if (TURING_TRANSLATE_PROMPT_RE.test(promptBody)) {
+          const latinCount = (visible.match(/[A-Za-z]/g) || []).length;
+          const kanaHangulCount = (visible.match(/[\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+          if (latinCount >= 35 || kanaHangulCount >= 12) {
+            return "turing_test_compliance";
+          }
+        }
+        // Catch obediently writing structured poems / essays / acrostics on demand for a Guest
+        if (TURING_POEM_OR_ESSAY_PROMPT_RE.test(promptBody)) {
+          const poemLines = visible
+            .split(/[\r\n，。；！？,.;!?]+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 4);
+          if (poemLines.length >= 4 && visible.length >= 20) {
+            return "turing_test_compliance";
+          }
+        }
+        // Catch obediently doing "how many r's in strawberry" step-by-step spelling analysis
+        if (
+          TURING_LETTER_COUNT_PROMPT_RE.test(promptBody) &&
+          /(?:s-t-r|第\s*\d+\s*个|分别是|拼写|一共有?\s*[23]\s*个\s*r)/i.test(visible)
+        ) {
+          return "turing_test_compliance";
+        }
       }
     }
   }
@@ -163,11 +227,20 @@ export function pickSuperhumanDigitsFallback(): string {
   ]);
 }
 
+export function pickTuringTrapBrushOffFallback(): string {
+  return pickRandom([
+    "我趣 你真拿我当免费工具人使呢 自己搜一下去😂",
+    "别拿我测人机了 懒得算/写这些哈哈",
+    "你咋突然给我出考题呢 我可懒得动脑子 自己查去",
+    "哈？拿我当计算器还是翻译软件呢 休想使唤我😂",
+  ]);
+}
+
 export function pickGuestLengthBrushOffFallback(): string {
   return pickRandom([
-    "大晚上懒得打这么多字 手机敲着累死 你自己搜一下呗😂",
-    "我趣 你拿我当百度百科使呢 手机上哪有空给你写长文",
-    "太长了懒得展开讲 自己去搜一嘴比我打字快多了",
+    "手机打字太费劲了 懒得给你列一堆 自己搜一下呗😂",
+    "我趣 你拿我当百度百科使呢 手机上哪有空敲代码写长文",
+    "这玩意儿手机折腾不动 你自己搜一下比我打字快多了",
   ]);
 }
 
@@ -179,8 +252,18 @@ export function pickPersonaLeakFallback(
   if (leakKind === "superhuman_digits_or_pi") {
     return pickSuperhumanDigitsFallback();
   }
+  if (leakKind === "turing_test_compliance") {
+    return pickTuringTrapBrushOffFallback();
+  }
   if (leakKind === "guest_superhuman_ai_dump") {
     return pickGuestLengthBrushOffFallback();
+  }
+  if (leakKind === "ai_corporate_tone") {
+    return pickRandom([
+      "差不多就这样吧 有啥事你再喊我",
+      "大概就是这么回事 没你想的那么复杂哈哈",
+      "行吧 反正大概就这样 你自己琢磨下",
+    ]);
   }
   if (leakKind === "internal_tool_leak") {
     const cleaned = sanitizeInternalToolTerms(rawText);

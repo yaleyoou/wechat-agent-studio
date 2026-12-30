@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import type {
   AgentConfig,
+  HumanRealismConfig,
   MacPermissionsStatus,
   ThreadRole,
   WeChatChat,
@@ -44,6 +45,16 @@ interface AutomationPanelProps {
 }
 
 type AutoSubTab = "reply" | "proactive" | "moments" | "desktop";
+
+const DEFAULT_HUMAN_REALISM: HumanRealismConfig = {
+  typingDelayEnabled: true,
+  charsPerSecond: 4.5,
+  sleepWindowEnabled: true,
+  sleepHoursBeijing: [1.5, 8.5],
+  sleepMode: "groggy",
+  dynamicStateEnabled: true,
+  antiTuringTestGuard: true,
+};
 
 const IMAGE_MODEL_PRESETS = [
   "gpt-image-2.6-sunburst",
@@ -907,6 +918,185 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   onChange={(v) => setDraft({ ...draft, subagentEnabled: v })}
                 />
               </section>
+
+              {/* Human Realism & Anti-Turing-Test Card */}
+              {(() => {
+                const hr: HumanRealismConfig = {
+                  ...DEFAULT_HUMAN_REALISM,
+                  ...(draft.humanRealism || {}),
+                };
+                const patchHr = (patch: Partial<HumanRealismConfig>) =>
+                  setDraft({
+                    ...draft,
+                    humanRealism: { ...hr, ...patch },
+                  });
+                return (
+                  <section className="studio-card overflow-hidden">
+                    <div className="px-5 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-accent shrink-0" />
+                        <span className="text-[13.5px] font-medium text-primary">
+                          拟人节奏与防图灵测试
+                        </span>
+                      </div>
+                      <span className="text-[12px] text-muted">
+                        仅作用于 Friend / Guest，Owner 全天候极速响应
+                      </span>
+                    </div>
+
+                    <div className="px-5 py-2 divide-y divide-[var(--border-hairline)]">
+                      {/* Dynamic typing delay */}
+                      <div className="py-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-medium text-primary">
+                              按字数模拟真人打字延迟
+                            </div>
+                            <div className="text-[12.5px] text-muted mt-0.5">
+                              按回复长度与打字速度动态等待（自动扣除模型推理耗时，绝不生硬卡顿）
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={hr.typingDelayEnabled}
+                            onClick={() => patchHr({ typingDelayEnabled: !hr.typingDelayEnabled })}
+                            className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                              hr.typingDelayEnabled ? "bg-emerald-500" : "bg-surface-3"
+                            }`}
+                          >
+                            <span
+                              className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                                hr.typingDelayEnabled ? "translate-x-[18px]" : "translate-x-0"
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {hr.typingDelayEnabled && (
+                          <div className="flex items-center gap-2.5 text-[12.5px] text-muted">
+                            <span>模拟打字速度</span>
+                            <input
+                              type="number"
+                              min={1.5}
+                              max={15}
+                              step={0.5}
+                              value={hr.charsPerSecond}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (Number.isFinite(val)) {
+                                  patchHr({ charsPerSecond: Math.max(1.5, Math.min(15, val)) });
+                                }
+                              }}
+                              className="studio-input w-20 h-8 px-2.5 text-[12.5px] font-mono text-right"
+                            />
+                            <span>字/秒（真人手机约 4～6 字/秒）</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Sleep window */}
+                      <div className="py-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-medium text-primary">
+                              夜间作息保护（避免凌晨秒回）
+                            </div>
+                            <div className="text-[12.5px] text-muted mt-0.5">
+                              睡眠时段（北京时间 {formatHourValue(hr.sleepHoursBeijing[0])}–
+                              {formatHourValue(hr.sleepHoursBeijing[1])}）不给好友/访客秒回
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={hr.sleepWindowEnabled}
+                            onClick={() => patchHr({ sleepWindowEnabled: !hr.sleepWindowEnabled })}
+                            className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                              hr.sleepWindowEnabled ? "bg-emerald-500" : "bg-surface-3"
+                            }`}
+                          >
+                            <span
+                              className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                                hr.sleepWindowEnabled ? "translate-x-[18px]" : "translate-x-0"
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {hr.sleepWindowEnabled && (
+                          <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
+                            <div className="flex items-center gap-1.5">
+                              <span>入睡</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={24}
+                                step={0.5}
+                                value={hr.sleepHoursBeijing[0]}
+                                onChange={(e) => {
+                                  const v = Math.max(0, Math.min(24, Number(e.target.value) || 0));
+                                  patchHr({ sleepHoursBeijing: [v, hr.sleepHoursBeijing[1]] });
+                                }}
+                                className="studio-input w-20 h-8 px-2 text-[12.5px] font-mono text-right"
+                              />
+                              <span>点</span>
+                              <span className="mx-1">~</span>
+                              <span>醒来</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={24}
+                                step={0.5}
+                                value={hr.sleepHoursBeijing[1]}
+                                onChange={(e) => {
+                                  const v = Math.max(0, Math.min(24, Number(e.target.value) || 0));
+                                  patchHr({ sleepHoursBeijing: [hr.sleepHoursBeijing[0], v] });
+                                }}
+                                className="studio-input w-20 h-8 px-2 text-[12.5px] font-mono text-right"
+                              />
+                              <span>点</span>
+                            </div>
+
+                            <div className="studio-segment">
+                              {(
+                                [
+                                  { id: "groggy", label: "迷糊回一句后静默" },
+                                  { id: "silent", label: "完全静默" },
+                                ] as const
+                              ).map((m) => (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  data-active={hr.sleepMode === m.id}
+                                  onClick={() => patchHr({ sleepMode: m.id })}
+                                  className="studio-segment-item !py-1 !text-[12px]"
+                                >
+                                  {m.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <SwitchRow
+                        title="按时段注入实时生活状态"
+                        desc="根据北京时间自动模拟刚睡醒、实验室、打王者、犯困等自然背景，遇测试题顺势推脱"
+                        checked={hr.dynamicStateEnabled}
+                        onChange={(v) => patchHr({ dynamicStateEnabled: v })}
+                      />
+
+                      <SwitchRow
+                        title="加强版防图灵测试拦截"
+                        desc="自动拦截 AI 客服腔、超长圆周率、对 Guest 的算大数/外语翻译/写诗/数字母试探（不硬卡正常聊天字数）"
+                        checked={hr.antiTuringTestGuard}
+                        onChange={(v) => patchHr({ antiTuringTestGuard: v })}
+                      />
+                    </div>
+                  </section>
+                );
+              })()}
 
               {/* Progressive Disclosure: Advanced Timing & Triggers */}
               <section className="studio-card overflow-hidden">

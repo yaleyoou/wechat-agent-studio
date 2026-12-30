@@ -138,6 +138,15 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       maxEpisodes: 5,
       maxFacts: 25,
     },
+    humanRealism: {
+      typingDelayEnabled: true,
+      charsPerSecond: 4.5,
+      sleepWindowEnabled: true,
+      sleepHoursBeijing: [1.5, 8.5],
+      sleepMode: "groggy",
+      dynamicStateEnabled: true,
+      antiTuringTestGuard: true,
+    },
   },
   agentState: {
     running: false,

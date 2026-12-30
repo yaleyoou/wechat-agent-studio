@@ -340,6 +340,16 @@ export function createDefaultAgentConfig(): AgentConfig {
     maxFacts: 25,
   };
 
+  const humanRealism: NonNullable<AgentConfig["humanRealism"]> = {
+    typingDelayEnabled: true,
+    charsPerSecond: 4.5,
+    sleepWindowEnabled: true,
+    sleepHoursBeijing: [1.5, 8.5],
+    sleepMode: "groggy",
+    dynamicStateEnabled: true,
+    antiTuringTestGuard: true,
+  };
+
   return {
     autoReplyEnabled: false,
     dryRun: false,
@@ -390,6 +400,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     stickers,
     imageGen,
     memoryAutomation,
+    humanRealism,
   };
 }
 
@@ -785,6 +796,58 @@ export class AppStore {
             Number.isFinite(patch.memoryAutomation.maxFacts)
               ? Math.max(5, Math.min(60, Math.floor(patch.memoryAutomation.maxFacts)))
               : (base.memoryAutomation?.maxFacts ?? 25),
+        };
+      })(),
+      humanRealism: (() => {
+        const baseHr = base.humanRealism ?? {
+          typingDelayEnabled: true,
+          charsPerSecond: 4.5,
+          sleepWindowEnabled: true,
+          sleepHoursBeijing: [1.5, 8.5] as [number, number],
+          sleepMode: "groggy" as const,
+          dynamicStateEnabled: true,
+          antiTuringTestGuard: true,
+        };
+        const rawHours = patch.humanRealism?.sleepHoursBeijing;
+        let sleepHoursBeijing: [number, number] = [...baseHr.sleepHoursBeijing];
+        if (
+          Array.isArray(rawHours) &&
+          rawHours.length === 2 &&
+          Number.isFinite(Number(rawHours[0])) &&
+          Number.isFinite(Number(rawHours[1]))
+        ) {
+          const h0 = Math.max(0, Math.min(24, Number(rawHours[0])));
+          const h1 = Math.max(0, Math.min(24, Number(rawHours[1])));
+          sleepHoursBeijing = [h0, h1];
+        }
+        const rawCps = patch.humanRealism?.charsPerSecond;
+        const charsPerSecond =
+          typeof rawCps === "number" && Number.isFinite(rawCps)
+            ? Math.max(1.5, Math.min(15, Math.round(rawCps * 10) / 10))
+            : baseHr.charsPerSecond;
+        return {
+          typingDelayEnabled:
+            typeof patch.humanRealism?.typingDelayEnabled === "boolean"
+              ? patch.humanRealism.typingDelayEnabled
+              : baseHr.typingDelayEnabled,
+          charsPerSecond,
+          sleepWindowEnabled:
+            typeof patch.humanRealism?.sleepWindowEnabled === "boolean"
+              ? patch.humanRealism.sleepWindowEnabled
+              : baseHr.sleepWindowEnabled,
+          sleepHoursBeijing,
+          sleepMode:
+            patch.humanRealism?.sleepMode === "silent" || patch.humanRealism?.sleepMode === "groggy"
+              ? patch.humanRealism.sleepMode
+              : baseHr.sleepMode,
+          dynamicStateEnabled:
+            typeof patch.humanRealism?.dynamicStateEnabled === "boolean"
+              ? patch.humanRealism.dynamicStateEnabled
+              : baseHr.dynamicStateEnabled,
+          antiTuringTestGuard:
+            typeof patch.humanRealism?.antiTuringTestGuard === "boolean"
+              ? patch.humanRealism.antiTuringTestGuard
+              : baseHr.antiTuringTestGuard,
         };
       })(),
     };

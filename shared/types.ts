@@ -316,6 +316,23 @@ export interface MemoryAutomationConfig {
   maxFacts: number;
 }
 
+export interface HumanRealismConfig {
+  /** Scale reply/bubble send delays dynamically by character length for non-owners */
+  typingDelayEnabled: boolean;
+  /** Simulated human mobile typing speed in chars/second (default 4.5) */
+  charsPerSecond: number;
+  /** Sleep window for Friend / Guest so the bot never instant-replies at 3am (Owner stays 24/7) */
+  sleepWindowEnabled: boolean;
+  /** Beijing hour range [startHour, endHour], e.g. [1.5, 8.5] = 01:30–08:30 */
+  sleepHoursBeijing: [number, number];
+  /** "groggy": send 1 short sleepy bubble per 4h then silent; "silent": stay completely silent */
+  sleepMode: "groggy" | "silent";
+  /** Inject lightweight Beijing time-of-day life/mood state for Friend / Guest */
+  dynamicStateEnabled: boolean;
+  /** Catch corporate AI clichés & Turing-test traps (mental math, translation, poetry, letter-counting) */
+  antiTuringTestGuard: boolean;
+}
+
 export interface ConsolidateMemoryResult {
   ok: boolean;
   threadId: string;
@@ -374,6 +391,7 @@ export interface AgentConfig {
   stickers: StickersConfig;
   imageGen: ImageGenConfig;
   memoryAutomation?: MemoryAutomationConfig;
+  humanRealism?: HumanRealismConfig;
 }
 
 export interface ActivityEvent {
