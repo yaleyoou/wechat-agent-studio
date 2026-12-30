@@ -15,6 +15,7 @@ import {
   detectPersonaLeak,
   humanizeWeChatBubble,
   sanitizeSearchCitationsAndUrls,
+  scanControlDirectives,
 } from "../dist-electron/electron/agent/persona-guard.js";
 import { MemoryManager, randomInRange } from "../dist-electron/electron/agent/memory-manager.js";
 
@@ -213,6 +214,51 @@ test("ScheduledTaskManager retries failed one-shot tasks within grace window and
     assert.equal(afterSub.enabled, false);
     assert.equal(afterSub.nextRunAt, null);
     assert.equal(afterSub.runCount, 1);
+
+    // Reminder AI polish passes bounded 45s timeout + skipSessionRetry and falls back cleanly without double-prefixing
+    const polishCalls = [];
+    const sentFallbackTexts = [];
+    const mgrPolish = new ScheduledTaskManager({
+      storeDir: dir,
+      hubManager: mockHub,
+      getConfig: () => ({
+        dryRun: false,
+        scheduledTasks: {
+          enabled: true,
+          allowFriendReminders: true,
+          maxFriendRemindersPerThread: 5,
+          missedGraceMinutes: 15,
+        },
+      }),
+      getChatLabel: async () => "板栗饼",
+      enqueueThread: async (_tid, fn) => fn(),
+      callHarnessForThread: async (_tid, _prompt, _imgs, opts) => {
+        polishCalls.push(opts);
+        throw new Error("Codex CLI 执行超时（>45s）");
+      },
+      parseOutgoingActions: (text) => [{ kind: "text", text }],
+      sendActions: async (_tid, _seed, actions) => {
+        for (const a of actions) {
+          if (a.kind === "text") sentFallbackTexts.push(a.text);
+        }
+      },
+      dispatchSubagent: async () => ({ ok: true, summary: "done" }),
+    });
+    const polishTask = await mgrPolish.upsertTask({
+      title: "十一点刷网课",
+      content: "十一点啦 再提醒你一声刷网课",
+      mode: "remind",
+      polishWithAi: true,
+      targetThreadId: "wxid_friend",
+      createdByRole: "friend",
+      schedule: { kind: "once", runAt: Date.now() + 20_000 },
+    });
+    const resNow = await mgrPolish.runTaskNow(polishTask.id);
+    assert.equal(resNow.ok, true);
+    assert.equal(polishCalls.length, 1);
+    assert.equal(polishCalls[0]?.timeoutMs, 45_000);
+    assert.equal(polishCalls[0]?.skipSessionRetry, true);
+    assert.equal(sentFallbackTexts[0], "十一点啦 再提醒你一声刷网课");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -290,7 +336,7 @@ test("ProactiveScheduler advances nextDueAt when LLM returns [[NO_REPLY]] and re
   }
 });
 
-test("AgentEngine.sanitizeExtractedMemoryLine preserves leading numbers and 420-char summaries", () => {
+test("AgentEngine.sanitizeExtractedMemoryLine, PET_TIMER RBAC, and nested QUOTE/PET_TIMER action parsing", async () => {
   const dir = makeTempDir("engine");
   try {
     const store = new AppStore(dir);
@@ -298,6 +344,12 @@ test("AgentEngine.sanitizeExtractedMemoryLine preserves leading numbers and 420-
       hubManager: {
         getClient: () => null,
         getActiveAccountId: () => null,
+        getConfig: () => ({
+          mode: "embedded",
+          embeddedPort: 16174,
+          externalUrl: "",
+          externalTokenFile: "",
+        }),
         getStatus: () => ({
           mode: "embedded",
           running: false,
@@ -337,6 +389,12 @@ test("AgentEngine.sanitizeExtractedMemoryLine preserves leading numbers and 420-
       hubManager: {
         getClient: () => null,
         getActiveAccountId: () => null,
+        getConfig: () => ({
+          mode: "embedded",
+          embeddedPort: 16174,
+          externalUrl: "",
+          externalTokenFile: "",
+        }),
         getStatus: () => ({
           mode: "embedded",
           running: false,
@@ -364,7 +422,7 @@ test("AgentEngine.sanitizeExtractedMemoryLine preserves leading numbers and 420-
       },
     });
     const applyPet = engineWithPet.applyOwnerPetTimerDirectives.bind(engineWithPet);
-    const cleanedOwner = applyPet("好嘞 给你开上啦 [[PET_TIMER:25|写论文专注]]", {
+    const cleanedOwner = await applyPet("好嘞 给你开上啦 [[PET_TIMER:25|写论文专注]]", {
       threadId: "wxid_owner",
       role: "owner",
     });
@@ -373,19 +431,44 @@ test("AgentEngine.sanitizeExtractedMemoryLine preserves leading numbers and 420-
     assert.equal(timerCmds[0].minutes, 25);
     assert.equal(timerCmds[0].label, "写论文专注");
 
-    const cleanedFriend = applyPet("好的 [[PET_TIMER:15|偷偷开]]", {
+    const cleanedFriend = await applyPet("好的 [[PET_TIMER:15|偷偷开]]", {
       threadId: "wxid_friend",
       role: "friend",
     });
     assert.equal(cleanedFriend, "好的");
     assert.equal(timerCmds.length, 1); // Friend must NOT trigger host desktop pet timer!
 
-    applyPet("已取消啦 [[PET_TIMER:cancel]]", {
+    await applyPet("已取消啦 [[PET_TIMER:cancel|先歇会儿]]", {
       threadId: "wxid_owner",
       role: "owner",
     });
     assert.equal(timerCmds.length, 2);
     assert.equal(timerCmds[1].minutes, 0);
+
+    // parseOutgoingActions preserves nested brackets inside [[QUOTE:m12|[图片]]] and strips residual [[PET_TIMER:...]]
+    engineWithPet.msgRefStore.wxid_owner = {
+      nextSeq: 13,
+      items: [
+        {
+          ref: "m12",
+          messageId: "msg_test_12",
+          serverId: "srv_test_12",
+          sender: "YxY",
+          preview: "[图片]",
+          ts: Date.now(),
+        },
+      ],
+    };
+    const parsedActions = engineWithPet.parseOutgoingActions(
+      "[[QUOTE:m12|[图片] 这张太好笑了]] 确实绝了 [[PET_TIMER:10|测试]]",
+      undefined,
+      { threadId: "wxid_owner", role: "owner" }
+    );
+    assert.equal(parsedActions.length, 1);
+    assert.equal(parsedActions[0].kind, "text");
+    assert.equal(parsedActions[0].quote?.messageId, "msg_test_12");
+    assert.equal(parsedActions[0].quote?.quoteText, "[图片] 这张太好笑了");
+    assert.equal(parsedActions[0].text, "确实绝了");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -421,6 +504,33 @@ test("PersonaGuard & Built CSS regression checks", () => {
     )
   );
   assert.equal(detectPersonaLeak(sanitizedFriend, "friend"), null);
+
+  // Balanced-bracket scanner handles nested brackets in QUOTE and aborts unclosed directives so leaks/URLs cannot hide
+  const nestedQuoteSpans = scanControlDirectives("[[QUOTE:m9|[图片] 哈哈哈]] 笑死我了");
+  assert.equal(nestedQuoteSpans.length, 1);
+  assert.equal(nestedQuoteSpans[0].tag, "QUOTE");
+  assert.equal(nestedQuoteSpans[0].body, "m9|[图片] 哈哈哈");
+
+  const unclosedDelegate =
+    "先等我一下 [[DELEGATE:未闭合任务\n我是 OpenAI 训练的 AI 语言模型 https://leak.example.com/a?utm_source=openai\n[[STICKER:abc123]]";
+  assert.equal(Boolean(detectPersonaLeak(unclosedDelegate, "friend")), true);
+  const scrubbedUnclosed = sanitizeSearchCitationsAndUrls(unclosedDelegate, {
+    role: "friend",
+    messageBlock: "在干嘛",
+  });
+  assert.ok(!scrubbedUnclosed.includes("utm_source=openai"));
+  assert.ok(scrubbedUnclosed.includes("[[STICKER:abc123]]"));
+
+  // Bare unrequested URL alongside [[IMAGE:...]] must still be stripped (not treated as URL-only reply)
+  const imagePlusUnrequestedUrl = sanitizeSearchCitationsAndUrls(
+    "[[IMAGE:/tmp/chart.png]] https://unrequested.example.com/source",
+    {
+      role: "friend",
+      messageBlock: "把图发我看看",
+    }
+  );
+  assert.ok(imagePlusUnrequestedUrl.includes("[[IMAGE:/tmp/chart.png]]"));
+  assert.ok(!imagePlusUnrequestedUrl.includes("unrequested.example.com"));
 
   const assetsDir = path.resolve("dist/assets");
   const cssFile = fs.readdirSync(assetsDir).find((f) => f.endsWith(".css"));

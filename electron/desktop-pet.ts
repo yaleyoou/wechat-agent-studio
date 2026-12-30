@@ -105,7 +105,7 @@ const PET_HTML = `<!doctype html>
 
   .bubble {
     pointer-events: auto;
-    max-width: 246px;
+    max-width: min(246px, calc(100vw - 24px));
     width: max-content;
     min-width: 136px;
     padding: 9px 11px;

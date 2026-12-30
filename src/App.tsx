@@ -581,22 +581,24 @@ export default function App() {
   };
 
   const handleUpdateAgentConfig = useCallback(
-    async (patch: Partial<AgentConfig>) => {
+    async (patch: Partial<AgentConfig>): Promise<boolean> => {
       if (!window.studio) {
         setSnapshot((prev) => ({
           ...prev,
           agentConfig: { ...prev.agentConfig, ...patch },
         }));
-        return;
+        return true;
       }
       try {
         const updated = await window.studio.updateAgentConfig(patch);
         setSnapshot((prev) => ({ ...prev, agentConfig: updated }));
+        return true;
       } catch (err) {
         notify(
           "error",
           `更新配置失败：${err instanceof Error ? err.message : String(err)}`,
         );
+        return false;
       }
     },
     [notify],
@@ -627,30 +629,35 @@ export default function App() {
         ...curPet,
         enabled: nextEnabled,
       },
+    }).then((ok) => {
+      if (ok !== false) {
+        notify("info", nextEnabled ? "已召唤桌面灵宠" : "已隐藏桌面灵宠");
+      }
     });
-    notify("info", nextEnabled ? "已召唤桌面灵宠" : "已隐藏桌面灵宠");
   }, [handleUpdateAgentConfig, notify, snapshot.agentConfig.desktopPet]);
 
   const handleSaveMemory = useCallback(
-    async (content: string) => {
+    async (content: string): Promise<boolean> => {
       if (!window.studio) {
         setSnapshot((prev) => ({ ...prev, memoryText: content }));
         notify("info", "预览模式：已在内存中暂存 memory.md");
-        return;
+        return true;
       }
       try {
         const res = await window.studio.saveMemory(content);
         if (res.ok) {
           setSnapshot((prev) => ({ ...prev, memoryText: content }));
           notify("success", "memory.md 已保存");
-        } else {
-          notify("error", "保存 memory.md 失败");
+          return true;
         }
+        notify("error", "保存 memory.md 失败");
+        return false;
       } catch (err) {
         notify(
           "error",
           `保存失败：${err instanceof Error ? err.message : String(err)}`,
         );
+        return false;
       }
     },
     [notify],

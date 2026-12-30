@@ -161,6 +161,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [editingAlias, setEditingAlias] = useState("");
+  const [confirmLogoutId, setConfirmLogoutId] = useState<string | null>(null);
   const [qrOp, setQrOp] = useState<QrLoginOperation | null>(null);
 
   const qrOpRef = useRef<QrLoginOperation | null>(null);
@@ -181,9 +182,10 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
     [onAfterChange, onNotify],
   );
 
-  // Sync local inputs when modal opens
+  // Sync local inputs only when modal transitions closed -> open
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setModeTab(hubConfig.mode);
       setEmbeddedPort(String(hubConfig.embeddedPort || 16174));
       setExternalUrl(hubConfig.externalUrl || "http://127.0.0.1:6174");
@@ -192,21 +194,45 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
       );
       setExternalToken(hubConfig.externalToken || "");
       setEngineSettingsOpen(Boolean(hubStatus.error) || !hubStatus.healthy);
-    } else {
+      setConfirmLogoutId(null);
+    } else if (!open && wasOpenRef.current) {
       setQrOp(null);
+      setConfirmLogoutId(null);
       handledSuccessOpRef.current = null;
     }
+    wasOpenRef.current = open;
   }, [open, hubConfig, hubStatus.error, hubStatus.healthy]);
 
-  // Close on Escape
+  useEffect(() => {
+    if (!confirmLogoutId) return;
+    const t = window.setTimeout(() => setConfirmLogoutId(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmLogoutId]);
+
+  const handleRequestClose = useCallback(() => {
+    if (busyAction !== null) return;
+    const activeQr = qrOpRef.current;
+    if (activeQr && !TERMINAL_QR_STATES.has(activeQr.state) && window.studio) {
+      void window.studio.cancelQrLogin(activeQr.accountId, activeQr.operationId).catch(() => {});
+    }
+    onClose();
+  }, [busyAction, onClose]);
+
+  // Close on Escape (or disarm logout confirm first)
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (confirmLogoutId) {
+          setConfirmLogoutId(null);
+          return;
+        }
+        handleRequestClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, confirmLogoutId, handleRequestClose]);
 
   // Poll QR login state every 1.5s while active
   useEffect(() => {
@@ -280,6 +306,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   }, [embeddedPort, hubConfig.mode, hubConfig.embeddedPort, hubStatus.running, hubStatus.healthy]);
 
   const handleStartEmbedded = async () => {
+    if (busyAction) return;
     if (!window.studio) {
       onNotify("warn", "浏览器预览模式无法启动内置引擎");
       return;
@@ -303,7 +330,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   };
 
   const handleStopHub = async () => {
-    if (!window.studio) return;
+    if (!window.studio || busyAction) return;
     setBusyAction("stop-hub");
     try {
       await window.studio.stopHub();
@@ -318,14 +345,17 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   };
 
   const handleCreateAndScan = async () => {
+    if (busyAction) return;
     if (!window.studio) {
       onNotify("warn", "浏览器预览模式无法生成真实微信二维码");
       return;
     }
     setBusyAction("create-qr");
+    let createdAccount = false;
     try {
       await ensureEmbeddedHubReady();
       const acc = await window.studio.createAccount(newAlias.trim() || undefined);
+      createdAccount = true;
       setNewAlias("");
       handledSuccessOpRef.current = null;
       const op = await window.studio.startQrLogin(acc.id, true);
@@ -336,6 +366,9 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
         await onAfterChange();
       }
     } catch (err) {
+      if (createdAccount) {
+        await onAfterChange().catch(() => {});
+      }
       onNotify("error", `发起扫码登录失败：${formatAuthError(err)}`);
     } finally {
       setBusyAction(null);
@@ -343,6 +376,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   };
 
   const handleRescanAccount = async (accountId: string) => {
+    if (busyAction) return;
     if (!window.studio) {
       onNotify("warn", "浏览器预览模式无法发起扫码");
       return;
@@ -378,7 +412,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   };
 
   const handleSelectAccount = async (accountId: string) => {
-    if (!window.studio) return;
+    if (!window.studio || busyAction) return;
     setBusyAction(`select-${accountId}`);
     try {
       await window.studio.selectAccount(accountId);
@@ -392,7 +426,8 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   };
 
   const handleLogoutAccount = async (accountId: string) => {
-    if (!window.studio) return;
+    if (!window.studio || busyAction) return;
+    setConfirmLogoutId(null);
     setBusyAction(`logout-${accountId}`);
     try {
       await window.studio.logoutAccount(accountId);
@@ -407,7 +442,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   };
 
   const handleRefreshAccounts = async () => {
-    if (!window.studio) return;
+    if (!window.studio || busyAction) return;
     setBusyAction("refresh-accounts");
     try {
       await window.studio.refreshAccounts();
@@ -421,6 +456,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
   const handleSaveExternal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busyAction) return;
     if (!window.studio) {
       onNotify("warn", "浏览器预览模式无法连接外部 Hub");
       return;
@@ -449,6 +485,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
   };
 
   const handleSaveAccountAlias = async (accountId: string) => {
+    if (busyAction) return;
     if (!window.studio) {
       onNotify("warn", "浏览器预览模式无法重命名账号");
       return;
@@ -480,7 +517,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--bg-backdrop)] backdrop-blur-[2px] animate-fade-up"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleRequestClose();
       }}
     >
       <div
@@ -526,8 +563,9 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
-            className="studio-btn studio-btn-ghost w-8 h-8 p-0"
+            disabled={busyAction !== null}
+            onClick={handleRequestClose}
+            className="studio-btn studio-btn-ghost w-8 h-8 p-0 disabled:opacity-40"
             aria-label="关闭"
           >
             <X className="w-4 h-4" />
@@ -700,6 +738,12 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                       type="text"
                       value={newAlias}
                       onChange={(e) => setNewAlias(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleCreateAndScan();
+                        }
+                      }}
                       placeholder="账号备注名（可选，如：工作号）"
                       className="studio-input flex-1 h-9 px-3 text-[13px]"
                     />
@@ -1025,12 +1069,26 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => handleLogoutAccount(acc.id)}
+                          onClick={() => {
+                            if (confirmLogoutId === acc.id) {
+                              void handleLogoutAccount(acc.id);
+                            } else {
+                              setConfirmLogoutId(acc.id);
+                            }
+                          }}
                           disabled={busyAction !== null}
-                          className="studio-btn studio-btn-ghost w-8 h-8 p-0 text-muted hover:text-rose-tone"
-                          title="退出登录"
+                          className={`studio-btn h-8 text-[12px] ${
+                            confirmLogoutId === acc.id
+                              ? "px-2.5 bg-[var(--rose-soft)] text-rose-tone font-medium"
+                              : "studio-btn-ghost w-8 p-0 text-muted hover:text-rose-tone"
+                          }`}
+                          title={confirmLogoutId === acc.id ? "再次点击确认退出登录" : "退出登录"}
                         >
-                          <LogOut className="w-3.5 h-3.5" />
+                          {confirmLogoutId === acc.id ? (
+                            <span>确认退出?</span>
+                          ) : (
+                            <LogOut className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       </div>
                     </div>

@@ -35,8 +35,8 @@ interface MemoryPersonaPanelProps {
   initialPersonThreadId?: string | null;
   onClearInitialPersonThread?: () => void;
   onDirtyChange: (dirty: boolean) => void;
-  onSaveMemory: (content: string) => Promise<void>;
-  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
+  onSaveMemory: (content: string) => Promise<boolean | void>;
+  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -235,6 +235,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const [newFactInput, setNewFactInput] = useState("");
   const [savingPerson, setSavingPerson] = useState(false);
   const [consolidatingMode, setConsolidatingMode] = useState<"extract" | "rotate" | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
   const [distillerOpen, setDistillerOpen] = useState(false);
 
@@ -242,6 +243,11 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const snippetMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSavedMemoryRef = useRef(memoryText);
   const lastSavedPromptRef = useRef(agentConfig.systemPrompt || "");
+  const selectedPersonIdRef = useRef<string | null>(selectedPersonId);
+  selectedPersonIdRef.current = selectedPersonId;
+  const personDraftRef = useRef<PersonDraft>(personDraft);
+  personDraftRef.current = personDraft;
+  const personDraftCacheRef = useRef<Map<string, PersonDraft>>(new Map());
 
   const memAuto: MemoryAutomationConfig = useMemo(
     () => ({ ...DEFAULT_MEM_AUTO, ...(agentConfig.memoryAutomation || {}) }),
@@ -387,21 +393,51 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     };
   }, [selectedPersonId, threadMemories]);
 
-  // Hydrate personDraft when switching selected contact or receiving fresh record
+  // Hydrate personDraft when switching selected contact (preserving unsaved edits per contact) or receiving fresh record
   const prevPersonIdRef = useRef<string | null>(null);
   const prevSavedJsonRef = useRef<string>("");
   useEffect(() => {
+    const prevId = prevPersonIdRef.current;
     const nextJson = JSON.stringify(selectedSavedRecord);
-    if (
-      selectedPersonId !== prevPersonIdRef.current ||
-      JSON.stringify(personDraft) === prevSavedJsonRef.current
-    ) {
-      setPersonDraft(selectedSavedRecord);
+
+    if (selectedPersonId !== prevId) {
+      if (prevId) {
+        const curDraft = personDraftRef.current;
+        if (JSON.stringify(curDraft) !== prevSavedJsonRef.current) {
+          personDraftCacheRef.current.set(prevId, {
+            manualNotes: curDraft.manualNotes,
+            autoFacts: [...curDraft.autoFacts],
+            episodes: curDraft.episodes.map((e) => ({ ...e })),
+          });
+        } else {
+          personDraftCacheRef.current.delete(prevId);
+        }
+      }
+      setConfirmDeleteKey(null);
       setNewFactInput("");
+      const cached = selectedPersonId ? personDraftCacheRef.current.get(selectedPersonId) : undefined;
+      if (cached) {
+        setPersonDraft({
+          manualNotes: cached.manualNotes,
+          autoFacts: [...cached.autoFacts],
+          episodes: cached.episodes.map((e) => ({ ...e })),
+        });
+      } else {
+        setPersonDraft(selectedSavedRecord);
+      }
+    } else if (JSON.stringify(personDraftRef.current) === prevSavedJsonRef.current) {
+      setPersonDraft(selectedSavedRecord);
     }
+
     prevPersonIdRef.current = selectedPersonId;
     prevSavedJsonRef.current = nextJson;
   }, [selectedPersonId, selectedSavedRecord]);
+
+  useEffect(() => {
+    if (!confirmDeleteKey) return;
+    const t = window.setTimeout(() => setConfirmDeleteKey(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmDeleteKey]);
 
   const isMemoryDirty = draft !== memoryText;
   const isPromptDirty = promptDraft !== (agentConfig.systemPrompt || "");
@@ -446,8 +482,10 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     if (savingMemory) return;
     setSavingMemory(true);
     try {
-      await onSaveMemory(draft);
-      lastSavedMemoryRef.current = draft;
+      const ok = await onSaveMemory(draft);
+      if (ok !== false) {
+        lastSavedMemoryRef.current = draft;
+      }
     } finally {
       setSavingMemory(false);
     }
@@ -457,36 +495,44 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     if (savingPrompt) return;
     setSavingPrompt(true);
     try {
-      await onUpdateAgentConfig({ systemPrompt: promptDraft });
-      lastSavedPromptRef.current = promptDraft;
-      onNotify("success", "已保存系统提示词");
+      const ok = await onUpdateAgentConfig({ systemPrompt: promptDraft });
+      if (ok !== false) {
+        lastSavedPromptRef.current = promptDraft;
+        onNotify("success", "已保存系统提示词");
+      }
     } finally {
       setSavingPrompt(false);
     }
   }, [onNotify, onUpdateAgentConfig, promptDraft, savingPrompt]);
 
   const handleSavePersonClick = useCallback(async () => {
-    if (!selectedPersonId || savingPerson) return;
+    const targetId = selectedPersonId;
+    const targetLabel = selectedPerson?.label || targetId;
+    if (!targetId || savingPerson) return;
     if (!window.studio?.saveThreadMemory) {
       onNotify("info", "预览模式：已暂存人物专属记忆");
       return;
     }
+    const snapshotDraft: PersonDraft = {
+      manualNotes: personDraft.manualNotes,
+      autoFacts: [...personDraft.autoFacts],
+      episodes: personDraft.episodes.map((e) => ({ ...e })),
+    };
     setSavingPerson(true);
     try {
-      const saved = await window.studio.saveThreadMemory(selectedPersonId, {
-        manualNotes: personDraft.manualNotes,
-        autoFacts: personDraft.autoFacts,
-        episodes: personDraft.episodes,
-      });
-      setThreadMemories((prev) => ({ ...prev, [selectedPersonId]: saved }));
-      const cleanDraft: PersonDraft = {
-        manualNotes: saved.manualNotes,
-        autoFacts: [...saved.autoFacts],
-        episodes: saved.episodes.map((e) => ({ ...e })),
-      };
-      setPersonDraft(cleanDraft);
-      prevSavedJsonRef.current = JSON.stringify(cleanDraft);
-      onNotify("success", `已保存「${selectedPerson?.label || selectedPersonId}」的专属记忆`);
+      const saved = await window.studio.saveThreadMemory(targetId, snapshotDraft);
+      personDraftCacheRef.current.delete(targetId);
+      setThreadMemories((prev) => ({ ...prev, [targetId]: saved }));
+      if (selectedPersonIdRef.current === targetId) {
+        const cleanDraft: PersonDraft = {
+          manualNotes: saved.manualNotes,
+          autoFacts: [...saved.autoFacts],
+          episodes: saved.episodes.map((e) => ({ ...e })),
+        };
+        setPersonDraft(cleanDraft);
+        prevSavedJsonRef.current = JSON.stringify(cleanDraft);
+      }
+      onNotify("success", `已保存「${targetLabel}」的专属记忆`);
     } catch (err) {
       onNotify("error", `保存专属记忆失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -495,7 +541,8 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   }, [selectedPersonId, selectedPerson?.label, savingPerson, personDraft, onNotify]);
 
   const handleConsolidatePerson = async (rotateSession: boolean) => {
-    if (!selectedPersonId || consolidatingMode) return;
+    const targetId = selectedPersonId;
+    if (!targetId || consolidatingMode) return;
     if (!window.studio?.consolidateThreadMemory) {
       onNotify("warn", "浏览器预览模式无法提炼聊天记忆");
       return;
@@ -506,7 +553,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     }
     setConsolidatingMode(rotateSession ? "rotate" : "extract");
     try {
-      const res = await window.studio.consolidateThreadMemory(selectedPersonId, {
+      const res = await window.studio.consolidateThreadMemory(targetId, {
         rotateSession,
       });
       if (!res.ok) {
@@ -514,14 +561,17 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         return;
       }
       if (res.record) {
-        setThreadMemories((prev) => ({ ...prev, [selectedPersonId]: res.record! }));
-        const nextDraft: PersonDraft = {
-          manualNotes: res.record.manualNotes,
-          autoFacts: [...res.record.autoFacts],
-          episodes: res.record.episodes.map((e) => ({ ...e })),
-        };
-        setPersonDraft(nextDraft);
-        prevSavedJsonRef.current = JSON.stringify(nextDraft);
+        personDraftCacheRef.current.delete(targetId);
+        setThreadMemories((prev) => ({ ...prev, [targetId]: res.record! }));
+        if (selectedPersonIdRef.current === targetId) {
+          const nextDraft: PersonDraft = {
+            manualNotes: res.record.manualNotes,
+            autoFacts: [...res.record.autoFacts],
+            episodes: res.record.episodes.map((e) => ({ ...e })),
+          };
+          setPersonDraft(nextDraft);
+          prevSavedJsonRef.current = JSON.stringify(nextDraft);
+        }
       }
       onNotify("success", res.message || "人物记忆提炼完成");
     } catch (err) {
@@ -554,14 +604,21 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     });
   };
 
-  // Global Cmd+S / Ctrl+S shortcut & Escape to close global strategy modal
+  // Global Cmd+S / Ctrl+S shortcut & Escape to close global strategy modal / disarm delete confirm
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && strategyOpen) {
-        setStrategyOpen(false);
-        return;
+      if (e.key === "Escape") {
+        if (confirmDeleteKey) {
+          setConfirmDeleteKey(null);
+          return;
+        }
+        if (strategyOpen) {
+          setStrategyOpen(false);
+          return;
+        }
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        if (strategyOpen || distillerOpen) return;
         e.preventDefault();
         if (activeDoc === "memory" && isMemoryDirty) {
           void handleSaveMemoryClick();
@@ -575,7 +632,9 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    confirmDeleteKey,
     strategyOpen,
+    distillerOpen,
     activeDoc,
     isMemoryDirty,
     isPersonDirty,
@@ -708,7 +767,8 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                 type="button"
                 onClick={async () => {
                   if (isMemoryDirty) {
-                    await onSaveMemory(draft);
+                    const ok = await onSaveMemory(draft);
+                    if (ok === false) return;
                     lastSavedMemoryRef.current = draft;
                   }
                   setDistillerOpen(true);
@@ -1155,16 +1215,34 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() =>
-                              setPersonDraft((prev) => ({
-                                ...prev,
-                                autoFacts: prev.autoFacts.filter((_, i) => i !== idx),
-                              }))
+                            onClick={() => {
+                              const key = `fact:${idx}`;
+                              if (confirmDeleteKey === key) {
+                                setConfirmDeleteKey(null);
+                                setPersonDraft((prev) => ({
+                                  ...prev,
+                                  autoFacts: prev.autoFacts.filter((_, i) => i !== idx),
+                                }));
+                              } else {
+                                setConfirmDeleteKey(key);
+                              }
+                            }}
+                            className={`rounded-lg transition-opacity shrink-0 ${
+                              confirmDeleteKey === `fact:${idx}`
+                                ? "opacity-100 px-2 py-0.5 text-[11.5px] font-medium bg-[var(--rose-soft)] text-rose-tone"
+                                : "opacity-0 group-hover:opacity-100 focus:opacity-100 text-muted hover:text-rose-tone p-1"
+                            }`}
+                            title={
+                              confirmDeleteKey === `fact:${idx}`
+                                ? "再次点击确认删除（删除后点击右上角保存生效）"
+                                : "删除这条记忆"
                             }
-                            className="opacity-0 group-hover:opacity-100 text-muted hover:text-rose-tone p-1 rounded-lg transition-opacity shrink-0"
-                            title="删除这条记忆"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {confirmDeleteKey === `fact:${idx}` ? (
+                              <span>确认?</span>
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         </div>
                       ))}
@@ -1233,16 +1311,34 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                             </div>
                             <button
                               type="button"
-                              onClick={() =>
-                                setPersonDraft((prev) => ({
-                                  ...prev,
-                                  episodes: prev.episodes.filter((item) => item.id !== ep.id),
-                                }))
+                              onClick={() => {
+                                const key = `ep:${ep.id}`;
+                                if (confirmDeleteKey === key) {
+                                  setConfirmDeleteKey(null);
+                                  setPersonDraft((prev) => ({
+                                    ...prev,
+                                    episodes: prev.episodes.filter((item) => item.id !== ep.id),
+                                  }));
+                                } else {
+                                  setConfirmDeleteKey(key);
+                                }
+                              }}
+                              className={`rounded-lg transition-opacity ${
+                                confirmDeleteKey === `ep:${ep.id}`
+                                  ? "opacity-100 px-2 py-0.5 text-[11.5px] font-medium bg-[var(--rose-soft)] text-rose-tone"
+                                  : "opacity-0 group-hover:opacity-100 focus:opacity-100 text-muted hover:text-rose-tone p-1"
+                              }`}
+                              title={
+                                confirmDeleteKey === `ep:${ep.id}`
+                                  ? "再次点击确认删除该前情摘要"
+                                  : "删除这段前情摘要"
                               }
-                              className="opacity-0 group-hover:opacity-100 text-muted hover:text-rose-tone p-1 rounded-lg transition-opacity"
-                              title="删除这段前情摘要"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              {confirmDeleteKey === `ep:${ep.id}` ? (
+                                <span>确认?</span>
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
                             </button>
                           </div>
                           <p className="text-[13px] text-primary leading-relaxed whitespace-pre-wrap">
@@ -1266,8 +1362,10 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
       {/* Global Shared Memory & Compaction Strategy Modal */}
       {strategyOpen && (
         <div
-          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-5 animate-fade-up"
-          onClick={() => setStrategyOpen(false)}
+          className="fixed inset-0 z-[70] bg-[var(--bg-backdrop)] backdrop-blur-sm flex items-center justify-center p-5 animate-fade-up"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setStrategyOpen(false);
+          }}
         >
           <div
             className="w-full max-w-[540px] rounded-2xl bg-surface border border-strong overflow-hidden"
@@ -1471,8 +1569,12 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         agentConfig={agentConfig}
         onClose={() => setDistillerOpen(false)}
         onApplyMergedMemory={async (merged) => {
-          await onSaveMemory(merged);
-          setDraft(merged);
+          const ok = await onSaveMemory(merged);
+          if (ok !== false) {
+            setDraft(merged);
+            lastSavedMemoryRef.current = merged;
+          }
+          return ok;
         }}
         onNotify={onNotify}
       />

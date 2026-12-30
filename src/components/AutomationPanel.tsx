@@ -105,7 +105,7 @@ interface AutomationPanelProps {
   agentConfig: AgentConfig;
   chats: WeChatChat[];
   scheduledTasks?: ScheduledTask[];
-  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
+  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -701,8 +701,10 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     setSaving(true);
     try {
       const automationPatch = pickAutomationFields(draft);
-      await onUpdateAgentConfig(automationPatch);
-      onNotify("success", "自动化与朋友圈配置已保存");
+      const ok = await onUpdateAgentConfig(automationPatch);
+      if (ok !== false) {
+        onNotify("success", "自动化与朋友圈配置已保存");
+      }
     } finally {
       setSaving(false);
     }

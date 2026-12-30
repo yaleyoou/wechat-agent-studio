@@ -103,6 +103,163 @@ export interface DetectPersonaLeakOptions {
   messageBlock?: string;
 }
 
+export interface ParsedControlDirective {
+  start: number;
+  end: number;
+  raw: string;
+  tag: string;
+  spec: string;
+  body: string;
+}
+
+const KNOWN_CONTROL_OPEN_RE =
+  /^\[\[(IMAGE|FILE|STICKER|QUOTE|DELEGATE|CANCEL_SUBAGENT|SCHEDULE|SCHEDULE_CANCEL|CANCEL_SCHEDULE|REMEMBER|PET_TIMER|NO_REPLY)(?=[(:]|\]\])/i;
+
+/**
+ * Balanced-bracket scanner for `[[TAG...]]` and `[[MEMORY_PATCH]]...[[/MEMORY_PATCH]]`.
+ * - Properly handles nested single brackets inside values (e.g. `[[QUOTE:m12|[图片]]]`).
+ * - Never swallows body text across an unclosed `[[TAG:` — aborts if another `[[KNOWN_TAG`
+ *   appears or closing `]]` is missing, so persona-leak & URL guards cannot be bypassed.
+ */
+export function scanControlDirectives(text: string): ParsedControlDirective[] {
+  const results: ParsedControlDirective[] = [];
+  if (!text || !text.includes("[[")) return results;
+  const len = text.length;
+  let i = 0;
+
+  while (i < len - 3) {
+    const openIdx = text.indexOf("[[", i);
+    if (openIdx === -1) break;
+
+    const slice = text.slice(openIdx);
+    if (/^\[\[MEMORY_PATCH\]\]/i.test(slice)) {
+      const contentStart = openIdx + "[[MEMORY_PATCH]]".length;
+      const closeMatch = /\[\[\/MEMORY_PATCH\]\]/i.exec(text.slice(contentStart));
+      if (closeMatch && closeMatch.index <= 4000) {
+        const end = contentStart + closeMatch.index + closeMatch[0].length;
+        results.push({
+          start: openIdx,
+          end,
+          raw: text.slice(openIdx, end),
+          tag: "MEMORY_PATCH",
+          spec: "",
+          body: text.slice(contentStart, contentStart + closeMatch.index),
+        });
+        i = end;
+        continue;
+      }
+      i = openIdx + 2;
+      continue;
+    }
+
+    const headMatch = KNOWN_CONTROL_OPEN_RE.exec(slice);
+    if (!headMatch) {
+      i = openIdx + 2;
+      continue;
+    }
+
+    const tag = headMatch[1].toUpperCase();
+    let cursor = openIdx + 2 + headMatch[1].length;
+    let spec = "";
+
+    // Optional parenthesized spec: [[DELEGATE(harness=codex, model=...):task]]
+    if (text[cursor] === "(") {
+      let parenDepth = 1;
+      const specStart = cursor + 1;
+      cursor += 1;
+      while (cursor < len && parenDepth > 0 && cursor - specStart <= 400) {
+        if (text[cursor] === "(") parenDepth += 1;
+        else if (text[cursor] === ")") parenDepth -= 1;
+        cursor += 1;
+      }
+      if (parenDepth !== 0) {
+        i = openIdx + 2;
+        continue;
+      }
+      spec = text.slice(specStart, cursor - 1).trim();
+    }
+
+    if (text[cursor] === "]" && text[cursor + 1] === "]") {
+      const end = cursor + 2;
+      results.push({
+        start: openIdx,
+        end,
+        raw: text.slice(openIdx, end),
+        tag,
+        spec,
+        body: "",
+      });
+      i = end;
+      continue;
+    }
+
+    if (text[cursor] !== ":") {
+      i = openIdx + 2;
+      continue;
+    }
+
+    const bodyStart = cursor + 1;
+    let j = bodyStart;
+    let bracketDepth = 0;
+    let closedEnd = -1;
+    const maxScanEnd = Math.min(len, bodyStart + 2400);
+
+    while (j < maxScanEnd) {
+      if (text[j] === "[" && text[j + 1] === "[") {
+        // Abort if an unclosed directive runs into another directive header
+        const nextSlice = text.slice(j);
+        if (KNOWN_CONTROL_OPEN_RE.test(nextSlice) || /^\[\[\/?MEMORY_PATCH\]\]/i.test(nextSlice)) {
+          break;
+        }
+      }
+      if (text[j] === "]" && text[j + 1] === "]" && bracketDepth === 0) {
+        closedEnd = j + 2;
+        break;
+      }
+      if (text[j] === "[") {
+        bracketDepth += 1;
+      } else if (text[j] === "]" && bracketDepth > 0) {
+        bracketDepth -= 1;
+      }
+      j += 1;
+    }
+
+    if (closedEnd !== -1) {
+      results.push({
+        start: openIdx,
+        end: closedEnd,
+        raw: text.slice(openIdx, closedEnd),
+        tag,
+        spec,
+        body: text.slice(bodyStart, closedEnd - 2),
+      });
+      i = closedEnd;
+      continue;
+    }
+
+    i = openIdx + 2;
+  }
+
+  return results;
+}
+
+export function stripControlDirectives(
+  text: string,
+  filterTags?: ReadonlySet<string>
+): string {
+  const directives = scanControlDirectives(text);
+  if (directives.length === 0) return text;
+  let out = "";
+  let last = 0;
+  for (const d of directives) {
+    if (filterTags && !filterTags.has(d.tag)) continue;
+    out += text.slice(last, d.start);
+    last = d.end;
+  }
+  out += text.slice(last);
+  return out;
+}
+
 export function detectPersonaLeak(
   text: string,
   role?: ThreadRole,
@@ -110,15 +267,7 @@ export function detectPersonaLeak(
 ): string | null {
   const rawClean = (text || "").trim();
   if (!rawClean) return null;
-  // Strip invisible control directives before checking visible reply text so internal parameters
-  // like [[DELEGATE(model=gpt-6.3):...]] or [[MEMORY_PATCH]] never false-positive!
-  const clean = rawClean
-    .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, " ")
-    .replace(
-      /\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|CANCEL_SUBAGENT|SCHEDULE|SCHEDULE_CANCEL|CANCEL_SCHEDULE|REMEMBER|PET_TIMER|NO_REPLY)[\s\S]*?\]\]/gi,
-      " "
-    )
-    .trim();
+  const clean = stripControlDirectives(rawClean).trim();
   if (!clean) return null;
   for (const item of PERSONA_LEAK_PATTERNS) {
     if (item.re.test(clean)) return item.name;
@@ -363,7 +512,7 @@ export function userRequestedLinks(messageBlock: string): boolean {
     .replace(/^\[系统提示：[\s\S]*?\]\s*/gim, "")
     .replace(/^\[m\d+\]\s*/gim, "")
     .trim();
-  return /(?:链接|网址|url|link|网站|地址|官网|原网页|原文|出处|来源|参考|github|repo|仓库|发我看看|发一下.*网)/i.test(
+  return /(?:链接|网址|url|link|网站|地址|官网|原网页|原文|出处|来源|参考|github|repo|仓库|(?:链接|网址|网站|地址|原文|文章|帖子|新闻|教程|仓库|repo).{0,8}发我看看|发一下.*(?:网|链接|地址))/i.test(
     clean
   );
 }
@@ -376,19 +525,23 @@ export function sanitizeSearchCitationsAndUrls(
   const allowLinks = userRequestedLinks(opts.messageBlock);
   const keepNonTrackingLinks = allowLinks || opts.role === "owner";
 
-  // 0. Protect internal [[...]] control directives (e.g. [[DELEGATE:调研 https://...]]) from URL stripping
+  // 0. Protect valid closed [[...]] control directives (using balanced-bracket scanner) from URL stripping
   const preservedTags: string[] = [];
-  const maskTag = (tag: string): string => {
-    const idx = preservedTags.length;
-    preservedTags.push(tag);
-    return `\u0000WAS_CTRL_${idx}\u0000`;
-  };
-  let out = text
-    .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, maskTag)
-    .replace(
-      /\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|CANCEL_SUBAGENT|SCHEDULE|SCHEDULE_CANCEL|CANCEL_SCHEDULE|REMEMBER|PET_TIMER|NO_REPLY)[\s\S]*?\]\]/gi,
-      maskTag
-    );
+  const directives = scanControlDirectives(text);
+  let out = "";
+  if (directives.length > 0) {
+    let last = 0;
+    for (const d of directives) {
+      out += text.slice(last, d.start);
+      const idx = preservedTags.length;
+      preservedTags.push(d.raw);
+      out += d.tag === "QUOTE" ? `\u0000WAS_QUOTE_${idx}\u0000` : `\u0000WAS_CTRL_${idx}\u0000`;
+      last = d.end;
+    }
+    out += text.slice(last);
+  } else {
+    out = text;
+  }
 
   // 1. Strip hidden OpenAI/ChatGPT private-use citation markers & leaked global coding footers
   out = out
@@ -451,7 +604,7 @@ export function sanitizeSearchCitationsAndUrls(
   //    preserve the cleaned URL instead of stripping the entire reply to "".
   const bareUrlRe = /[ \t]*https?:\/\/[^\s)）\]】>》\u0000]+/gi;
   const textWithoutQuotesAndUrls = out
-    .replace(/\u0000WAS_CTRL_\d+\u0000/g, "")
+    .replace(/\u0000WAS_QUOTE_\d+\u0000/g, "")
     .replace(bareUrlRe, "")
     .replace(/[|\s]/g, "");
   const isUrlOnlyReply = textWithoutQuotesAndUrls.length === 0;
@@ -478,7 +631,7 @@ export function sanitizeSearchCitationsAndUrls(
     .replace(/[ \t]+([，。！？；：、,.!?;:])/g, "$1")
     .replace(/[ \t]{2,}/g, " ")
     .replace(/[ \t]*\|\|\|[ \t]*/g, "|||")
-    .replace(/\u0000WAS_CTRL_(\d+)\u0000/g, (_m, idxStr) => preservedTags[Number(idxStr)] || "")
+    .replace(/\u0000WAS_(?:CTRL|QUOTE)_(\d+)\u0000/g, (_m, idxStr) => preservedTags[Number(idxStr)] || "")
     .trim();
 
   return out;

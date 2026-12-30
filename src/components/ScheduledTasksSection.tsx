@@ -135,6 +135,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [runningId, setRunningId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [savingTask, setSavingTask] = useState(false);
   const [editor, setEditor] = useState<EditorDraft | null>(null);
@@ -145,13 +146,27 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!editorOpen) return;
+    if (!confirmDeleteId) return;
+    const t = window.setTimeout(() => setConfirmDeleteId(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmDeleteId]);
+
+  useEffect(() => {
+    if (!editorOpen && !confirmDeleteId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setEditorOpen(false);
+      if (e.key === "Escape") {
+        if (confirmDeleteId) {
+          setConfirmDeleteId(null);
+          return;
+        }
+        if (editorOpen && !savingTask) {
+          setEditorOpen(false);
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editorOpen]);
+  }, [editorOpen, savingTask, confirmDeleteId]);
 
   const chatOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -329,6 +344,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
 
   const handleDelete = async (task: ScheduledTask) => {
     if (!window.studio || busyId) return;
+    setConfirmDeleteId(null);
     setBusyId(task.id);
     try {
       await window.studio.deleteScheduledTask(task.id);
@@ -723,12 +739,26 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
 
                     <button
                       type="button"
-                      title="删除"
+                      title={confirmDeleteId === task.id ? "再次点击确认删除" : "删除"}
                       disabled={busyId === task.id}
-                      onClick={() => void handleDelete(task)}
-                      className="studio-btn studio-btn-ghost h-7 w-7 p-0 justify-center text-muted hover:text-rose-tone"
+                      onClick={() => {
+                        if (confirmDeleteId === task.id) {
+                          void handleDelete(task);
+                        } else {
+                          setConfirmDeleteId(task.id);
+                        }
+                      }}
+                      className={`studio-btn h-7 justify-center text-[11.5px] ${
+                        confirmDeleteId === task.id
+                          ? "px-2 bg-[var(--rose-soft)] text-rose-tone font-medium"
+                          : "studio-btn-ghost w-7 p-0 text-muted hover:text-rose-tone"
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {confirmDeleteId === task.id ? (
+                        <span>确认?</span>
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
 
                     <button

@@ -54,6 +54,8 @@ import {
   pickPersonaLeakFallback,
   sanitizeInternalToolTerms,
   sanitizeSearchCitationsAndUrls,
+  scanControlDirectives,
+  stripControlDirectives,
 } from "./persona-guard.js";
 import {
   formatActionsPreview,
@@ -432,8 +434,8 @@ export class AgentEngine {
       getConfig: this.getConfig,
       getChatLabel: (threadId) => this.getChatLabel(threadId),
       enqueueThread: (threadId, fn) => this.enqueueThread(threadId, fn),
-      callHarnessForThread: (threadId, block, imagePaths) =>
-        this.callHarnessForThread(threadId, block, imagePaths),
+      callHarnessForThread: (threadId, block, imagePaths, opts) =>
+        this.callHarnessForThread(threadId, block, imagePaths, undefined, undefined, opts),
       parseOutgoingActions: (rawReply, cfgOverride, context) =>
         this.parseOutgoingActions(rawReply, cfgOverride, context),
       sendActions: (threadId, seedId, actions, sendOpts) =>
@@ -1898,13 +1900,25 @@ export class AgentEngine {
     if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
       return [];
     }
-    const cleanedRaw = rawReply
+    const nonMediaControlTags = new Set([
+      "DELEGATE",
+      "CANCEL_SUBAGENT",
+      "SCHEDULE",
+      "SCHEDULE_CANCEL",
+      "CANCEL_SCHEDULE",
+      "MEMORY_PATCH",
+      "REMEMBER",
+      "PET_TIMER",
+      "NO_REPLY",
+    ]);
+    const cleanedRaw = stripControlDirectives(rawReply, nonMediaControlTags)
       .replace(DELEGATE_TAG_REGEX, "")
       .replace(CANCEL_SUBAGENT_TAG_REGEX, "")
       .replace(SCHEDULE_TAG_REGEX, "")
       .replace(CANCEL_SCHEDULE_TAG_REGEX, "")
       .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, "")
       .replace(/\[\[REMEMBER:[^\]]+\]\]/gi, "")
+      .replace(/\[\[PET_TIMER:[^\]]+\]\]/gi, "")
       .replace(/\[\[NO_REPLY\]\]/gi, "")
       .trim();
     if (!cleanedRaw) return [];
@@ -1929,7 +1943,7 @@ export class AgentEngine {
     const segments = cleanedRaw.split(/\s*\|\|\|\s*/);
 
     const actions: OutgoingAction[] = [];
-    const tagRegex = /\[\[(IMAGE|FILE|STICKER|QUOTE):([^\]]+)\]\]/gi;
+    const mediaTagSet = new Set(["IMAGE", "FILE", "STICKER", "QUOTE"]);
 
     for (const seg of segments) {
       const trimmedSeg = seg.trim();
@@ -1940,12 +1954,14 @@ export class AgentEngine {
       let segQuote: SendQuoteTarget | undefined;
       const mediaInSeg: OutgoingAction[] = [];
 
-      for (const match of trimmedSeg.matchAll(tagRegex)) {
-        const matchIdx = match.index ?? 0;
-        textPart += trimmedSeg.slice(lastIdx, matchIdx);
-        lastIdx = matchIdx + match[0].length;
-        const kind = match[1].toLowerCase();
-        const rawVal = match[2].trim();
+      const segDirectives = scanControlDirectives(trimmedSeg).filter((d) =>
+        mediaTagSet.has(d.tag)
+      );
+      for (const dir of segDirectives) {
+        textPart += trimmedSeg.slice(lastIdx, dir.start);
+        lastIdx = dir.end;
+        const kind = dir.tag.toLowerCase();
+        const rawVal = dir.body.trim();
 
         if (kind === "quote") {
           const resolvedQuote = this.resolveQuoteDirective(threadId, rawVal);
@@ -2719,31 +2735,40 @@ export class AgentEngine {
     return cleaned;
   }
 
-  private applyOwnerPetTimerDirectives(
+  private async applyOwnerPetTimerDirectives(
     rawReply: string,
     context: { threadId: string; role: ThreadRole }
-  ): string {
-    const petTimerRe = /\[\[PET_TIMER:\s*([^\]]+?)\s*\]\]/gi;
-    const matches = Array.from(rawReply.matchAll(petTimerRe));
-    if (matches.length === 0) return rawReply;
-    const cleaned = rawReply.replace(petTimerRe, "").trim();
+  ): Promise<string> {
+    const petDirectives = scanControlDirectives(rawReply).filter((d) => d.tag === "PET_TIMER");
+    if (petDirectives.length === 0) return rawReply;
+    const cleaned = stripControlDirectives(rawReply, new Set(["PET_TIMER"])).trim();
     if (context.role !== "owner") return cleaned;
-    for (const m of matches) {
-      const spec = (m[1] || "").trim();
+
+    let finalCommand: { minutes: number; label?: string } | null = null;
+    for (const d of petDirectives) {
+      const spec = d.body.trim();
       if (!spec) continue;
-      if (/^(?:0|cancel|stop|off|取消|关闭)$/i.test(spec)) {
-        void Promise.resolve(this.onPetTimerCommand?.({ minutes: 0 })).catch(() => {});
+      const pipeIdx = spec.indexOf("|");
+      const cmdPart = (pipeIdx >= 0 ? spec.slice(0, pipeIdx) : spec).trim();
+      const labelPart = (pipeIdx >= 0 ? spec.slice(pipeIdx + 1) : "").trim();
+      if (/^(?:0|cancel|stop|off|取消|关闭)$/i.test(cmdPart)) {
+        finalCommand = { minutes: 0 };
         continue;
       }
-      const [minPart, labelPart] = spec.split("|").map((s) => s.trim());
-      const mins = Number(minPart);
+      const mins = Number(cmdPart);
       if (Number.isFinite(mins) && mins > 0) {
-        void Promise.resolve(
-          this.onPetTimerCommand?.({
-            minutes: Math.max(1, Math.min(240, Math.round(mins))),
-            label: labelPart || `${Math.round(mins)} 分钟番茄专注`,
-          })
-        ).catch(() => {});
+        const rounded = Math.max(1, Math.min(240, Math.round(mins)));
+        finalCommand = {
+          minutes: rounded,
+          label: labelPart || `${rounded} 分钟番茄专注`,
+        };
+      }
+    }
+    if (finalCommand) {
+      try {
+        await this.onPetTimerCommand?.(finalCommand);
+      } catch {
+        // ignore pet IPC errors
       }
     }
     return cleaned;
@@ -2869,7 +2894,8 @@ export class AgentEngine {
     messageBlock: string,
     imagePaths: string[] = [],
     isSelfTrigger?: boolean,
-    excludeMessageIds?: string[]
+    excludeMessageIds?: string[],
+    callOpts?: { timeoutMs?: number; skipSessionRetry?: boolean }
   ): Promise<string> {
     const cfg = this.getConfig();
     const selfFlag = isSelfTrigger ?? Boolean(cfg.selfTriggerThreads?.includes(threadId));
@@ -3122,7 +3148,7 @@ export class AgentEngine {
         imagePaths: validImages,
         sandboxMode: ctx.sandboxMode,
         networkAccess: ctx.networkAccess,
-        timeoutMs: cfg.turnTimeoutMs || 300000,
+        timeoutMs: callOpts?.timeoutMs || cfg.turnTimeoutMs || 300000,
         isolateCodingInstructions,
         ...(claudeSystemPromptOverride ? { systemPromptOverride: claudeSystemPromptOverride } : {}),
         signal: turnController.signal,
@@ -3140,7 +3166,7 @@ export class AgentEngine {
           result = await runAttempt(compat.session.sessionId, false, compat.memoryChanged);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes("ABORTED_BY_USER")) {
+          if (msg.includes("ABORTED_BY_USER") || callOpts?.skipSessionRetry) {
             throw err;
           }
           this.emitActivity({
@@ -3318,7 +3344,7 @@ export class AgentEngine {
       role,
     });
 
-    const afterPetTimer = this.applyOwnerPetTimerDirectives(afterCancel, {
+    const afterPetTimer = await this.applyOwnerPetTimerDirectives(afterCancel, {
       threadId,
       role,
     });
@@ -3775,7 +3801,14 @@ export class AgentEngine {
         });
         rawText = pickPersonaLeakFallback(subLeak, originalMessageBlock, rawText);
       }
-      const { cleanedReply } = await this.applyOwnerMemoryDirectives(rawText, { threadId, role });
+      const { cleanedReply: afterMem } = await this.applyOwnerMemoryDirectives(rawText, {
+        threadId,
+        role,
+      });
+      const cleanedReply = await this.applyOwnerPetTimerDirectives(afterMem, {
+        threadId,
+        role,
+      });
 
       if (!cleanedReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(cleanedReply)) {
         this.emitActivity({

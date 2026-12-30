@@ -468,7 +468,12 @@ export interface ScheduledTaskManagerOptions {
   getConfig: () => AgentConfig;
   getChatLabel: (threadId: string) => Promise<string>;
   enqueueThread: <T>(threadId: string, fn: () => Promise<T>) => Promise<T>;
-  callHarnessForThread: (threadId: string, messageBlock: string, imagePaths?: string[]) => Promise<string>;
+  callHarnessForThread: (
+    threadId: string,
+    messageBlock: string,
+    imagePaths?: string[],
+    opts?: { timeoutMs?: number; skipSessionRetry?: boolean }
+  ) => Promise<string>;
   parseOutgoingActions: (
     rawReply: string,
     cfgOverride?: Partial<AgentConfig>,
@@ -498,7 +503,8 @@ export class ScheduledTaskManager {
   private readonly callHarnessForThread: (
     threadId: string,
     messageBlock: string,
-    imagePaths?: string[]
+    imagePaths?: string[],
+    opts?: { timeoutMs?: number; skipSessionRetry?: boolean }
   ) => Promise<string>;
   private readonly parseOutgoingActions: (
     rawReply: string,
@@ -1025,7 +1031,12 @@ export class ScheduledTaskManager {
                   ].join("\n");
 
           try {
-            const rawReply = await this.callHarnessForThread(task.targetThreadId, prompt, []);
+            // Keep scheduled reminder AI polish snappy (45s cap, single attempt, never reset chat session)
+            // so a transient API stall cannot delay a time-critical reminder by 10 minutes.
+            const rawReply = await this.callHarnessForThread(task.targetThreadId, prompt, [], {
+              timeoutMs: 45_000,
+              skipSessionRetry: true,
+            });
             const parsed = this.parseOutgoingActions(rawReply, undefined, {
               threadId: task.targetThreadId,
               role: targetRole,
@@ -1044,10 +1055,17 @@ export class ScheduledTaskManager {
           }
 
           if (actions.length === 0) {
+            const trimmedContent = task.content.trim();
+            const looksConversational =
+              /(?:啦|提醒|记得|别忘|快到|该|出发|准备)/.test(trimmedContent);
             const fallback =
               opts.lateMinutes >= 2
-                ? `不好意思晚了几分钟，提醒一下：${task.content}`
-                : `到点啦，提醒一下：${task.content}`;
+                ? looksConversational
+                  ? `不好意思晚了几分钟，${trimmedContent}`
+                  : `不好意思晚了几分钟，提醒一下：${trimmedContent}`
+                : looksConversational
+                  ? trimmedContent
+                  : `到点啦，提醒一下：${trimmedContent}`;
             actions = [{ kind: "text", text: fallback }];
           }
         }

@@ -78,12 +78,23 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [abortingId, setAbortingId] = useState<string | null>(null);
+  const [confirmAbortId, setConfirmAbortId] = useState<string | null>(null);
   const stepsEndRef = useRef<HTMLDivElement | null>(null);
+  const stepsContainerRef = useRef<HTMLDivElement | null>(null);
+  const isStepsNearBottomRef = useRef(true);
+  const wasOpenRef = useRef(false);
+  const prevInitialThreadIdRef = useRef<string | null | undefined>(undefined);
 
   const allTasks = useMemo(
     () => [...activeSubagents, ...recentSubagents],
     [activeSubagents, recentSubagents],
   );
+
+  useEffect(() => {
+    if (!confirmAbortId) return;
+    const t = window.setTimeout(() => setConfirmAbortId(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmAbortId]);
 
   // Live 1s ticking timer while drawer is open and any task is running
   useEffect(() => {
@@ -94,32 +105,55 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
     return () => window.clearInterval(id);
   }, [open, activeSubagents.length]);
 
-  // Escape to close
+  // Escape to disarm abort confirmation or close drawer
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (confirmAbortId) {
+          setConfirmAbortId(null);
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, confirmAbortId, onClose]);
 
-  // Pick initial task when opening or when selected disappears
+  // Pick initial task when opening, when initialThreadId changes, or when selected disappears
   useEffect(() => {
-    if (!open) return;
-    if (selectedId && allTasks.some((t) => t.id === selectedId)) return;
-    if (initialThreadId) {
-      const matchActive = activeSubagents.find((t) => t.threadId === initialThreadId);
-      if (matchActive) {
-        setSelectedId(matchActive.id);
-        return;
-      }
-      const matchRecent = recentSubagents.find((t) => t.threadId === initialThreadId);
-      if (matchRecent) {
-        setSelectedId(matchRecent.id);
-        return;
-      }
+    const justOpened = open && !wasOpenRef.current;
+    const threadTargetChanged =
+      open && initialThreadId !== prevInitialThreadIdRef.current && Boolean(initialThreadId);
+    wasOpenRef.current = open;
+    prevInitialThreadIdRef.current = initialThreadId;
+
+    if (!open) {
+      setSelectedId(null);
+      setConfirmAbortId(null);
+      return;
     }
+
+    if (justOpened || threadTargetChanged) {
+      isStepsNearBottomRef.current = true;
+      if (initialThreadId) {
+        const matchActive = activeSubagents.find((t) => t.threadId === initialThreadId);
+        if (matchActive) {
+          setSelectedId(matchActive.id);
+          return;
+        }
+        const matchRecent = recentSubagents.find((t) => t.threadId === initialThreadId);
+        if (matchRecent) {
+          setSelectedId(matchRecent.id);
+          return;
+        }
+      }
+      setSelectedId(allTasks[0]?.id ?? null);
+      return;
+    }
+
+    if (selectedId && allTasks.some((t) => t.id === selectedId)) return;
     setSelectedId(allTasks[0]?.id ?? null);
   }, [open, initialThreadId, activeSubagents, recentSubagents, allTasks, selectedId]);
 
@@ -128,15 +162,22 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
     [allTasks, selectedId],
   );
 
-  // Auto-scroll live steps when viewing a running task
+  useEffect(() => {
+    isStepsNearBottomRef.current = true;
+    setConfirmAbortId(null);
+  }, [selected?.id]);
+
+  // Auto-scroll live steps only when user hasn't scrolled up to read earlier steps
   useEffect(() => {
     if (!open || !selected || selected.status !== "running") return;
+    if (!isStepsNearBottomRef.current) return;
     stepsEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [open, selected?.id, selected?.status, selected?.steps?.length]);
 
   if (!open) return null;
 
   const handleAbort = async (id: string) => {
+    setConfirmAbortId(null);
     setAbortingId(id);
     try {
       await onAbortSubagent(id);
@@ -339,7 +380,13 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                           <button
                             type="button"
                             disabled={abortingId === selected.id}
-                            onClick={() => void handleAbort(selected.id)}
+                            onClick={() => {
+                              if (confirmAbortId === selected.id) {
+                                void handleAbort(selected.id);
+                              } else {
+                                setConfirmAbortId(selected.id);
+                              }
+                            }}
                             className="studio-btn h-8 px-2.5 text-[12px] bg-[var(--rose-soft)] text-rose-tone hover:brightness-95"
                           >
                             {abortingId === selected.id ? (
@@ -347,7 +394,9 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                             ) : (
                               <Square className="w-3 h-3 fill-current" />
                             )}
-                            <span>中止任务</span>
+                            <span>
+                              {confirmAbortId === selected.id ? "确认中止?" : "中止任务"}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -377,7 +426,15 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                   </div>
 
                   {/* Execution Steps Timeline */}
-                  <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2.5">
+                  <div
+                    ref={stepsContainerRef}
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      isStepsNearBottomRef.current =
+                        el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                    }}
+                    className="flex-1 overflow-y-auto px-5 py-4 space-y-2.5"
+                  >
                     <div className="text-[12px] font-medium text-muted">
                       实时执行轨迹（{selected.steps?.length || 0} 步）
                     </div>

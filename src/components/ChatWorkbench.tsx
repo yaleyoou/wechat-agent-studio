@@ -157,7 +157,7 @@ interface ChatWorkbenchProps {
   onOpenSubagentDrawer?: (threadId?: string) => void;
   onRefreshChats: () => Promise<void>;
   onMarkChatRead: (threadId: string) => Promise<void>;
-  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
+  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onOpenAuthModal: () => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
@@ -629,6 +629,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const dragDepthRef = useRef<number>(0);
   const lastSeenCommittedSeqRef = useRef<number>(lastCommitted?.seq ?? 0);
   const knownMessageIdsRef = useRef<Set<string>>(new Set());
+  const hasMessageBaselineRef = useRef<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [unreadBelowCount, setUnreadBelowCount] = useState(0);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -1216,7 +1217,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         if (silent) {
           let addedIncoming = 0;
           const known = knownMessageIdsRef.current;
-          const hadBaseline = known.size > 0;
+          const hadBaseline = hasMessageBaselineRef.current;
           for (const m of freshItems) {
             if (!known.has(m.id)) {
               known.add(m.id);
@@ -1225,6 +1226,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               }
             }
           }
+          hasMessageBaselineRef.current = true;
           if (addedIncoming > 0 && !isNearBottomRef.current) {
             setUnreadBelowCount((c) => c + addedIncoming);
           }
@@ -1241,6 +1243,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           const known = new Set<string>();
           for (const m of freshItems) known.add(m.id);
           knownMessageIdsRef.current = known;
+          hasMessageBaselineRef.current = true;
           setMessages(sortMessagesChronological(freshItems));
           setNextCursor(page?.nextCursor ?? null);
         }
@@ -1272,6 +1275,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       });
       if (selectedThreadIdRef.current !== threadId) return;
       const olderItems = Array.isArray(page?.items) ? page.items : [];
+      for (const m of olderItems) {
+        knownMessageIdsRef.current.add(m.id);
+      }
       hasLoadedOlderRef.current = true;
       isNearBottomRef.current = false;
       skipAutoScrollRef.current = true;
@@ -1291,6 +1297,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         if (el) {
           const delta = el.scrollHeight - prevScrollHeight;
           el.scrollTop = prevScrollTop + Math.max(0, delta);
+          const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          isNearBottomRef.current = near;
+          setShowScrollBottom(!near);
+          if (near) setUnreadBelowCount(0);
         }
         requestAnimationFrame(() => {
           skipAutoScrollRef.current = false;
@@ -1683,6 +1693,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     skipAutoScrollRef.current = false;
     isNearBottomRef.current = true;
     knownMessageIdsRef.current = new Set();
+    hasMessageBaselineRef.current = false;
     setShowScrollBottom(false);
     setUnreadBelowCount(0);
     dragDepthRef.current = 0;

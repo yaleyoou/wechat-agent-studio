@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ExternalLink,
@@ -22,7 +22,7 @@ interface StyleDistillerModalProps {
   chats: WeChatChat[];
   agentConfig: AgentConfig;
   onClose: () => void;
-  onApplyMergedMemory: (mergedMemory: string) => Promise<void>;
+  onApplyMergedMemory: (mergedMemory: string) => Promise<boolean | void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -66,21 +66,28 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
     };
   }, [agentConfig.threadRoles, agentConfig.threadAliases, chats]);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    if (!selfNamesInput.trim() && ownerChat?.label) {
-      setSelfNamesInput(ownerChat.label);
+    if (open && !wasOpenRef.current) {
+      setPreviewMarkdown(null);
+      setMergedMemory(null);
+      setStats(null);
+      setMissingPerm(null);
+      setSelfNamesInput((cur) => (cur.trim() ? cur : ownerChat?.label || ""));
     }
-  }, [open, ownerChat, selfNamesInput]);
+    wasOpenRef.current = open;
+  }, [open, ownerChat?.label]);
+
+  const isBusy = scraping || distilling || applying;
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !scraping) onClose();
+      if (e.key === "Escape" && !isBusy) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, scraping]);
+  }, [open, onClose, isBusy]);
 
   if (!open) return null;
 
@@ -135,7 +142,11 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
 
   const handleOpenPermission = async (kind: "screen" | "accessibility") => {
     if (!window.studio?.requestMacPermission) return;
-    await window.studio.requestMacPermission(kind);
+    try {
+      await window.studio.requestMacPermission(kind);
+    } catch (err) {
+      onNotify("error", `打开系统权限设置失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleImportFile = async () => {
@@ -211,19 +222,22 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
 
   const handleApply = async () => {
     if (!previewMarkdown || applying) return;
+    if (!mergedMemory || !mergedMemory.trim()) {
+      onNotify("error", "生成结果为空，请重新提炼后再写入");
+      return;
+    }
     setApplying(true);
     try {
-      if (mergedMemory) {
-        const START = "<!-- STYLE_DISTILL_START -->";
-        const END = "<!-- STYLE_DISTILL_END -->";
-        const sIdx = mergedMemory.indexOf(START);
-        const eIdx = mergedMemory.indexOf(END);
-        const finalMem =
-          sIdx >= 0 && eIdx > sIdx
-            ? `${mergedMemory.slice(0, sIdx)}${START}\n${previewMarkdown.trim()}\n${END}${mergedMemory.slice(eIdx + END.length)}`
-            : mergedMemory;
-        await onApplyMergedMemory(finalMem);
-      }
+      const START = "<!-- STYLE_DISTILL_START -->";
+      const END = "<!-- STYLE_DISTILL_END -->";
+      const sIdx = mergedMemory.indexOf(START);
+      const eIdx = mergedMemory.indexOf(END);
+      const finalMem =
+        sIdx >= 0 && eIdx > sIdx
+          ? `${mergedMemory.slice(0, sIdx)}${START}\n${previewMarkdown.trim()}\n${END}${mergedMemory.slice(eIdx + END.length)}`
+          : mergedMemory;
+      const ok = await onApplyMergedMemory(finalMem);
+      if (ok === false) return;
       onNotify("success", "已将提炼出的聊天风格合并写入全局人设（memory.md），下轮对话立即生效");
       onClose();
     } catch (err) {
@@ -237,7 +251,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
     <div
       className="fixed inset-0 z-50 bg-[var(--bg-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4"
       onMouseDown={(e) => {
-        if (!scraping && e.target === e.currentTarget) onClose();
+        if (!isBusy && e.target === e.currentTarget) onClose();
       }}
     >
       <div
@@ -253,9 +267,9 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
           </div>
           <button
             type="button"
-            disabled={scraping}
+            disabled={isBusy}
             onClick={onClose}
-            className="text-muted hover:text-primary p-1 rounded-md"
+            className="text-muted hover:text-primary p-1 rounded-md disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>

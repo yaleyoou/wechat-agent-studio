@@ -101,10 +101,20 @@ export const NumericInput: React.FC<NumericInputProps> = ({
     }
   };
 
-  // Flush uncommitted edits on unmount (e.g. Esc closing modal or Cmd+1..6 tab switch)
+  // Track Escape key in capture phase so modal cancel (Esc) does NOT auto-commit dirty draft on unmount
+  const cancelledByEscRef = useRef(false);
   useEffect(() => {
+    const onKeyCapture = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        cancelledByEscRef.current = true;
+      } else if (focusedRef.current) {
+        cancelledByEscRef.current = false;
+      }
+    };
+    window.addEventListener("keydown", onKeyCapture, true);
     return () => {
-      if (dirtyRef.current) {
+      window.removeEventListener("keydown", onKeyCapture, true);
+      if (dirtyRef.current && !cancelledByEscRef.current) {
         dirtyRef.current = false;
         const clamped = clampValueStatic(textRef.current);
         if (clamped !== valueRef.current) {

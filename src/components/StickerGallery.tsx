@@ -21,7 +21,7 @@ interface StickerGalleryProps {
   chats: WeChatChat[];
   agentConfig: AgentConfig;
   onSyncStickers: () => Promise<void>;
-  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
+  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -55,7 +55,14 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
   useEffect(() => {
     if (!confirmDeleteId) return;
     const t = window.setTimeout(() => setConfirmDeleteId(null), 3500);
-    return () => window.clearTimeout(t);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setConfirmDeleteId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [confirmDeleteId]);
 
   useEffect(() => {
@@ -233,13 +240,17 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
 
     setImporting(true);
     let importedCount = 0;
+    let skippedNoPath = 0;
     try {
       for (const file of batch) {
         const localPath =
           window.studio.getPathForFile?.(file) ||
           (file as File & { path?: string }).path ||
           "";
-        if (!localPath) continue;
+        if (!localPath) {
+          skippedNoPath += 1;
+          continue;
+        }
         const res = await window.studio.importLocalSticker(localPath);
         if (res.ok) {
           importedCount += 1;
@@ -254,6 +265,8 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
             ? "已导入并自动打标 1 张新表情包"
             : `已连续导入并打标 ${importedCount} 张新表情包`,
         );
+      } else if (skippedNoPath > 0) {
+        onNotify("warn", "暂不支持直接从浏览器网页拖入远程图片，请先保存到本地再拖入");
       }
     } catch (err) {
       onNotify("error", `拖拽导入失败：${err instanceof Error ? err.message : String(err)}`);

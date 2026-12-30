@@ -39,7 +39,7 @@ interface HarnessPanelProps {
   providers: ProviderProfile[];
   harnesses: HarnessDetection[];
   onAfterChange: () => Promise<void>;
-  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
+  onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -313,11 +313,13 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
           ),
       );
 
-      await onUpdateAgentConfig({
+      const ok = await onUpdateAgentConfig({
         threadOverrides: cleanOverrides,
         subagentDefaults: cleanSub,
       });
-      onNotify("success", "分角色与后台 Subagent 模型分流配置已保存");
+      if (ok !== false) {
+        onNotify("success", "分角色与后台 Subagent 模型分流配置已保存");
+      }
     } finally {
       setSavingRouting(false);
     }
@@ -334,6 +336,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   const [savingCardModelId, setSavingCardModelId] = useState<string | null>(null);
   const [activatingId, setActivatingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
 
   // Editor Drawer state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -372,13 +375,27 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   }, [draft.extraSettingsJson]);
 
   useEffect(() => {
-    if (!editorOpen) return;
+    if (!confirmDeleteProviderId) return;
+    const t = window.setTimeout(() => setConfirmDeleteProviderId(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmDeleteProviderId]);
+
+  useEffect(() => {
+    if (!editorOpen && !confirmDeleteProviderId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setEditorOpen(false);
+      if (e.key === "Escape") {
+        if (confirmDeleteProviderId) {
+          setConfirmDeleteProviderId(null);
+          return;
+        }
+        if (editorOpen && !savingDraft) {
+          setEditorOpen(false);
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editorOpen]);
+  }, [editorOpen, savingDraft, confirmDeleteProviderId]);
 
   const handleDetectHarnesses = async () => {
     if (!window.studio) {
@@ -491,7 +508,8 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   };
 
   const handleDeleteProvider = async (provider: ProviderProfile) => {
-    if (!window.studio) return;
+    if (!window.studio || deletingId) return;
+    setConfirmDeleteProviderId(null);
     setDeletingId(provider.id);
     try {
       await window.studio.deleteProvider(provider.id);
@@ -1194,13 +1212,29 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => handleDeleteProvider(provider)}
+                              onClick={() => {
+                                if (confirmDeleteProviderId === provider.id) {
+                                  void handleDeleteProvider(provider);
+                                } else {
+                                  setConfirmDeleteProviderId(provider.id);
+                                }
+                              }}
                               disabled={deletingId === provider.id}
-                              className="studio-btn studio-btn-ghost w-8 h-8 p-0 hover:text-rose-tone"
-                              title="删除配置"
+                              className={`studio-btn h-8 text-[12px] ${
+                                confirmDeleteProviderId === provider.id
+                                  ? "px-2.5 bg-[var(--rose-soft)] text-rose-tone font-medium"
+                                  : "studio-btn-ghost w-8 p-0 hover:text-rose-tone"
+                              }`}
+                              title={
+                                confirmDeleteProviderId === provider.id
+                                  ? "再次点击确认删除该配置"
+                                  : "删除配置"
+                              }
                             >
                               {deletingId === provider.id ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : confirmDeleteProviderId === provider.id ? (
+                                <span>确认?</span>
                               ) : (
                                 <Trash2 className="w-3.5 h-3.5" />
                               )}
@@ -1764,8 +1798,12 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
       {/* Slide-over Provider Editor Drawer */}
       {editorOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]"
-          onClick={() => setEditorOpen(false)}
+          className="fixed inset-0 z-50 flex justify-end bg-[var(--bg-backdrop)] backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (!savingDraft && e.target === e.currentTarget) {
+              setEditorOpen(false);
+            }
+          }}
         >
           <form
             onSubmit={handleSaveDraft}

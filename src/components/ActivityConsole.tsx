@@ -108,6 +108,15 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const diagMenuRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const threadAliases = agentConfig?.threadAliases;
 
@@ -419,72 +428,73 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                       : "hover:bg-[var(--bg-hover)]"
                   }`}
                 >
-                  <div
-                    role={hasExtra ? "button" : undefined}
-                    tabIndex={hasExtra ? 0 : undefined}
-                    onClick={() => hasExtra && toggleExpand(ev.id)}
-                    onKeyDown={(e) => {
-                      if (hasExtra && (e.key === "Enter" || e.key === " ")) {
-                        e.preventDefault();
-                        toggleExpand(ev.id);
-                      }
-                    }}
-                    className={`px-3 py-2 flex items-start gap-3 ${
-                      hasExtra ? "cursor-pointer" : ""
-                    }`}
-                  >
-                    {/* Status dot + expand chevron */}
-                    <span className="w-5 h-5 flex items-center justify-center shrink-0 mt-0.5 gap-1">
-                      {hasExtra ? (
-                        expanded ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-muted" />
+                  <div className="px-3 py-2 flex items-start gap-3">
+                    <div
+                      role={hasExtra ? "button" : undefined}
+                      tabIndex={hasExtra ? 0 : undefined}
+                      onClick={() => hasExtra && toggleExpand(ev.id)}
+                      onKeyDown={(e) => {
+                        if (hasExtra && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          toggleExpand(ev.id);
+                        }
+                      }}
+                      className={`flex-1 min-w-0 flex items-start gap-3 ${
+                        hasExtra ? "cursor-pointer" : ""
+                      }`}
+                    >
+                      {/* Status dot + expand chevron */}
+                      <span className="w-5 h-5 flex items-center justify-center shrink-0 mt-0.5 gap-1">
+                        {hasExtra ? (
+                          expanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-muted" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-faint" />
+                          )
                         ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-faint" />
-                        )
-                      ) : (
-                        <span className="w-3.5" />
-                      )}
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${style.dot}`} />
-                    </span>
-
-                    {/* Timestamp */}
-                    <span className="text-[12px] font-mono tabular-nums text-faint shrink-0 pt-0.5 w-[88px]">
-                      {formatTraceTime(ev.ts)}
-                    </span>
-
-                    {/* Category */}
-                    <span className="text-[12px] text-muted shrink-0 pt-0.5 w-[48px]">
-                      {CATEGORY_LABELS[ev.category] || ev.category}
-                    </span>
-
-                    {/* Title + inline preview */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-baseline gap-2 min-w-0">
-                        {isAlert && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[12px] font-medium shrink-0 ${style.softPill}`}
-                          >
-                            {style.label}
-                          </span>
+                          <span className="w-3.5" />
                         )}
-                        <span className="text-[13px] text-primary break-words">
-                          {ev.title}
-                        </span>
-                      </div>
-                      {!expanded && ev.detail && (
-                        <div className="text-[12px] text-muted truncate mt-0.5">
-                          {ev.detail}
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${style.dot}`} />
+                      </span>
+
+                      {/* Timestamp */}
+                      <span className="text-[12px] font-mono tabular-nums text-faint shrink-0 pt-0.5 w-[88px]">
+                        {formatTraceTime(ev.ts)}
+                      </span>
+
+                      {/* Category */}
+                      <span className="text-[12px] text-muted shrink-0 pt-0.5 w-[48px]">
+                        {CATEGORY_LABELS[ev.category] || ev.category}
+                      </span>
+
+                      {/* Title + inline preview */}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-baseline gap-2 min-w-0">
+                          {isAlert && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[12px] font-medium shrink-0 ${style.softPill}`}
+                            >
+                              {style.label}
+                            </span>
+                          )}
+                          <span className="text-[13px] text-primary break-words">
+                            {ev.title}
+                          </span>
                         </div>
-                      )}
+                        {!expanded && ev.detail && (
+                          <div className="text-[12px] text-muted truncate mt-0.5">
+                            {ev.detail}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Right clean alias badge (clickable to jump straight to that WeChat thread) */}
+                    {/* Right clean alias badge (sibling button — not nested inside interactive role="button") */}
                     {alias &&
                       (onJumpToThread && ev.threadId ? (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             if (ev.threadId) onJumpToThread(ev.threadId);
                           }}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-2 hover:bg-[var(--accent-soft)] text-[12px] text-secondary hover:text-accent shrink-0 max-w-[152px] transition-colors"
@@ -519,7 +529,7 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.stopPropagation();
                             const payload = [
                               `[${ev.ts}] [${ev.level.toUpperCase()}] [${ev.category}] ${ev.title}`,
@@ -528,11 +538,22 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                             ]
                               .filter(Boolean)
                               .join("\n");
-                            void navigator.clipboard?.writeText(payload);
-                            setCopiedId(ev.id);
-                            window.setTimeout(() => {
-                              setCopiedId((cur) => (cur === ev.id ? null : cur));
-                            }, 1600);
+                            try {
+                              if (!navigator.clipboard?.writeText) {
+                                throw new Error("剪贴板不可用");
+                              }
+                              await navigator.clipboard.writeText(payload);
+                              setCopiedId(ev.id);
+                              if (copyTimerRef.current !== null) {
+                                window.clearTimeout(copyTimerRef.current);
+                              }
+                              copyTimerRef.current = window.setTimeout(() => {
+                                copyTimerRef.current = null;
+                                setCopiedId((cur) => (cur === ev.id ? null : cur));
+                              }, 1600);
+                            } catch {
+                              onNotify?.("error", "复制日志详情失败");
+                            }
                           }}
                           className="studio-btn studio-btn-ghost h-7 px-2 text-[11.5px] text-muted hover:text-primary"
                           title="复制本条日志详情"
