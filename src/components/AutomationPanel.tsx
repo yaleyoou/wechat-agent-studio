@@ -33,6 +33,7 @@ import type {
   MacPermissionsStatus,
   ScheduledTask,
   ScheduledTasksConfig,
+  SubagentLimitsConfig,
   ThreadRole,
   WeChatChat,
   WeChatMoment,
@@ -58,6 +59,15 @@ const DEFAULT_HUMAN_REALISM: HumanRealismConfig = {
   sleepMode: "groggy",
   dynamicStateEnabled: true,
   antiTuringTestGuard: true,
+};
+
+const DEFAULT_SUBAGENT_LIMITS: SubagentLimitsConfig = {
+  ownerMaxPerThread: 6,
+  friendMaxPerThread: 2,
+  friendMaxTotal: 3,
+  globalMaxTotal: 12,
+  friendTimeoutMinutes: 10,
+  friendDailyLimit: 10,
 };
 
 const IMAGE_MODEL_PRESETS = [
@@ -951,12 +961,144 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   checked={draft.groupRequireMention}
                   onChange={(v) => setDraft({ ...draft, groupRequireMention: v })}
                 />
-                <SwitchRow
-                  title="后台 Subagent 异步执行重任务"
-                  desc="画图、写代码或深搜时先回复稍等，后台完成后回传"
-                  checked={draft.subagentEnabled !== false}
-                  onChange={(v) => setDraft({ ...draft, subagentEnabled: v })}
-                />
+                <div className="py-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-medium text-primary">
+                        后台 Subagent 异步执行重任务
+                      </div>
+                      <div className="text-[12.5px] text-muted mt-0.5">
+                        Owner 无超时且独享高并发；好友按独立配额与安全超时隔离，防止挤占或刷额度
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={draft.subagentEnabled !== false}
+                      onClick={() =>
+                        setDraft({ ...draft, subagentEnabled: draft.subagentEnabled === false })
+                      }
+                      className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                        draft.subagentEnabled !== false ? "bg-emerald-500" : "bg-surface-3"
+                      }`}
+                    >
+                      <span
+                        className={`block w-4 h-4 rounded-full bg-white shadow transform transition-transform ${
+                          draft.subagentEnabled !== false ? "translate-x-[18px]" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {draft.subagentEnabled !== false &&
+                    (() => {
+                      const lim: SubagentLimitsConfig = {
+                        ...DEFAULT_SUBAGENT_LIMITS,
+                        ...(draft.subagentLimits || {}),
+                      };
+                      const patchLim = (patch: Partial<SubagentLimitsConfig>) =>
+                        setDraft({
+                          ...draft,
+                          subagentLimits: { ...lim, ...patch },
+                        });
+                      return (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 text-[12px] text-muted">
+                          <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
+                            <span>好友单会话并发</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={lim.friendMaxTotal}
+                              value={lim.friendMaxPerThread}
+                              onChange={(e) =>
+                                patchLim({
+                                  friendMaxPerThread: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
+                            <span>好友全局上限</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={lim.globalMaxTotal}
+                              value={lim.friendMaxTotal}
+                              onChange={(e) =>
+                                patchLim({
+                                  friendMaxTotal: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
+                            <span>好友超时(分)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={180}
+                              title="0 表示不限超时"
+                              value={lim.friendTimeoutMinutes}
+                              onChange={(e) =>
+                                patchLim({
+                                  friendTimeoutMinutes: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
+                            <span>好友日限次</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={200}
+                              title="0 表示不限次数"
+                              value={lim.friendDailyLimit}
+                              onChange={(e) =>
+                                patchLim({
+                                  friendDailyLimit: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
+                            <span>Owner 单会话</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={lim.globalMaxTotal}
+                              value={lim.ownerMaxPerThread}
+                              onChange={(e) =>
+                                patchLim({
+                                  ownerMaxPerThread: Math.max(1, Number(e.target.value) || 1),
+                                })
+                              }
+                              className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-2/60">
+                            <span>全局总上限</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={32}
+                              value={lim.globalMaxTotal}
+                              onChange={(e) =>
+                                patchLim({
+                                  globalMaxTotal: Math.max(1, Number(e.target.value) || 1),
+                                })
+                              }
+                              className="studio-input w-14 h-7 px-2 text-right font-mono text-[12px]"
+                            />
+                          </label>
+                        </div>
+                      );
+                    })()}
+                </div>
               </section>
 
               {/* Human Realism & Anti-Turing-Test Card */}

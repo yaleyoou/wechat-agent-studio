@@ -13,6 +13,7 @@ import type {
   ScheduledTasksConfig,
   StickerEntry,
   StickersConfig,
+  SubagentLimitsConfig,
   ThreadModelOverride,
   ThreadRole,
 } from "../../shared/types.js";
@@ -373,6 +374,15 @@ export function createDefaultAgentConfig(): AgentConfig {
     missedGraceMinutes: 15,
   };
 
+  const subagentLimits: SubagentLimitsConfig = {
+    ownerMaxPerThread: 6,
+    friendMaxPerThread: 2,
+    friendMaxTotal: 3,
+    globalMaxTotal: 12,
+    friendTimeoutMinutes: 10,
+    friendDailyLimit: 10,
+  };
+
   return {
     autoReplyEnabled: false,
     dryRun: false,
@@ -414,6 +424,7 @@ export function createDefaultAgentConfig(): AgentConfig {
     turnTimeoutMs: 300000,
     subagentEnabled: true,
     subagentDefaults: {},
+    subagentLimits,
     slowAckDelayMs: 25000,
     keepSessionMemory: true,
     markChatRead: false,
@@ -907,6 +918,57 @@ export class AppStore {
             Number.isFinite(patch.scheduledTasks.missedGraceMinutes)
               ? Math.max(1, Math.min(180, Math.floor(patch.scheduledTasks.missedGraceMinutes)))
               : baseSch.missedGraceMinutes,
+        };
+      })(),
+      subagentLimits: (() => {
+        const baseLim: SubagentLimitsConfig = base.subagentLimits ?? {
+          ownerMaxPerThread: 6,
+          friendMaxPerThread: 2,
+          friendMaxTotal: 3,
+          globalMaxTotal: 12,
+          friendTimeoutMinutes: 10,
+          friendDailyLimit: 10,
+        };
+        const clampInt = (raw: unknown, fallback: number, min: number, max: number): number =>
+          typeof raw === "number" && Number.isFinite(raw)
+            ? Math.max(min, Math.min(max, Math.floor(raw)))
+            : fallback;
+        const globalMaxTotal = clampInt(patch.subagentLimits?.globalMaxTotal, baseLim.globalMaxTotal, 1, 32);
+        const ownerMaxPerThread = clampInt(
+          patch.subagentLimits?.ownerMaxPerThread,
+          baseLim.ownerMaxPerThread,
+          1,
+          globalMaxTotal
+        );
+        const friendMaxTotal = clampInt(
+          patch.subagentLimits?.friendMaxTotal,
+          baseLim.friendMaxTotal,
+          0,
+          globalMaxTotal
+        );
+        const friendMaxPerThread = clampInt(
+          patch.subagentLimits?.friendMaxPerThread,
+          baseLim.friendMaxPerThread,
+          0,
+          Math.max(0, friendMaxTotal)
+        );
+        return {
+          ownerMaxPerThread,
+          friendMaxPerThread,
+          friendMaxTotal,
+          globalMaxTotal,
+          friendTimeoutMinutes: clampInt(
+            patch.subagentLimits?.friendTimeoutMinutes,
+            baseLim.friendTimeoutMinutes,
+            0,
+            180
+          ),
+          friendDailyLimit: clampInt(
+            patch.subagentLimits?.friendDailyLimit,
+            baseLim.friendDailyLimit,
+            0,
+            200
+          ),
         };
       })(),
     };

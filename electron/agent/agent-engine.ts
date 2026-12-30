@@ -17,6 +17,7 @@ import type {
   ScheduledTask,
   SendQuoteTarget,
   StickerEntry,
+  SubagentLimitsConfig,
   SubagentStepEvent,
   ThreadMemoryEpisode,
   ThreadMemoryRecord,
@@ -147,8 +148,14 @@ interface ParsedDelegateTask {
   model?: string;
 }
 
-const MAX_SUBAGENTS_PER_THREAD = 6;
-const MAX_SUBAGENTS_TOTAL = 12;
+const DEFAULT_SUBAGENT_LIMITS: SubagentLimitsConfig = {
+  ownerMaxPerThread: 6,
+  friendMaxPerThread: 2,
+  friendMaxTotal: 3,
+  globalMaxTotal: 12,
+  friendTimeoutMinutes: 10,
+  friendDailyLimit: 10,
+};
 const MAX_RECENT_SUBAGENTS = 15;
 const MAX_STEPS_PER_SUBAGENT = 50;
 const DELEGATE_TAG_REGEX = /\[\[DELEGATE(?:\(([^)]*)\))?:([\s\S]*?)\]\]/gi;
@@ -275,7 +282,9 @@ export class AgentEngine {
   private readonly cursorFile: string;
   private readonly processedFile: string;
   private readonly msgRefsFile: string;
+  private readonly friendSubagentDailyFile: string;
   private readonly msgRefStore: Record<string, ThreadMsgRefBucket>;
+  private readonly friendSubagentDaily: Record<string, Record<string, number>>;
   private readonly getConfig: () => AgentConfig;
   private readonly onActivity?: (event: ActivityEvent) => void;
   private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
@@ -331,9 +340,18 @@ export class AgentEngine {
     this.cursorFile = path.join(this.stateDir, "cursor.txt");
     this.processedFile = path.join(this.stateDir, "processed.json");
     this.msgRefsFile = path.join(this.stateDir, "msg-refs.json");
+    this.friendSubagentDailyFile = path.join(this.stateDir, "friend-subagent-daily.json");
     const loadedRefs = loadJsonFile<Record<string, ThreadMsgRefBucket>>(this.msgRefsFile, {});
     this.msgRefStore =
       loadedRefs && typeof loadedRefs === "object" && !Array.isArray(loadedRefs) ? loadedRefs : {};
+    const loadedDaily = loadJsonFile<Record<string, Record<string, number>>>(
+      this.friendSubagentDailyFile,
+      {}
+    );
+    this.friendSubagentDaily =
+      loadedDaily && typeof loadedDaily === "object" && !Array.isArray(loadedDaily)
+        ? loadedDaily
+        : {};
     this.getConfig = opts.getConfig;
     this.onActivity = opts.onActivity;
     this.onStateChanged = opts.onStateChanged;
@@ -2031,14 +2049,35 @@ export class AgentEngine {
     }
 
     if (role === "friend") {
+      const limits = this.getSubagentLimits(this.getConfig());
       const ownRunning = Array.from(this.activeSubagents.values()).filter(
         (s) => s.threadId === threadId
       );
-      if (ownRunning.length === 0) return "";
-      const summary = ownRunning
-        .map((s) => `「${s.task.slice(0, 40)}」(已弄了${formatElapsedDuration(now - s.startedAt)})`)
-        .join("、");
-      return `[你手里正在帮对方处理的事项（共 ${ownRunning.length} 件，对外严禁提“后台/Subagent/模型”）：${summary}]`;
+      const todayUsed = this.getFriendSubagentDailyCount(threadId);
+      const atDailyCap = limits.friendDailyLimit > 0 && todayUsed >= limits.friendDailyLimit;
+      const atConcCap =
+        limits.friendMaxPerThread <= 0 || ownRunning.length >= limits.friendMaxPerThread;
+
+      if (ownRunning.length === 0 && !atDailyCap && !atConcCap) return "";
+      const notes: string[] = [];
+      if (ownRunning.length > 0) {
+        const summary = ownRunning
+          .map((s) => `「${s.task.slice(0, 40)}」(已弄了${formatElapsedDuration(now - s.startedAt)})`)
+          .join("、");
+        notes.push(
+          `你手里正在帮对方处理的事项（共 ${ownRunning.length}/${limits.friendMaxPerThread} 件，对外严禁提“后台/Subagent/模型”）：${summary}`
+        );
+      }
+      if (atDailyCap) {
+        notes.push(
+          "今天已经帮对方干了不少耗时活，别再答应新重活也不要输出 [[DELEGATE:...]]，用真人口吻笑着说今天太累改天再弄"
+        );
+      } else if (atConcCap) {
+        notes.push(
+          "你手里已经同时排满，不要再输出 [[DELEGATE:...]]，若对方又塞新重活直接用真人口吻说等手里这俩弄完再帮看"
+        );
+      }
+      return `[${notes.join("；")}]`;
     }
 
     return "";
@@ -2367,11 +2406,12 @@ export class AgentEngine {
     onDone: (outcome: { ok: boolean; summary: string }) => void
   ): Promise<{ ok: boolean; summary?: string; error?: string }> {
     const cfg = this.getConfig();
+    const limits = this.getSubagentLimits(cfg);
     if (cfg.subagentEnabled === false) {
       return { ok: false, error: "后台 Subagent 功能当前已关闭" };
     }
-    if (this.activeSubagents.size >= MAX_SUBAGENTS_TOTAL) {
-      return { ok: false, error: `后台 Subagent 全局并发已达上限 (${MAX_SUBAGENTS_TOTAL})` };
+    if (this.activeSubagents.size >= limits.globalMaxTotal) {
+      return { ok: false, error: `后台 Subagent 全局并发已达上限 (${limits.globalMaxTotal})` };
     }
     const peerLabel = task.targetLabel || (await this.getChatLabel(task.targetThreadId));
     const targetRole = resolveThreadRole(cfg, task.targetThreadId, false);
@@ -2979,13 +3019,16 @@ export class AgentEngine {
       role,
     });
 
-    const { cleanedReply, dispatchedTasks } = await this.extractAndDispatchSubagents(afterSchedule, {
-      threadId,
-      role,
-      isSelfTrigger: selfFlag,
-      originalMessageBlock: messageBlock,
-      imagePaths: validImages,
-    });
+    const { cleanedReply, dispatchedTasks, blockedReason } = await this.extractAndDispatchSubagents(
+      afterSchedule,
+      {
+        threadId,
+        role,
+        isSelfTrigger: selfFlag,
+        originalMessageBlock: messageBlock,
+        imagePaths: validImages,
+      }
+    );
 
     if (cfg.keepSessionMemory && result.sessionId) {
       const nextThreadMemText = perPersonEnabled
@@ -3036,7 +3079,45 @@ export class AgentEngine {
       const ackPool = ["行 等我一会儿 弄完发你", "好嘞 稍等下 弄好发你", "收到 我先搞着 好了给你"];
       return ackPool[Math.floor(Math.random() * ackPool.length)];
     }
+    if (!cleanedReply && blockedReason && role === "friend") {
+      return blockedReason === "daily"
+        ? "今天折腾够累了 明天再帮你弄吧😂"
+        : "我手里那俩还没弄完呢 等搞完再帮你看";
+    }
     return cleanedReply;
+  }
+
+  private getSubagentLimits(cfg: AgentConfig): SubagentLimitsConfig {
+    const raw = cfg.subagentLimits;
+    return {
+      ownerMaxPerThread: raw?.ownerMaxPerThread ?? DEFAULT_SUBAGENT_LIMITS.ownerMaxPerThread,
+      friendMaxPerThread: raw?.friendMaxPerThread ?? DEFAULT_SUBAGENT_LIMITS.friendMaxPerThread,
+      friendMaxTotal: raw?.friendMaxTotal ?? DEFAULT_SUBAGENT_LIMITS.friendMaxTotal,
+      globalMaxTotal: raw?.globalMaxTotal ?? DEFAULT_SUBAGENT_LIMITS.globalMaxTotal,
+      friendTimeoutMinutes: raw?.friendTimeoutMinutes ?? DEFAULT_SUBAGENT_LIMITS.friendTimeoutMinutes,
+      friendDailyLimit: raw?.friendDailyLimit ?? DEFAULT_SUBAGENT_LIMITS.friendDailyLimit,
+    };
+  }
+
+  private getFriendSubagentDailyCount(threadId: string): number {
+    const dateKey = getBeijingParts().dateKey;
+    return Number(this.friendSubagentDaily[dateKey]?.[threadId] || 0);
+  }
+
+  private recordFriendSubagentDaily(threadId: string): number {
+    const dateKey = getBeijingParts().dateKey;
+    const bucket = this.friendSubagentDaily[dateKey] || {};
+    const next = Number(bucket[threadId] || 0) + 1;
+    bucket[threadId] = next;
+    this.friendSubagentDaily[dateKey] = bucket;
+    const keys = Object.keys(this.friendSubagentDaily).sort();
+    if (keys.length > 7) {
+      for (const oldKey of keys.slice(0, keys.length - 7)) {
+        delete this.friendSubagentDaily[oldKey];
+      }
+    }
+    saveJsonAtomic(this.friendSubagentDailyFile, this.friendSubagentDaily).catch(() => {});
+    return next;
   }
 
   private pushSubagentNote(threadId: string, note: string): void {
@@ -3055,7 +3136,11 @@ export class AgentEngine {
       originalMessageBlock: string;
       imagePaths: string[];
     }
-  ): Promise<{ cleanedReply: string; dispatchedTasks: string[] }> {
+  ): Promise<{
+    cleanedReply: string;
+    dispatchedTasks: string[];
+    blockedReason?: "concurrency" | "daily";
+  }> {
     const parsedTasks: ParsedDelegateTask[] = [];
     for (const match of rawReply.matchAll(DELEGATE_TAG_REGEX)) {
       const spec = parseDelegateSpec(match[1]);
@@ -3090,27 +3175,64 @@ export class AgentEngine {
       return { cleanedReply, dispatchedTasks: [] };
     }
 
+    const limits = this.getSubagentLimits(cfg);
     const peerLabel = await this.getChatLabel(context.threadId);
     const dispatchedTasks: string[] = [];
+    let blockedReason: "concurrency" | "daily" | undefined;
 
     for (const item of parsedTasks) {
-      const perThreadCount = Array.from(this.activeSubagents.values()).filter(
-        (s) => s.threadId === context.threadId
-      ).length;
-      if (
-        perThreadCount >= MAX_SUBAGENTS_PER_THREAD ||
-        this.activeSubagents.size >= MAX_SUBAGENTS_TOTAL
-      ) {
-        this.emitActivity({
-          level: "warn",
-          category: "harness",
-          title: "后台 Subagent 并发已达上限，跳过多余派发",
-          detail: `当前本会话 ${perThreadCount}/${MAX_SUBAGENTS_PER_THREAD}，全局 ${this.activeSubagents.size}/${MAX_SUBAGENTS_TOTAL}：${item.task.slice(0, 80)}`,
-          threadId: context.threadId,
-          meta: { role: context.role },
-        });
-        continue;
+      const runningAll = Array.from(this.activeSubagents.values());
+      const perThreadCount = runningAll.filter((s) => s.threadId === context.threadId).length;
+      const totalCount = runningAll.length;
+
+      if (context.role === "friend") {
+        const friendTotalCount = runningAll.filter((s) => s.role === "friend").length;
+        const todayUsed = this.getFriendSubagentDailyCount(context.threadId);
+        if (limits.friendDailyLimit > 0 && todayUsed >= limits.friendDailyLimit) {
+          blockedReason = "daily";
+          this.emitActivity({
+            level: "warn",
+            category: "harness",
+            title: `好友后台 Subagent 已达今日上限 (${todayUsed}/${limits.friendDailyLimit})，已跳过派发`,
+            detail: `${peerLabel}：${item.task.slice(0, 80)}`,
+            threadId: context.threadId,
+            meta: { role: context.role, todayUsed, dailyLimit: limits.friendDailyLimit },
+          });
+          continue;
+        }
+        if (
+          limits.friendMaxPerThread <= 0 ||
+          perThreadCount >= limits.friendMaxPerThread ||
+          friendTotalCount >= limits.friendMaxTotal ||
+          totalCount >= limits.globalMaxTotal
+        ) {
+          blockedReason = "concurrency";
+          this.emitActivity({
+            level: "warn",
+            category: "harness",
+            title: "好友后台 Subagent 并发已达上限，跳过多余派发",
+            detail: `${peerLabel} 本会话 ${perThreadCount}/${limits.friendMaxPerThread}，好友池 ${friendTotalCount}/${limits.friendMaxTotal}，全局 ${totalCount}/${limits.globalMaxTotal}：${item.task.slice(0, 80)}`,
+            threadId: context.threadId,
+            meta: { role: context.role },
+          });
+          continue;
+        }
+        this.recordFriendSubagentDaily(context.threadId);
+      } else {
+        if (perThreadCount >= limits.ownerMaxPerThread || totalCount >= limits.globalMaxTotal) {
+          blockedReason = "concurrency";
+          this.emitActivity({
+            level: "warn",
+            category: "harness",
+            title: "后台 Subagent 并发已达上限，跳过多余派发",
+            detail: `当前本会话 ${perThreadCount}/${limits.ownerMaxPerThread}，全局 ${totalCount}/${limits.globalMaxTotal}：${item.task.slice(0, 80)}`,
+            threadId: context.threadId,
+            meta: { role: context.role },
+          });
+          continue;
+        }
       }
+
       dispatchedTasks.push(item.task);
       void this.spawnSubagentTask({
         threadId: context.threadId,
@@ -3125,7 +3247,11 @@ export class AgentEngine {
       });
     }
 
-    return { cleanedReply, dispatchedTasks };
+    return {
+      cleanedReply,
+      dispatchedTasks,
+      ...(blockedReason ? { blockedReason } : {}),
+    };
   }
 
   private async spawnSubagentTask(params: {
@@ -3280,6 +3406,13 @@ export class AgentEngine {
               "把委派任务彻底做完后直接用真人口吻自然交差，严禁提工具名、脚本名、Subagent 或后台；如有成品图片或文件附带 [[IMAGE:<绝对路径>]] 或 [[FILE:<绝对路径>]]。",
             ].join("\n\n")
           : undefined;
+      const subLimits = this.getSubagentLimits(cfg);
+      const subagentTimeoutMs =
+        role === "owner"
+          ? 0
+          : subLimits.friendTimeoutMinutes > 0
+            ? subLimits.friendTimeoutMinutes * 60_000
+            : 0;
       const result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
         workspaceDir: ctx.runWorkspaceDir,
         prompt: subagentPrompt,
@@ -3287,7 +3420,7 @@ export class AgentEngine {
         imagePaths: validImages,
         sandboxMode: ctx.sandboxMode,
         networkAccess: ctx.networkAccess,
-        timeoutMs: 0, // Background subagents run without hard timeout until done or manually cancelled
+        timeoutMs: subagentTimeoutMs, // Owner unlimited; Friend bounded by friendTimeoutMinutes
         isolateCodingInstructions: role !== "owner",
         ...(subClaudeSystemPrompt ? { systemPromptOverride: subClaudeSystemPrompt } : {}),
         signal: controller.signal,

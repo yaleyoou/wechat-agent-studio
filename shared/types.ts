@@ -404,6 +404,21 @@ export interface ScheduledTasksConfig {
   missedGraceMinutes: number;
 }
 
+export interface SubagentLimitsConfig {
+  /** Max concurrent Subagents per Owner thread (default 6) */
+  ownerMaxPerThread: number;
+  /** Max concurrent Subagents per Friend thread (default 2) */
+  friendMaxPerThread: number;
+  /** Max total concurrent Subagents across all Friend threads combined (default 3) */
+  friendMaxTotal: number;
+  /** Global max concurrent Subagents across all roles (default 12) */
+  globalMaxTotal: number;
+  /** Safety timeout in minutes for Friend Subagents; 0 = unlimited (default 10; Owner is always unlimited) */
+  friendTimeoutMinutes: number;
+  /** Daily Subagent quota per Friend thread; 0 = unlimited (default 10) */
+  friendDailyLimit: number;
+}
+
 export interface ConsolidateMemoryResult {
   ok: boolean;
   threadId: string;
@@ -439,6 +454,7 @@ export interface AgentConfig {
   openAtLogin?: boolean;
   subagentEnabled?: boolean;
   subagentDefaults?: ThreadModelOverride;
+  subagentLimits?: SubagentLimitsConfig;
   slowAckDelayMs?: number;
   groupRequireMention: boolean;
   directTriggerPrefix: string;
