@@ -628,23 +628,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const dragDepthRef = useRef<number>(0);
   const lastSeenCommittedSeqRef = useRef<number>(lastCommitted?.seq ?? 0);
-  const seenCommittedIdsRef = useRef<Set<string>>(new Set());
+  const knownMessageIdsRef = useRef<Set<string>>(new Set());
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [unreadBelowCount, setUnreadBelowCount] = useState(0);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
-
-  const rememberCommittedId = useCallback((msgId?: string | null) => {
-    const clean = (msgId || "").trim();
-    if (!clean) return false;
-    const set = seenCommittedIdsRef.current;
-    if (set.has(clean)) return true;
-    set.add(clean);
-    if (set.size > 400) {
-      const first = set.values().next().value;
-      if (first) set.delete(first);
-    }
-    return false;
-  }, []);
 
   const activeAccount =
     accounts.find((a) => a.id === hubStatus.activeAccountId) ||
@@ -1227,6 +1214,20 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         if (loadReqIdRef.current !== reqId) return;
         const freshItems = Array.isArray(page?.items) ? page.items : [];
         if (silent) {
+          let addedIncoming = 0;
+          const known = knownMessageIdsRef.current;
+          const hadBaseline = known.size > 0;
+          for (const m of freshItems) {
+            if (!known.has(m.id)) {
+              known.add(m.id);
+              if (hadBaseline && m.direction === "incoming") {
+                addedIncoming += 1;
+              }
+            }
+          }
+          if (addedIncoming > 0 && !isNearBottomRef.current) {
+            setUnreadBelowCount((c) => c + addedIncoming);
+          }
           setMessages((prev) => {
             const map = new Map<string, WeChatMessage>();
             for (const m of prev) map.set(m.id, m);
@@ -1237,6 +1238,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             setNextCursor(page?.nextCursor ?? null);
           }
         } else {
+          const known = new Set<string>();
+          for (const m of freshItems) known.add(m.id);
+          knownMessageIdsRef.current = known;
           setMessages(sortMessagesChronological(freshItems));
           setNextCursor(page?.nextCursor ?? null);
         }
@@ -1678,6 +1682,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     hasLoadedOlderRef.current = false;
     skipAutoScrollRef.current = false;
     isNearBottomRef.current = true;
+    knownMessageIdsRef.current = new Set();
     setShowScrollBottom(false);
     setUnreadBelowCount(0);
     dragDepthRef.current = 0;
@@ -1695,17 +1700,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     const isNewSeq = lastCommitted.seq !== lastSeenCommittedSeqRef.current;
     lastSeenCommittedSeqRef.current = lastCommitted.seq;
     if (!isNewSeq) return;
-    const alreadySeenId = rememberCommittedId(lastCommitted.messageId);
     if (lastCommitted.threadId === selectedThreadId) {
-      if (!alreadySeenId && !isNearBottomRef.current) {
-        setUnreadBelowCount((c) => c + 1);
-      }
       loadMessages(selectedThreadId, true);
       if (isVisible && document.visibilityState === "visible" && document.hasFocus()) {
         void onMarkChatRead(selectedThreadId);
       }
     }
-  }, [lastCommitted, selectedThreadId, isVisible, loadMessages, onMarkChatRead, rememberCommittedId]);
+  }, [lastCommitted, selectedThreadId, isVisible, loadMessages, onMarkChatRead]);
 
   // Auto-unhide a previously deleted chat box as soon as a live message arrives for it
   useEffect(() => {
@@ -1992,7 +1993,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         : undefined;
       const res = await window.studio.sendText(targetThreadId, text, quotePayload);
       if (res.ok) {
-        rememberCommittedId(res.id);
         threadDraftsRef.current.delete(targetThreadId);
         if (selectedThreadIdRef.current === targetThreadId) {
           if (overrideText === undefined) setComposerText("");
@@ -2031,7 +2031,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       const res = await window.studio.sendImageFile(selectedChat.id, undefined, quotePayload);
       if (res.canceled) return;
       if (res.ok) {
-        rememberCommittedId(res.id);
         setReplyQuote(null);
         isNearBottomRef.current = true;
         setShowScrollBottom(false);
@@ -2061,7 +2060,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       const res = await window.studio.sendAttachmentFile(selectedChat.id);
       if (res.canceled) return;
       if (res.ok) {
-        rememberCommittedId(res.id);
         isNearBottomRef.current = true;
         setShowScrollBottom(false);
         setUnreadBelowCount(0);
@@ -2090,7 +2088,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     try {
       const res = await window.studio.sendSticker(selectedChat.id, sticker.id);
       if (res.ok) {
-        rememberCommittedId(res.id);
         isNearBottomRef.current = true;
         setShowScrollBottom(false);
         setUnreadBelowCount(0);
@@ -2249,7 +2246,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             !usedQuote ? quotePayload : undefined,
           );
           if (res.ok) {
-            rememberCommittedId(res.id);
             sentCount += 1;
             usedQuote = true;
           } else if (!res.canceled) {
@@ -2258,7 +2254,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         } else {
           const res = await window.studio.sendAttachmentFile(targetThreadId, localPath);
           if (res.ok) {
-            rememberCommittedId(res.id);
             sentCount += 1;
           } else if (!res.canceled) {
             onNotify("error", res.error || `发送文件「${file.name}」失败`);
@@ -2335,7 +2330,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         quotePayload,
       );
       if (res.ok) {
-        rememberCommittedId(res.id);
         setPendingPasteImage(null);
         setReplyQuote(null);
         isNearBottomRef.current = true;

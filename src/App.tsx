@@ -732,8 +732,9 @@ export default function App() {
     window.studio?.setDockBadge?.(unreadTotal);
   }, [unreadTotal]);
 
-  // Report active tab & thread so main process avoids redundant alerts for the chat already in view
+  // Report active tab & thread once initial boot completes so main process flushes queued nav pushes cleanly
   useEffect(() => {
+    if (booting) return;
     window.studio?.reportActiveView?.({
       tab: activeTab,
       threadId: activeTab === "chat" ? activeThreadId : null,
@@ -741,7 +742,7 @@ export default function App() {
     if (activeTab === "chat" && activeThreadId) {
       setIncomingPopups((prev) => prev.filter((p) => p.threadId !== activeThreadId));
     }
-  }, [activeTab, activeThreadId]);
+  }, [booting, activeTab, activeThreadId]);
 
   const handleOpenIncomingPopup = useCallback((item: IncomingBannerItem) => {
     setIncomingPopups((prev) => prev.filter((p) => p.id !== item.id));
@@ -1027,6 +1028,11 @@ export default function App() {
                     agentConfig={snapshot.agentConfig}
                     onNotify={notify}
                     onClearView={handleClearLogView}
+                    onJumpToThread={(tid) => {
+                      navigateSeqRef.current += 1;
+                      setActiveTab("chat");
+                      setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
+                    }}
                   />
                 )}
               </Suspense>

@@ -807,7 +807,9 @@ export interface StudioApi {
     stickerId: string,
     patch: { meaning?: string; tags?: string[] }
   ) => Promise<StickerEntry[]>;
-  importLocalSticker: () => Promise<{
+  importLocalSticker: (
+    filePath?: string
+  ) => Promise<{
     ok: boolean;
     sticker?: StickerEntry;
     canceled?: boolean;

@@ -323,6 +323,11 @@ export class HubManager implements IHubManager {
   }
 
   async start(): Promise<HubStatus> {
+    if (this.autoRestartTimer) {
+      clearTimeout(this.autoRestartTimer);
+      this.autoRestartTimer = null;
+    }
+    this.consecutiveCrashes = 0;
     return this.enqueue(() => this.startInternal());
   }
 
@@ -584,7 +589,7 @@ export class HubManager implements IHubManager {
     this.autoRestartTimer = setTimeout(() => {
       this.autoRestartTimer = null;
       if (this.stopping || this.store.getHubConfig().mode !== "embedded") return;
-      void this.start().catch((err) => {
+      void this.enqueue(() => this.startInternal()).catch((err) => {
         this.onLog?.(
           "warn",
           "自动拉起内置微信 Hub 失败",

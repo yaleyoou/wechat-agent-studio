@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
+  ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   FolderOpen,
   Loader2,
@@ -18,6 +21,7 @@ interface ActivityConsoleProps {
   logs: ActivityEvent[];
   agentConfig?: AgentConfig;
   onClearView: () => void;
+  onJumpToThread?: (threadId: string) => void;
   onNotify?: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -89,6 +93,7 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
   logs,
   agentConfig,
   onClearView,
+  onJumpToThread,
   onNotify,
 }) => {
   const [category, setCategory] = useState<CategoryFilter>("all");
@@ -96,6 +101,7 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
   const [query, setQuery] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [diagMenuOpen, setDiagMenuOpen] = useState(false);
   const [openingLogsDir, setOpeningLogsDir] = useState(false);
   const [exportingDiag, setExportingDiag] = useState(false);
@@ -472,29 +478,72 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                       )}
                     </div>
 
-                    {/* Right clean alias badge (no raw wxid noise in collapsed row) */}
-                    {alias && (
-                      <span
-                        className="px-2 py-0.5 rounded-md bg-surface-2 text-[12px] text-secondary shrink-0 max-w-[140px] truncate"
-                        title={
-                          ev.threadId && alias !== ev.threadId
-                            ? `${alias} (${ev.threadId})`
-                            : alias
-                        }
-                      >
-                        {alias}
-                      </span>
-                    )}
+                    {/* Right clean alias badge (clickable to jump straight to that WeChat thread) */}
+                    {alias &&
+                      (onJumpToThread && ev.threadId ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (ev.threadId) onJumpToThread(ev.threadId);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-2 hover:bg-[var(--accent-soft)] text-[12px] text-secondary hover:text-accent shrink-0 max-w-[152px] transition-colors"
+                          title={`点击直达「${alias}」聊天会话 (${ev.threadId})`}
+                        >
+                          <span className="truncate">{alias}</span>
+                          <ArrowUpRight className="w-3 h-3 shrink-0 opacity-70" />
+                        </button>
+                      ) : (
+                        <span
+                          className="px-2 py-0.5 rounded-md bg-surface-2 text-[12px] text-secondary shrink-0 max-w-[140px] truncate"
+                          title={
+                            ev.threadId && alias !== ev.threadId
+                              ? `${alias} (${ev.threadId})`
+                              : alias
+                          }
+                        >
+                          {alias}
+                        </span>
+                      ))}
                   </div>
 
                   {/* Expanded Trace Details */}
                   {expanded && hasExtra && (
                     <div className="px-4 pb-3.5 pt-2 ml-[40px] mr-3 space-y-2 border-t border-hairline">
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] font-mono text-muted">
-                        <span>级别：{style.label}</span>
-                        <span>分类：{CATEGORY_LABELS[ev.category] || ev.category}</span>
-                        {ev.harness && <span>引擎：{ev.harness}</span>}
-                        {ev.threadId && <span>会话：{ev.threadId}</span>}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] font-mono text-muted">
+                          <span>级别：{style.label}</span>
+                          <span>分类：{CATEGORY_LABELS[ev.category] || ev.category}</span>
+                          {ev.harness && <span>引擎：{ev.harness}</span>}
+                          {ev.threadId && <span>会话：{ev.threadId}</span>}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const payload = [
+                              `[${ev.ts}] [${ev.level.toUpperCase()}] [${ev.category}] ${ev.title}`,
+                              ev.detail ? ev.detail : "",
+                              ev.meta ? JSON.stringify(ev.meta, null, 2) : "",
+                            ]
+                              .filter(Boolean)
+                              .join("\n");
+                            void navigator.clipboard?.writeText(payload);
+                            setCopiedId(ev.id);
+                            window.setTimeout(() => {
+                              setCopiedId((cur) => (cur === ev.id ? null : cur));
+                            }, 1600);
+                          }}
+                          className="studio-btn studio-btn-ghost h-7 px-2 text-[11.5px] text-muted hover:text-primary"
+                          title="复制本条日志详情"
+                        >
+                          {copiedId === ev.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-tone" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedId === ev.id ? "已复制" : "复制"}</span>
+                        </button>
                       </div>
                       {ev.detail && (
                         <pre className="text-[12.5px] font-mono text-secondary whitespace-pre-wrap break-words leading-relaxed bg-surface-2/70 p-3 rounded-lg border border-hairline">

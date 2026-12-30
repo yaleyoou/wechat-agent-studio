@@ -90,6 +90,7 @@ export interface AgentEngineOptions {
   onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
   onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
   onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
+  onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
 }
 
 interface DebounceItem {
@@ -301,6 +302,7 @@ export class AgentEngine {
   private readonly onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
   private readonly onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
   private readonly onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
+  private readonly onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
 
   public readonly memoryManager: MemoryManager;
   public readonly stickerManager: StickerManager;
@@ -372,6 +374,7 @@ export class AgentEngine {
     this.onMessageCommitted = opts.onMessageCommitted;
     this.onIncomingWhitelisted = opts.onIncomingWhitelisted;
     this.onTaskTriggered = opts.onTaskTriggered;
+    this.onPetTimerCommand = opts.onPetTimerCommand;
 
     const loadedProcessed = loadJsonFile<unknown>(this.processedFile, []);
     this.processedList = Array.isArray(loadedProcessed)
@@ -1770,6 +1773,7 @@ export class AgentEngine {
         "  - 新增记忆：`[[REMEMBER:精炼明确的记忆内容]]`（可多条）",
         "  - 修改或删除已有记忆：`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 替换后内容（留空表示删除）[[/MEMORY_PATCH]]`",
         "  - 注意：只有主人明确要求记住/修改长期事实时才输出上述标记，普通闲聊不要随意写记忆。",
+        "- **联动桌面灵宠专注倒计时 / 番茄钟（仅主人可用）**：当主人在微信里让你开启桌面番茄钟或电脑端倒计时（如“开个 25 分钟番茄钟”“15 分钟后桌宠提醒我休息”“取消番茄钟”）时，在自然回复末尾附带 `[[PET_TIMER:25|25分钟番茄专注]]`（取消则输出 `[[PET_TIMER:cancel]]`），本机 macOS 桌面灵宠头顶会立刻浮现实时倒计时并在到点时摇金铃提醒。",
         ...quoteReplyLines,
         ...ownerScheduleLines,
         ...ownerSubagentDelegationLines,
@@ -2715,6 +2719,36 @@ export class AgentEngine {
     return cleaned;
   }
 
+  private applyOwnerPetTimerDirectives(
+    rawReply: string,
+    context: { threadId: string; role: ThreadRole }
+  ): string {
+    const petTimerRe = /\[\[PET_TIMER:\s*([^\]]+?)\s*\]\]/gi;
+    const matches = Array.from(rawReply.matchAll(petTimerRe));
+    if (matches.length === 0) return rawReply;
+    const cleaned = rawReply.replace(petTimerRe, "").trim();
+    if (context.role !== "owner") return cleaned;
+    for (const m of matches) {
+      const spec = (m[1] || "").trim();
+      if (!spec) continue;
+      if (/^(?:0|cancel|stop|off|取消|关闭)$/i.test(spec)) {
+        void Promise.resolve(this.onPetTimerCommand?.({ minutes: 0 })).catch(() => {});
+        continue;
+      }
+      const [minPart, labelPart] = spec.split("|").map((s) => s.trim());
+      const mins = Number(minPart);
+      if (Number.isFinite(mins) && mins > 0) {
+        void Promise.resolve(
+          this.onPetTimerCommand?.({
+            minutes: Math.max(1, Math.min(240, Math.round(mins))),
+            label: labelPart || `${Math.round(mins)} 分钟番茄专注`,
+          })
+        ).catch(() => {});
+      }
+    }
+    return cleaned;
+  }
+
   private rememberAgentSentId(messageId?: string | null): void {
     const clean = typeof messageId === "string" ? messageId.trim() : "";
     if (!clean) return;
@@ -3284,7 +3318,12 @@ export class AgentEngine {
       role,
     });
 
-    const afterSchedule = await this.applyScheduleDirectives(afterCancel, {
+    const afterPetTimer = this.applyOwnerPetTimerDirectives(afterCancel, {
+      threadId,
+      role,
+    });
+
+    const afterSchedule = await this.applyScheduleDirectives(afterPetTimer, {
       threadId,
       role,
     });

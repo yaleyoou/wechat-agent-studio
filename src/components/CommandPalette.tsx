@@ -296,6 +296,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onClose();
               },
             },
+            {
+              id: "act:pet-pomo-cancel",
+              group: "actions" as const,
+              title: "取消桌面灵宠当前倒计时",
+              subtitle: "停止正在进行的桌宠番茄钟或休息倒计时",
+              keywords: "取消 停止 番茄钟 倒计时 cancel timer 桌宠",
+              icon: <X className="w-4 h-4 text-muted" />,
+              onSelect: () => {
+                onStartPetFocusTimer(0);
+                onClose();
+              },
+            },
           ]
         : []),
       {

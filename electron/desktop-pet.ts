@@ -13,9 +13,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PET_PRELOAD_PATH = path.resolve(__dirname, "./pet-preload.cjs");
 
 const SIZE_DIMS: Record<DesktopPetSize, { width: number; height: number; stagePx: number }> = {
-  sm: { width: 248, height: 242, stagePx: 88 },
-  md: { width: 268, height: 262, stagePx: 106 },
-  lg: { width: 292, height: 288, stagePx: 126 },
+  sm: { width: 256, height: 296, stagePx: 88 },
+  md: { width: 272, height: 314, stagePx: 106 },
+  lg: { width: 296, height: 336, stagePx: 126 },
 };
 
 export interface DesktopPetPosition {
@@ -1408,6 +1408,32 @@ export class DesktopPetManager {
       .catch(() => {});
   }
 
+  private completeFocusTimer(snapshot: DesktopPetFocusTimer): void {
+    if (this.focusTimeout) {
+      clearTimeout(this.focusTimeout);
+      this.focusTimeout = null;
+    }
+    this.focusTimer = null;
+    this.saveFocusTimer?.(null);
+    if (this.win && !this.win.isDestroyed()) {
+      void this.win.webContents
+        .executeJavaScript(`window.__petSyncFocusTimer && window.__petSyncFocusTimer(null);`, true)
+        .catch(() => {});
+    }
+    this.onFocusTimerCompleted?.({
+      label: snapshot.label,
+      durationMinutes: snapshot.durationMinutes,
+    });
+    void this.notifyReminder(
+      {
+        title: `⏱ ${snapshot.label} 到点啦`,
+        content: "专注时间圆满结束！起来喝口水、活动一下肩膀和眼睛吧～",
+        mode: "remind",
+      },
+      { force: true }
+    );
+  }
+
   private armFocusTimeout(): void {
     if (this.focusTimeout) {
       clearTimeout(this.focusTimeout);
@@ -1417,28 +1443,42 @@ export class DesktopPetManager {
     const delayMs = Math.max(250, this.focusTimer.endAt - Date.now());
     const snapshot = { ...this.focusTimer };
     this.focusTimeout = setTimeout(() => {
-      this.focusTimeout = null;
-      this.focusTimer = null;
-      this.saveFocusTimer?.(null);
-      if (this.win && !this.win.isDestroyed()) {
-        void this.win.webContents
-          .executeJavaScript(`window.__petSyncFocusTimer && window.__petSyncFocusTimer(null);`, true)
-          .catch(() => {});
-      }
-      this.onFocusTimerCompleted?.({
-        label: snapshot.label,
-        durationMinutes: snapshot.durationMinutes,
-      });
-      void this.notifyReminder(
-        {
-          title: `⏱ ${snapshot.label} 到点啦`,
-          content: "专注时间圆满结束！起来喝口水、活动一下肩膀和眼睛吧～",
-          mode: "remind",
-        },
-        { force: true }
-      );
+      this.completeFocusTimer(snapshot);
     }, delayMs);
     this.focusTimeout.unref?.();
+  }
+
+  handleSystemWake(): void {
+    if (this.destroyed || !this.focusTimer) return;
+    const now = Date.now();
+    if (now >= this.focusTimer.endAt) {
+      // Trigger immediately if expired within 30-minute sleep grace; drop silently if stale overnight
+      if (now - this.focusTimer.endAt <= 30 * 60_000) {
+        this.completeFocusTimer({ ...this.focusTimer });
+      } else {
+        if (this.focusTimeout) {
+          clearTimeout(this.focusTimeout);
+          this.focusTimeout = null;
+        }
+        this.focusTimer = null;
+        this.saveFocusTimer?.(null);
+        if (this.win && !this.win.isDestroyed()) {
+          void this.win.webContents
+            .executeJavaScript(`window.__petSyncFocusTimer && window.__petSyncFocusTimer(null);`, true)
+            .catch(() => {});
+        }
+      }
+      return;
+    }
+    this.armFocusTimeout();
+    if (this.win && !this.win.isDestroyed()) {
+      void this.win.webContents
+        .executeJavaScript(
+          `window.__petSyncFocusTimer && window.__petSyncFocusTimer(${JSON.stringify(this.focusTimer)});`,
+          true
+        )
+        .catch(() => {});
+    }
   }
 
   async setFocusTimer(
@@ -1731,6 +1771,9 @@ export class DesktopPetManager {
       }
       if (!this.win.isVisible()) {
         this.win.showInactive();
+        if (process.platform === "darwin") {
+          this.win.setAlwaysOnTop(true, "pop-up-menu", 1);
+        }
       }
     } catch {
       // ignore
@@ -1768,6 +1811,9 @@ export class DesktopPetManager {
       }
       if (!this.win.isVisible()) {
         this.win.showInactive();
+        if (process.platform === "darwin") {
+          this.win.setAlwaysOnTop(true, "pop-up-menu", 1);
+        }
       }
     } catch {
       // ignore

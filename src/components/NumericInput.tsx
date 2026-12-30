@@ -16,8 +16,8 @@ interface NumericInputProps {
 
 /**
  * Smooth numeric input that lets users freely backspace/clear or type multi-digit
- * numbers without snapping immediately to `min` on every keystroke, clamping cleanly
- * on blur, Enter, or unmount.
+ * and decimal numbers without snapping immediately to `min` or overwriting intermediate
+ * `"1.0"` strings, clamping cleanly on blur, Enter, or unmount.
  */
 export const NumericInput: React.FC<NumericInputProps> = ({
   value,
@@ -37,6 +37,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   );
   const focusedRef = useRef(false);
   const dirtyRef = useRef(false);
+  const lastEmittedRef = useRef<number | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
   const valueRef = useRef(value);
@@ -46,13 +47,21 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   const boundsRef = useRef({ min, max, integer, fallback });
   boundsRef.current = { min, max, integer, fallback };
 
-  // Sync display text whenever external value prop changes (e.g. clicking a preset button)
+  // Sync display text when external value changes (ignoring self-echoes during active decimal typing like "1.0" -> 1)
   const prevExternalValueRef = useRef(value);
   useEffect(() => {
     const externalChanged = prevExternalValueRef.current !== value;
     prevExternalValueRef.current = value;
-    if ((!focusedRef.current || externalChanged) && Number.isFinite(value)) {
+    if (!Number.isFinite(value)) return;
+    if (!focusedRef.current) {
       dirtyRef.current = false;
+      lastEmittedRef.current = null;
+      setText(String(value));
+      return;
+    }
+    if (externalChanged && value !== lastEmittedRef.current) {
+      dirtyRef.current = false;
+      lastEmittedRef.current = null;
       setText(String(value));
     }
   }, [value]);
@@ -63,10 +72,15 @@ export const NumericInput: React.FC<NumericInputProps> = ({
     const trimmed = raw.trim();
     let num = trimmed === "" ? NaN : Number(trimmed);
     if (!Number.isFinite(num)) {
-      num = Number.isFinite(bFb) ? (bFb as number) : Number.isFinite(curVal) ? curVal : (bMin ?? 0);
+      // Preserve current active value if user cleared the input and blurred/escaped
+      num = Number.isFinite(curVal)
+        ? curVal
+        : Number.isFinite(bFb)
+          ? (bFb as number)
+          : (bMin ?? 0);
     }
     if (bInt) {
-      num = Math.floor(num);
+      num = Math.trunc(num);
     }
     if (typeof bMin === "number" && Number.isFinite(bMin)) {
       num = Math.max(bMin, num);
@@ -79,6 +93,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
 
   const commit = (raw: string) => {
     dirtyRef.current = false;
+    lastEmittedRef.current = null;
     const clamped = clampValueStatic(raw);
     setText(String(clamped));
     if (clamped !== valueRef.current) {
@@ -120,11 +135,12 @@ export const NumericInput: React.FC<NumericInputProps> = ({
         if (trimmed === "" || trimmed === "-" || trimmed.endsWith(".")) return;
         let parsed = Number(trimmed);
         if (!Number.isFinite(parsed)) return;
-        if (integer) parsed = Math.floor(parsed);
+        if (integer) parsed = Math.trunc(parsed);
         if (typeof min === "number" && parsed < min) return;
         if (typeof max === "number" && parsed > max) return;
         dirtyRef.current = false;
         if (parsed !== value) {
+          lastEmittedRef.current = parsed;
           onChange(parsed);
         }
       }}

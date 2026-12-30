@@ -168,7 +168,8 @@ const api: StudioApi = {
   syncStickers: () => ipcRenderer.invoke("studio:syncStickers"),
   updateStickerMeta: (stickerId: string, patch: { meaning?: string; tags?: string[] }) =>
     ipcRenderer.invoke("studio:updateStickerMeta", stickerId, patch),
-  importLocalSticker: () => ipcRenderer.invoke("studio:importLocalSticker"),
+  importLocalSticker: (filePath?: string) =>
+    ipcRenderer.invoke("studio:importLocalSticker", filePath),
   removeSticker: (stickerId: string) => ipcRenderer.invoke("studio:removeSticker", stickerId),
   setOpenAtLogin: (enabled: boolean) => ipcRenderer.invoke("studio:setOpenAtLogin", enabled),
   checkMacPermissions: () => ipcRenderer.invoke("studio:checkMacPermissions"),

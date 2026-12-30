@@ -14,6 +14,7 @@ import { AgentEngine } from "../dist-electron/electron/agent/agent-engine.js";
 import {
   detectPersonaLeak,
   humanizeWeChatBubble,
+  sanitizeSearchCitationsAndUrls,
 } from "../dist-electron/electron/agent/persona-guard.js";
 import { MemoryManager, randomInRange } from "../dist-electron/electron/agent/memory-manager.js";
 
@@ -329,6 +330,62 @@ test("AgentEngine.sanitizeExtractedMemoryLine preserves leading numbers and 420-
     const longSummary = "前情回顾：".padEnd(320, "聊了周末看电影和刷网课的安排，");
     assert.equal(sanitize(longSummary, 420).length, longSummary.slice(0, 420).length);
     assert.ok(sanitize(longSummary, 420).length > 200);
+
+    // Owner [[PET_TIMER:...]] directive RBAC enforcement
+    const timerCmds = [];
+    const engineWithPet = new AgentEngine({
+      hubManager: {
+        getClient: () => null,
+        getActiveAccountId: () => null,
+        getStatus: () => ({
+          mode: "embedded",
+          running: false,
+          healthy: false,
+          url: "",
+          pid: null,
+          version: null,
+          error: null,
+          activeAccountId: null,
+        }),
+      },
+      providerManager: {
+        listProviders: () => [],
+        getActiveProvider: () => null,
+        runWithHarness: async () => ({ reply: "" }),
+      },
+      imageGenService: {
+        ensureToolScript: async () => "",
+      },
+      storeDir: dir,
+      workspaceDir: store.workspaceDir,
+      getConfig: () => store.getAgentConfig(),
+      onPetTimerCommand: (cmd) => {
+        timerCmds.push(cmd);
+      },
+    });
+    const applyPet = engineWithPet.applyOwnerPetTimerDirectives.bind(engineWithPet);
+    const cleanedOwner = applyPet("好嘞 给你开上啦 [[PET_TIMER:25|写论文专注]]", {
+      threadId: "wxid_owner",
+      role: "owner",
+    });
+    assert.equal(cleanedOwner, "好嘞 给你开上啦");
+    assert.equal(timerCmds.length, 1);
+    assert.equal(timerCmds[0].minutes, 25);
+    assert.equal(timerCmds[0].label, "写论文专注");
+
+    const cleanedFriend = applyPet("好的 [[PET_TIMER:15|偷偷开]]", {
+      threadId: "wxid_friend",
+      role: "friend",
+    });
+    assert.equal(cleanedFriend, "好的");
+    assert.equal(timerCmds.length, 1); // Friend must NOT trigger host desktop pet timer!
+
+    applyPet("已取消啦 [[PET_TIMER:cancel]]", {
+      threadId: "wxid_owner",
+      role: "owner",
+    });
+    assert.equal(timerCmds.length, 2);
+    assert.equal(timerCmds[1].minutes, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -349,6 +406,21 @@ test("PersonaGuard & Built CSS regression checks", () => {
   assert.ok(!humanizedGuest.includes("综上所述"));
   const humanizedFriendReport = humanizeWeChatBubble("综上所述，这套方案可行。", "friend");
   assert.ok(humanizedFriendReport.includes("综上所述"));
+
+  // Control tags like [[DELEGATE(model=gpt-6.3):调研 https://...]] must never be mangled by URL stripping or leak guard
+  const withDelegateUrl =
+    "好 我帮你查一下 ([news.com](https://news.com/a?utm_source=openai)) [[DELEGATE(harness=codex, model=gpt-6.3-astra):深入调研 https://github.com/mindspore-ai/hyper-multicore/pull/160?tab=files]]";
+  const sanitizedFriend = sanitizeSearchCitationsAndUrls(withDelegateUrl, {
+    role: "friend",
+    messageBlock: "帮我看看那个新算子怎么回事",
+  });
+  assert.ok(!sanitizedFriend.includes("news.com"));
+  assert.ok(
+    sanitizedFriend.includes(
+      "[[DELEGATE(harness=codex, model=gpt-6.3-astra):深入调研 https://github.com/mindspore-ai/hyper-multicore/pull/160?tab=files]]"
+    )
+  );
+  assert.equal(detectPersonaLeak(sanitizedFriend, "friend"), null);
 
   const assetsDir = path.resolve("dist/assets");
   const cssFile = fs.readdirSync(assetsDir).find((f) => f.endsWith(".css"));

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ImagePlus,
@@ -11,6 +11,7 @@ import {
   Smile,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import type { AgentConfig, StickerEntry, WeChatChat } from "@shared/types";
@@ -46,7 +47,37 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
   const [targetThreadId, setTargetThreadId] = useState("");
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [sentIds, setSentIds] = useState<Record<string, boolean>>({});
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const t = window.setTimeout(() => setConfirmDeleteId(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmDeleteId]);
+
+  useEffect(() => {
+    if (!isDraggingFiles) return;
+    const clearDrag = () => {
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") clearDrag();
+    };
+    window.addEventListener("blur", clearDrag);
+    window.addEventListener("dragend", clearDrag);
+    window.addEventListener("drop", clearDrag);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("blur", clearDrag);
+      window.removeEventListener("dragend", clearDrag);
+      window.removeEventListener("drop", clearDrag);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [isDraggingFiles]);
 
   // Edit sticker metadata modal states
   const [editingSticker, setEditingSticker] = useState<StickerEntry | null>(null);
@@ -169,6 +200,68 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
     }
   };
 
+  const handleDropStickers = async (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types || !Array.from(e.dataTransfer.types).includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+
+    if (importing) {
+      onNotify("info", "当前正在导入表情包，请稍候再试");
+      return;
+    }
+    if (!window.studio) {
+      onNotify("warn", "浏览器预览模式无法导入拖拽图片");
+      return;
+    }
+
+    const files = Array.from(e.dataTransfer.files || []).filter(
+      (f) =>
+        /\.(png|jpe?g|gif|webp)$/i.test(f.name || "") ||
+        /^image\/(png|jpe?g|gif|webp)$/i.test(f.type || ""),
+    );
+    if (files.length === 0) {
+      onNotify("warn", "请拖入 PNG、JPG、GIF 或 WebP 格式的表情图片");
+      return;
+    }
+
+    const batch = files.slice(0, 6);
+    if (files.length > 6) {
+      onNotify("info", "单次最多连续导入 6 张表情包，已截取前 6 张");
+    }
+
+    setImporting(true);
+    let importedCount = 0;
+    try {
+      for (const file of batch) {
+        const localPath =
+          window.studio.getPathForFile?.(file) ||
+          (file as File & { path?: string }).path ||
+          "";
+        if (!localPath) continue;
+        const res = await window.studio.importLocalSticker(localPath);
+        if (res.ok) {
+          importedCount += 1;
+        } else if (res.error) {
+          onNotify("error", `导入「${file.name}」失败：${res.error}`);
+        }
+      }
+      if (importedCount > 0) {
+        onNotify(
+          "success",
+          importedCount === 1
+            ? "已导入并自动打标 1 张新表情包"
+            : `已连续导入并打标 ${importedCount} 张新表情包`,
+        );
+      }
+    } catch (err) {
+      onNotify("error", `拖拽导入失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const openEditModal = (sticker: StickerEntry) => {
     setEditingSticker(sticker);
     setEditMeaning(sticker.meaning || "");
@@ -236,7 +329,50 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 h-full bg-canvas">
+    <div
+      className="flex-1 flex flex-col min-w-0 h-full bg-canvas relative"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types || !Array.from(e.dataTransfer.types).includes("Files")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        dragDepthRef.current += 1;
+        if (!isDraggingFiles) setIsDraggingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types || !Array.from(e.dataTransfer.types).includes("Files")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const nextTarget = e.relatedTarget as Node | null;
+        if (!nextTarget || !e.currentTarget.contains(nextTarget)) {
+          dragDepthRef.current = 0;
+          setIsDraggingFiles(false);
+          return;
+        }
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setIsDraggingFiles(false);
+      }}
+      onDrop={(e) => void handleDropStickers(e)}
+    >
+      {isDraggingFiles && (
+        <div className="absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-canvas/90 backdrop-blur-sm flex flex-col items-center justify-center gap-3 pointer-events-none animate-fade-up">
+          <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-accent">
+            <Upload className="w-6 h-6" />
+          </div>
+          <div className="text-center space-y-1 px-6">
+            <p className="text-[15px] font-semibold text-primary">
+              松开鼠标导入到微信收藏表情库
+            </p>
+            <p className="text-[12.5px] text-muted">
+              支持 PNG / JPG / GIF / WebP（自动去重并调用多模态识图打标，单次最多 6 张）
+            </p>
+          </div>
+        </div>
+      )}
       {/* Unified 52px Header */}
       <header className="page-header px-6 border-b border-hairline flex items-center justify-between gap-4 titlebar-drag">
         <div className="no-drag flex items-center gap-2.5 min-w-0">
@@ -398,7 +534,8 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
               const isSending = sendingId === sticker.id;
               const isSent = Boolean(sentIds[sticker.id]);
               const isDeleting = deletingId === sticker.id;
-              const keepActionsVisible = isSending || isSent || isDeleting;
+              const isConfirmingDelete = confirmDeleteId === sticker.id;
+              const keepActionsVisible = isSending || isSent || isDeleting || isConfirmingDelete;
 
               return (
                 <div
@@ -465,6 +602,11 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                         disabled={isDeleting}
                         onClick={async () => {
                           if (!window.studio || deletingId) return;
+                          if (confirmDeleteId !== sticker.id) {
+                            setConfirmDeleteId(sticker.id);
+                            return;
+                          }
+                          setConfirmDeleteId(null);
                           setDeletingId(sticker.id);
                           try {
                             await window.studio.removeSticker(sticker.id);
@@ -478,12 +620,18 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                             setDeletingId(null);
                           }
                         }}
-                        className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-secondary hover:text-rose-tone"
-                        title="从表情库删除"
+                        className={`studio-btn h-7 p-0 transition-all ${
+                          isConfirmingDelete
+                            ? "px-2 bg-rose-500 text-white text-[11px] font-medium"
+                            : "studio-btn-ghost w-7 text-secondary hover:text-rose-tone"
+                        }`}
+                        title={isConfirmingDelete ? "再次点击确认从表情库删除" : "从表情库删除"}
                         aria-label="删除表情包"
                       >
                         {isDeleting ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isConfirmingDelete ? (
+                          <span>确认?</span>
                         ) : (
                           <Trash2 className="w-3.5 h-3.5" />
                         )}
@@ -522,7 +670,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
       {/* Edit Sticker Metadata Modal */}
       {editingSticker && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-backdrop)] backdrop-blur-[2px] p-4"
           onClick={() => !savingMeta && setEditingSticker(null)}
         >
           <form

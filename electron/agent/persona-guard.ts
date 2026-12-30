@@ -108,7 +108,17 @@ export function detectPersonaLeak(
   role?: ThreadRole,
   opts?: DetectPersonaLeakOptions
 ): string | null {
-  const clean = (text || "").trim();
+  const rawClean = (text || "").trim();
+  if (!rawClean) return null;
+  // Strip invisible control directives before checking visible reply text so internal parameters
+  // like [[DELEGATE(model=gpt-6.3):...]] or [[MEMORY_PATCH]] never false-positive!
+  const clean = rawClean
+    .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, " ")
+    .replace(
+      /\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|CANCEL_SUBAGENT|SCHEDULE|SCHEDULE_CANCEL|CANCEL_SCHEDULE|REMEMBER|PET_TIMER|NO_REPLY)[\s\S]*?\]\]/gi,
+      " "
+    )
+    .trim();
   if (!clean) return null;
   for (const item of PERSONA_LEAK_PATTERNS) {
     if (item.re.test(clean)) return item.name;
@@ -116,9 +126,8 @@ export function detectPersonaLeak(
 
   if (role !== "owner") {
     const antiTuring = opts?.antiTuringTestGuard !== false;
-    // Strip internal tags & URLs so media paths/links don't trigger structural checks
+    // Strip URLs so media paths/links don't trigger structural checks
     const visible = clean
-      .replace(/\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|CANCEL_SUBAGENT|SCHEDULE|CANCEL_SCHEDULE|REMEMBER|NO_REPLY)[^\]]*\]\]/gi, " ")
       .replace(/https?:\/\/\S+/gi, " ")
       .replace(/\|\|\|/g, "\n")
       .trim();
@@ -367,8 +376,22 @@ export function sanitizeSearchCitationsAndUrls(
   const allowLinks = userRequestedLinks(opts.messageBlock);
   const keepNonTrackingLinks = allowLinks || opts.role === "owner";
 
-  // 1. Strip hidden OpenAI/ChatGPT private-use citation markers & leaked global coding footers
+  // 0. Protect internal [[...]] control directives (e.g. [[DELEGATE:调研 https://...]]) from URL stripping
+  const preservedTags: string[] = [];
+  const maskTag = (tag: string): string => {
+    const idx = preservedTags.length;
+    preservedTags.push(tag);
+    return `\u0000WAS_CTRL_${idx}\u0000`;
+  };
   let out = text
+    .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, maskTag)
+    .replace(
+      /\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|CANCEL_SUBAGENT|SCHEDULE|SCHEDULE_CANCEL|CANCEL_SCHEDULE|REMEMBER|PET_TIMER|NO_REPLY)[\s\S]*?\]\]/gi,
+      maskTag
+    );
+
+  // 1. Strip hidden OpenAI/ChatGPT private-use citation markers & leaked global coding footers
+  out = out
     .replace(/[\ue200-\ue206][^\ue200-\ue206]*[\ue200-\ue206]/g, "")
     .replace(/\n*【一句话总结】[\s\S]*$/g, "")
     .replace(/\n*【压缩提示】[\s\S]*$/g, "")
@@ -426,9 +449,9 @@ export function sanitizeSearchCitationsAndUrls(
   //    Crucial anti-ghost guard: if a friend replied "好" accepting an offered link and
   //    the reply consists ONLY of a clean non-tracking URL (plus optional [[QUOTE:...]]),
   //    preserve the cleaned URL instead of stripping the entire reply to "".
-  const bareUrlRe = /[ \t]*https?:\/\/[^\s)）\]】>》]+/gi;
+  const bareUrlRe = /[ \t]*https?:\/\/[^\s)）\]】>》\u0000]+/gi;
   const textWithoutQuotesAndUrls = out
-    .replace(/\[\[QUOTE:[^\]]+\]\]/gi, "")
+    .replace(/\u0000WAS_CTRL_\d+\u0000/g, "")
     .replace(bareUrlRe, "")
     .replace(/[|\s]/g, "");
   const isUrlOnlyReply = textWithoutQuotesAndUrls.length === 0;
@@ -449,12 +472,13 @@ export function sanitizeSearchCitationsAndUrls(
     return `${leadSpace}${cleanedUrl}`;
   });
 
-  // 5. Tidy empty parens or awkward spaces left behind after stripping citations
+  // 5. Tidy empty parens or awkward spaces left behind after stripping citations, then restore control tags
   out = out
     .replace(/[ \t]*[(\uFF08]\s*[)\uFF09]/g, "")
     .replace(/[ \t]+([，。！？；：、,.!?;:])/g, "$1")
     .replace(/[ \t]{2,}/g, " ")
     .replace(/[ \t]*\|\|\|[ \t]*/g, "|||")
+    .replace(/\u0000WAS_CTRL_(\d+)\u0000/g, (_m, idxStr) => preservedTags[Number(idxStr)] || "")
     .trim();
 
   return out;

@@ -847,6 +847,12 @@ function createWindow(): BrowserWindow {
     return { action: "deny" };
   });
 
+  win.webContents.on("did-start-navigation", (_e, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      rendererReadyForNav = false;
+    }
+  });
+
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     void win.loadURL(devUrl);
@@ -2166,17 +2172,24 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle("studio:importLocalSticker", async () => {
+  ipcMain.handle("studio:importLocalSticker", async (_e, explicitFilePath?: string) => {
     try {
-      const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
-        title: "选择本地图片添加为微信收藏表情",
-        properties: ["openFile"],
-        filters: [{ name: "表情图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
-      });
-      if (picked.canceled || !picked.filePaths[0]) {
-        return { ok: false, canceled: true };
+      let targetPath = typeof explicitFilePath === "string" ? explicitFilePath.trim() : "";
+      if (!targetPath) {
+        const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+          title: "选择本地图片添加为微信收藏表情",
+          properties: ["openFile"],
+          filters: [{ name: "表情图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+        });
+        if (picked.canceled || !picked.filePaths[0]) {
+          return { ok: false, canceled: true };
+        }
+        targetPath = picked.filePaths[0];
       }
-      const sticker = await agentEngine.importLocalSticker(picked.filePaths[0]);
+      if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+        return { ok: false, error: "所选路径不是有效图片文件" };
+      }
+      const sticker = await agentEngine.importLocalSticker(targetPath);
       emitState({ stickers: agentEngine.listStickers(), agentState: agentEngine.getRuntimeState() });
       return { ok: true, sticker };
     } catch (err) {
@@ -2512,6 +2525,19 @@ async function bootstrapServices(): Promise<void> {
         mode: task.mode,
       });
     },
+    onPetTimerCommand: async ({ minutes, label }) => {
+      if (!desktopPet) return;
+      const res = await desktopPet.setFocusTimer(minutes, label);
+      if (res.ok) {
+        emitActivity(
+          "info",
+          "schedule",
+          res.active
+            ? `已通过微信指令开启桌宠倒计时：${res.label}`
+            : "已通过微信指令取消桌宠倒计时"
+        );
+      }
+    },
   });
 
   const initialCfg = store.getAgentConfig();
@@ -2566,8 +2592,19 @@ async function bootstrapServices(): Promise<void> {
       store.saveStateJson("desktop-pet-timer.json", timer);
     },
     onFocusTimerCompleted: ({ label }) => {
-      if (store.getAgentConfig().notificationSound !== false) {
+      const cfg = store.getAgentConfig();
+      if (cfg.notificationSound !== false) {
         playNotificationSound({ force: true });
+      }
+      if (cfg.desktopPet?.enabled === false && cfg.desktopNotifications !== false) {
+        void getNotificationBanner().show({
+          threadId: "",
+          peerLabel: `⏱ ${label} 到点啦`,
+          preview: "专注时间圆满结束！起来喝口水、活动一下肩膀和眼睛吧～",
+          isGroup: false,
+          whitelisted: true,
+          ts: Date.now(),
+        });
       }
       emitActivity("success", "schedule", `桌面灵宠专注倒计时结束：${label}`);
     },
@@ -2679,6 +2716,7 @@ async function bootstrapServices(): Promise<void> {
   try {
     powerMonitor.on("resume", () => {
       agentEngine?.notifySystemWake();
+      desktopPet?.handleSystemWake();
     });
   } catch {
     // Ignore if powerMonitor unavailable in headless environment
