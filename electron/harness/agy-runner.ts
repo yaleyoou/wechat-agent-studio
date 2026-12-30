@@ -122,14 +122,17 @@ function spawnCommand(
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killChild();
-    }, Math.max(1000, options.timeoutMs));
-    timer.unref?.();
+    const hasTimeout = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0;
+    const timer = hasTimeout
+      ? setTimeout(() => {
+          timedOut = true;
+          killChild();
+        }, Math.max(1000, options.timeoutMs))
+      : null;
+    timer?.unref?.();
 
     const cleanupTimers = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       options.signal?.removeEventListener("abort", onAbort);
     };
@@ -353,7 +356,8 @@ export class AgyRunner implements IHarnessRunner {
       req.sandboxMode === "danger-full-access"
         ? "auto"
         : req.provider.agyMode || (req.sandboxMode === "read-only" ? "plan" : "auto");
-    const timeoutSec = Math.max(5, Math.ceil(req.timeoutMs / 1000));
+    const hasTimeout = Number.isFinite(req.timeoutMs) && req.timeoutMs > 0;
+    const timeoutSec = hasTimeout ? Math.max(5, Math.ceil(req.timeoutMs / 1000)) : 0;
     const args: string[] = [
       "--output-format",
       "json",

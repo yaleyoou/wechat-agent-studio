@@ -16,6 +16,7 @@ import type {
   SandboxMode,
   SendQuoteTarget,
   StickerEntry,
+  SubagentStepEvent,
   ThreadMemoryEpisode,
   ThreadMemoryRecord,
   ThreadRole,
@@ -118,11 +119,17 @@ interface DebounceEntry {
 interface ActiveSubagentTask {
   id: string;
   threadId: string;
+  peerLabel: string;
   role: ThreadRole;
   task: string;
   harness: HarnessId;
   model?: string;
+  reasoningEffort?: string;
+  displayTarget: string;
   startedAt: number;
+  latestStep?: string;
+  steps: SubagentStepEvent[];
+  lastEmitAt: number;
   controller: AbortController;
 }
 
@@ -132,9 +139,23 @@ interface ParsedDelegateTask {
   model?: string;
 }
 
-const MAX_SUBAGENTS_PER_THREAD = 2;
-const MAX_SUBAGENTS_TOTAL = 4;
+const MAX_SUBAGENTS_PER_THREAD = 6;
+const MAX_SUBAGENTS_TOTAL = 12;
+const MAX_RECENT_SUBAGENTS = 15;
+const MAX_STEPS_PER_SUBAGENT = 50;
 const DELEGATE_TAG_REGEX = /\[\[DELEGATE(?:\(([^)]*)\))?:([\s\S]*?)\]\]/gi;
+const CANCEL_SUBAGENT_TAG_REGEX = /\[\[CANCEL_SUBAGENT:([^\]]+)\]\]/gi;
+
+function formatElapsedDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) return `${totalSec}秒`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? `${mins}分${secs}秒` : `${mins}分钟`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}小时${remMins}分` : `${hrs}小时`;
+}
 
 function normalizeHarnessAlias(raw?: string): HarnessId | undefined {
   const v = (raw || "").trim().toLowerCase();
@@ -263,6 +284,7 @@ export class AgentEngine {
   private readonly inFlightThreads = new Set<string>();
   private readonly threadAbortControllers = new Map<string, AbortController>();
   private readonly activeSubagents = new Map<string, ActiveSubagentTask>();
+  private readonly recentSubagents: ActiveSubagentInfo[] = [];
   private readonly pendingSubagentNotes = new Map<string, string[]>();
   private readonly debounceBuffers = new Map<string, DebounceEntry>();
   private readonly latestThreadSeq = new Map<string, number>();
@@ -398,11 +420,18 @@ export class AgentEngine {
       (s) => ({
         id: s.id,
         threadId: s.threadId,
+        peerLabel: s.peerLabel,
         role: s.role,
         task: s.task,
         harness: s.harness,
         model: s.model,
+        reasoningEffort: s.reasoningEffort,
+        displayTarget: s.displayTarget,
+        status: "running",
         startedAt: s.startedAt,
+        finishedAt: null,
+        latestStep: s.latestStep,
+        steps: s.steps.slice(-MAX_STEPS_PER_SUBAGENT),
       })
     );
     return {
@@ -412,6 +441,7 @@ export class AgentEngine {
       inFlightThreads: Array.from(this.inFlightThreads),
       debouncingThreads: Array.from(this.debounceBuffers.keys()),
       activeSubagents,
+      recentSubagents: this.recentSubagents.slice(0, MAX_RECENT_SUBAGENTS),
       sessionCount: this.memoryManager.getSessionCount(),
       stickerCount: this.stickerManager.getCount(),
       startedAt: this.startedAt,
@@ -1373,7 +1403,8 @@ export class AgentEngine {
           "    - 使用软件默认 Subagent：`[[DELEGATE:完整任务目标与输出要求]]`",
           "    - 当主人在聊天中指定模型或引擎（如“用 6.3 astra”“用 claude”“用 gemini neon high”“用 deepseek v4 pro”）时：`[[DELEGATE(model=gpt-6.3-astra):完整任务目标]]` 或 `[[DELEGATE(harness=claude, model=claude-sonnet-5[1M]):完整任务目标]]`",
           this.buildAvailableSubagentModelsHint(cfg),
-          "  - 系统会立刻发出你的安抚文本并把任务交给独立后台 Subagent 异步执行（期间主聊天完全不阻塞，可继续正常闲聊），后台做完后会自动把最终成品发回本会话。",
+          "  - 系统会立刻发出你的安抚文本并把任务交给独立后台 Subagent 异步执行（**无超时限制**，可同时并行跑多个长任务，期间主聊天完全不阻塞），后台做完后会自动把最终成品发回本会话。",
+          "  - **实时感知与取消后台任务（主人专属）**：每轮消息末尾都会附带 `[后台任务实时状态]`，包含当前正在后台运行的所有任务 ID、会话、引擎/模型、任务内容、最新步骤和已运行时间（以及近 1 小时刚完成的任务）。当主人问“现在有几个后台任务在跑 / 都在干嘛 / 跑多久了 / 刚才那个跑完没”时，直接据实回复即可；当主人明确要求取消某个或全部后台任务时，可在回复末尾附带 `[[CANCEL_SUBAGENT:<任务ID>]]` 或 `[[CANCEL_SUBAGENT:all]]`（系统会立刻中止对应任务并在发给微信前自动剥离标记）。",
           "  - **严禁空口答应却不干活**：一旦你答应帮对方搜书/查资料/找文件/画图，必须要么本轮直接调用工具查完给出结果，要么在回复末尾附带 `[[DELEGATE:写清完整书名、关键词与目标]]` 真正执行，绝不能嘴上说“我帮你再搜一下”却什么都不做。",
           "  - 注意：普通闲聊或几秒能答完的直接回复即可，不要滥用派发。",
         ]
@@ -1530,6 +1561,7 @@ export class AgentEngine {
     }
     const cleanedRaw = rawReply
       .replace(DELEGATE_TAG_REGEX, "")
+      .replace(CANCEL_SUBAGENT_TAG_REGEX, "")
       .replace(/\[\[MEMORY_PATCH\]\][\s\S]*?\[\[\/MEMORY_PATCH\]\]/gi, "")
       .replace(/\[\[REMEMBER:[^\]]+\]\]/gi, "")
       .replace(/\[\[NO_REPLY\]\]/gi, "")
@@ -1753,6 +1785,7 @@ export class AgentEngine {
     let abortedSubCount = 0;
     for (const [subId, sub] of this.activeSubagents.entries()) {
       if (sub.threadId === threadId) {
+        this.recordSubagentFinished(sub, "aborted", { error: "已被手动中止" });
         sub.controller.abort();
         this.activeSubagents.delete(subId);
         abortedSubCount += 1;
@@ -1772,6 +1805,170 @@ export class AgentEngine {
       this.emitRuntimeState();
     }
     return aborted;
+  }
+
+  abortSubagent(subagentId: string): boolean {
+    const cleanId = subagentId.trim();
+    if (!cleanId) return false;
+    const sub = this.activeSubagents.get(cleanId);
+    if (!sub) return false;
+    this.recordSubagentFinished(sub, "aborted", { error: "已被手动中止" });
+    sub.controller.abort();
+    this.activeSubagents.delete(cleanId);
+    this.emitActivity({
+      level: "warn",
+      category: "harness",
+      title: `已手动中止后台任务 [${sub.displayTarget}]：${sub.peerLabel}`,
+      detail: sub.task.slice(0, 120),
+      threadId: sub.threadId,
+      harness: sub.harness,
+      meta: { subId: sub.id, role: sub.role },
+    });
+    this.emitRuntimeState();
+    return true;
+  }
+
+  private recordSubagentFinished(
+    sub: ActiveSubagentTask,
+    status: "succeeded" | "failed" | "aborted",
+    extra?: { resultPreview?: string; error?: string }
+  ): void {
+    // Avoid double-recording if aborted then caught in finally
+    if (this.recentSubagents.some((r) => r.id === sub.id)) return;
+    const finishedAt = Date.now();
+    const finalSteps = sub.steps.slice(-MAX_STEPS_PER_SUBAGENT);
+    if (status === "succeeded") {
+      finalSteps.push({
+        ts: finishedAt,
+        kind: "status",
+        label: `任务完成（耗时 ${formatElapsedDuration(finishedAt - sub.startedAt)}）`,
+      });
+    } else if (status === "failed") {
+      finalSteps.push({
+        ts: finishedAt,
+        kind: "error",
+        label: "任务执行失败",
+        detail: extra?.error?.slice(0, 220),
+      });
+    } else {
+      finalSteps.push({
+        ts: finishedAt,
+        kind: "status",
+        label: "任务已被中止",
+      });
+    }
+    const snapshot: ActiveSubagentInfo = {
+      id: sub.id,
+      threadId: sub.threadId,
+      peerLabel: sub.peerLabel,
+      role: sub.role,
+      task: sub.task,
+      harness: sub.harness,
+      model: sub.model,
+      reasoningEffort: sub.reasoningEffort,
+      displayTarget: sub.displayTarget,
+      status,
+      startedAt: sub.startedAt,
+      finishedAt,
+      latestStep:
+        status === "succeeded"
+          ? "已完成"
+          : status === "failed"
+            ? extra?.error?.slice(0, 80) || "执行失败"
+            : "已中止",
+      steps: finalSteps.slice(-MAX_STEPS_PER_SUBAGENT),
+      ...(extra?.resultPreview ? { resultPreview: extra.resultPreview } : {}),
+      ...(extra?.error ? { error: extra.error } : {}),
+    };
+    this.recentSubagents.unshift(snapshot);
+    if (this.recentSubagents.length > MAX_RECENT_SUBAGENTS) {
+      this.recentSubagents.length = MAX_RECENT_SUBAGENTS;
+    }
+  }
+
+  private buildLiveSubagentStatusBlock(role: ThreadRole, threadId: string): string {
+    const now = Date.now();
+    if (role === "owner") {
+      const running = Array.from(this.activeSubagents.values());
+      const recentCutoff = now - 60 * 60 * 1000;
+      const recent = this.recentSubagents
+        .filter((r) => (r.finishedAt || r.startedAt) >= recentCutoff)
+        .slice(0, 5);
+      const lines: string[] = [];
+      if (running.length === 0) {
+        lines.push("[后台任务实时状态: 当前 0 个运行中]");
+      } else {
+        lines.push(`[后台任务实时状态: 当前 ${running.length} 个运行中]`);
+        for (const sub of running) {
+          const stepInfo = sub.latestStep ? ` | 最新进展:${sub.latestStep.slice(0, 60)}` : "";
+          lines.push(
+            `- [${sub.id}] 会话:${sub.peerLabel} | 引擎:${sub.displayTarget} | 已运行:${formatElapsedDuration(now - sub.startedAt)}${stepInfo} | 任务:${sub.task}`
+          );
+        }
+      }
+      if (recent.length > 0) {
+        lines.push("[近 1 小时刚结束的后台任务]:");
+        for (const r of recent) {
+          const stLabel =
+            r.status === "succeeded" ? "已完成" : r.status === "failed" ? "失败" : "已中止";
+          const dur = formatElapsedDuration((r.finishedAt || now) - r.startedAt);
+          const extra =
+            r.status === "failed" && r.error
+              ? ` (${r.error.slice(0, 80)})`
+              : r.resultPreview
+                ? ` (${r.resultPreview.slice(0, 60)})`
+                : "";
+          lines.push(
+            `- [${r.id}] ${stLabel} | 会话:${r.peerLabel || r.threadId} | 耗时:${dur} | 任务:${r.task}${extra}`
+          );
+        }
+      }
+      return lines.join("\n");
+    }
+
+    if (role === "friend") {
+      const ownRunning = Array.from(this.activeSubagents.values()).filter(
+        (s) => s.threadId === threadId
+      );
+      if (ownRunning.length === 0) return "";
+      const summary = ownRunning
+        .map((s) => `「${s.task.slice(0, 40)}」(已弄了${formatElapsedDuration(now - s.startedAt)})`)
+        .join("、");
+      return `[你手里正在帮对方处理的事项（共 ${ownRunning.length} 件，对外严禁提“后台/Subagent/模型”）：${summary}]`;
+    }
+
+    return "";
+  }
+
+  private applyOwnerSubagentCancelDirectives(
+    rawReply: string,
+    context: { threadId: string; role: ThreadRole }
+  ): string {
+    const matches = Array.from(rawReply.matchAll(CANCEL_SUBAGENT_TAG_REGEX));
+    if (matches.length === 0) return rawReply;
+    const cleaned = rawReply.replace(CANCEL_SUBAGENT_TAG_REGEX, "").trim();
+    if (context.role !== "owner") {
+      this.emitActivity({
+        level: "warn",
+        category: "harness",
+        title: "已拦截非 Owner 角色的后台任务取消指令",
+        threadId: context.threadId,
+      });
+      return cleaned;
+    }
+    for (const m of matches) {
+      const target = (m[1] || "").trim();
+      if (!target) continue;
+      if (target.toLowerCase() === "all") {
+        const ids = Array.from(this.activeSubagents.keys());
+        for (const id of ids) {
+          this.abortSubagent(id);
+        }
+      } else {
+        this.abortSubagent(target);
+      }
+    }
+    return cleaned;
   }
 
   private rememberAgentSentId(messageId?: string | null): void {
@@ -2039,12 +2236,14 @@ export class AgentEngine {
     const subNotesPrefix = recentSubNotes?.length
       ? `${recentSubNotes.join("\n")}\n\n`
       : "";
+    const liveSubagentStatus = this.buildLiveSubagentStatusBlock(role, threadId);
     const excludeSet = excludeMessageIds?.length ? new Set(excludeMessageIds) : undefined;
     const baseEnrichedBlock =
       subNotesPrefix +
       (ctx.allowMediaReturn
         ? `${messageBlock}\n[本会话文件/图片输出目录: ${ctx.threadOutbox}]`
-        : messageBlock);
+        : messageBlock) +
+      (liveSubagentStatus ? `\n\n${liveSubagentStatus}` : "");
     const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
 
     let cachedFreshHistory: string | null = null;
@@ -2317,7 +2516,12 @@ export class AgentEngine {
         role,
       });
 
-    const { cleanedReply, dispatchedTasks } = await this.extractAndDispatchSubagents(afterMemory, {
+    const afterCancel = this.applyOwnerSubagentCancelDirectives(afterMemory, {
+      threadId,
+      role,
+    });
+
+    const { cleanedReply, dispatchedTasks } = await this.extractAndDispatchSubagents(afterCancel, {
       threadId,
       role,
       isSelfTrigger: selfFlag,
@@ -2507,17 +2711,52 @@ export class AgentEngine {
       resolved;
 
     const startedAt = Date.now();
-    this.activeSubagents.set(subId, {
+    const initialStep: SubagentStepEvent = {
+      ts: startedAt,
+      kind: "status",
+      label: `已启动后台任务 (${displayTarget})`,
+      detail: task.slice(0, 180),
+    };
+    const activeTask: ActiveSubagentTask = {
       id: subId,
       threadId,
+      peerLabel,
       role,
-      task: task.slice(0, 120),
+      task: task.slice(0, 200),
       harness,
       model: modelOverride,
+      reasoningEffort: reasoningEffortOverride,
+      displayTarget,
       startedAt,
+      latestStep: initialStep.label,
+      steps: [initialStep],
+      lastEmitAt: startedAt,
       controller,
-    });
+    };
+    this.activeSubagents.set(subId, activeTask);
     this.emitRuntimeState();
+
+    const appendStep = (step: {
+      kind: SubagentStepEvent["kind"];
+      label: string;
+      detail?: string;
+    }) => {
+      const now = Date.now();
+      activeTask.steps.push({
+        ts: now,
+        kind: step.kind,
+        label: step.label,
+        ...(step.detail ? { detail: step.detail } : {}),
+      });
+      if (activeTask.steps.length > MAX_STEPS_PER_SUBAGENT) {
+        activeTask.steps.splice(0, activeTask.steps.length - MAX_STEPS_PER_SUBAGENT);
+      }
+      activeTask.latestStep = step.detail ? `${step.label}: ${step.detail.slice(0, 72)}` : step.label;
+      if (now - activeTask.lastEmitAt >= 600) {
+        activeTask.lastEmitAt = now;
+        this.emitRuntimeState();
+      }
+    };
 
     this.emitActivity({
       level: "info",
@@ -2588,10 +2827,11 @@ export class AgentEngine {
         imagePaths: validImages,
         sandboxMode: ctx.sandboxMode,
         networkAccess: ctx.networkAccess,
-        timeoutMs: Math.max(cfg.turnTimeoutMs || 300000, 300000),
+        timeoutMs: 0, // Background subagents run without hard timeout until done or manually cancelled
         isolateCodingInstructions: role !== "owner",
         ...(subClaudeSystemPrompt ? { systemPromptOverride: subClaudeSystemPrompt } : {}),
         signal: controller.signal,
+        onProgress: appendStep,
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
         ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
@@ -2650,6 +2890,7 @@ export class AgentEngine {
 
       const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       const preview = formatActionsPreview(actions, 140);
+      this.recordSubagentFinished(activeTask, "succeeded", { resultPreview: preview });
       this.pushSubagentNote(
         threadId,
         role === "owner"
@@ -2668,8 +2909,10 @@ export class AgentEngine {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (controller.signal.aborted || msg.includes("ABORTED_BY_USER")) {
+        this.recordSubagentFinished(activeTask, "aborted", { error: "已中止" });
         return;
       }
+      this.recordSubagentFinished(activeTask, "failed", { error: msg.slice(0, 240) });
       this.emitActivity({
         level: "error",
         category: "harness",
@@ -2690,13 +2933,16 @@ export class AgentEngine {
         "哎呀 刚才这边卡住了没搞成 晚点我再重新弄下",
         "我趣 刚刚弄一半翻车了 稍等回头我再帮你看",
       ];
-      const errText = errFallbackPool[Math.floor(Math.random() * errFallbackPool.length)];
+      const errText =
+        role === "owner"
+          ? `后台任务「${task.slice(0, 42)}」执行失败：${msg.slice(0, 140)}`
+          : errFallbackPool[Math.floor(Math.random() * errFallbackPool.length)];
       try {
         await this.sendActions(
           threadId,
           `${subId}-err`,
           [{ kind: "text", text: errText }],
-          { keyPrefix: "subagent-err", skipFirstDelay: true }
+          { keyPrefix: "subagent-err", skipFirstDelay: true, role }
         );
       } catch {
         // ignore secondary send error

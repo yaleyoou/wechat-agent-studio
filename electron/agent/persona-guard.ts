@@ -91,7 +91,7 @@ export function detectPersonaLeak(
     const antiTuring = opts?.antiTuringTestGuard !== false;
     // Strip internal tags & URLs so media paths/links don't trigger structural checks
     const visible = clean
-      .replace(/\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|REMEMBER|NO_REPLY)[^\]]*\]\]/gi, " ")
+      .replace(/\[\[(?:IMAGE|FILE|STICKER|QUOTE|DELEGATE|CANCEL_SUBAGENT|REMEMBER|NO_REPLY)[^\]]*\]\]/gi, " ")
       .replace(/https?:\/\/\S+/gi, " ")
       .replace(/\|\|\|/g, "\n")
       .trim();

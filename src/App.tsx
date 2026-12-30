@@ -16,6 +16,7 @@ import { AutomationPanel } from "./components/AutomationPanel";
 import { StickerGallery } from "./components/StickerGallery";
 import { ActivityConsole } from "./components/ActivityConsole";
 import { ContactAvatar } from "./components/ContactAvatar";
+import { SubagentDrawer } from "./components/SubagentDrawer";
 
 type ToastLevel = "info" | "success" | "warn" | "error";
 
@@ -230,6 +231,10 @@ export default function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [pendingMemoryThreadId, setPendingMemoryThreadId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [subagentDrawer, setSubagentDrawer] = useState<{
+    open: boolean;
+    threadId?: string | null;
+  }>({ open: false, threadId: null });
   const [snapshot, setSnapshot] = useState<AppSnapshot>(DEFAULT_SNAPSHOT);
   const [booting, setBooting] = useState(hasStudioApi);
 
@@ -690,6 +695,25 @@ export default function App() {
     setActiveTab("memory");
   }, []);
 
+  const handleOpenSubagentDrawer = useCallback((threadId?: string) => {
+    setSubagentDrawer({ open: true, threadId: threadId || null });
+  }, []);
+
+  const handleAbortSubagent = useCallback(
+    async (subagentId: string) => {
+      if (!window.studio?.abortSubagent) return;
+      try {
+        const res = await window.studio.abortSubagent(subagentId);
+        if (res.aborted) {
+          notify("info", "已中止该后台任务");
+        }
+      } catch (err) {
+        notify("error", `中止任务失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [notify],
+  );
+
   const handleClearLogView = useCallback(() => {
     let maxTs = Date.now();
     for (const l of snapshot.recentLogs) {
@@ -740,6 +764,7 @@ export default function App() {
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           onToggleAgentRunning={handleToggleAgentRunning}
           onOpenAuthModal={() => setAuthModalOpen(true)}
+          onOpenSubagentDrawer={() => handleOpenSubagentDrawer()}
           onRenameAccount={handleRenameAccount}
         />
 
@@ -772,6 +797,7 @@ export default function App() {
                   externalSelect={externalSelect}
                   onActiveThreadChange={setActiveThreadId}
                   onOpenPersonMemory={handleOpenPersonMemory}
+                  onOpenSubagentDrawer={handleOpenSubagentDrawer}
                   onRefreshChats={refreshChats}
                   onMarkChatRead={handleMarkChatRead}
                   onUpdateAgentConfig={handleUpdateAgentConfig}
@@ -847,6 +873,20 @@ export default function App() {
         accounts={snapshot.accounts}
         onAfterChange={handleAfterAuthChange}
         onNotify={notify}
+      />
+
+      {/* Codex-style Clickable Background Tasks Monitor Drawer */}
+      <SubagentDrawer
+        open={subagentDrawer.open}
+        initialThreadId={subagentDrawer.threadId}
+        activeSubagents={snapshot.agentState.activeSubagents || []}
+        recentSubagents={snapshot.agentState.recentSubagents || []}
+        onClose={() => setSubagentDrawer({ open: false, threadId: null })}
+        onJumpToThread={(tid) => {
+          setActiveTab("chat");
+          setExternalSelect({ threadId: tid, seq: Date.now() });
+        }}
+        onAbortSubagent={handleAbortSubagent}
       />
 
       {/* In-App Clickable Incoming Message Banner (when viewing another tab/chat) */}

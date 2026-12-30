@@ -1558,6 +1558,11 @@ function registerIpcHandlers(): void {
     return { ok: true, aborted };
   });
 
+  ipcMain.handle("studio:abortSubagent", async (_e, subagentId: string) => {
+    const aborted = agentEngine.abortSubagent(String(subagentId || "").trim());
+    return { ok: true, aborted };
+  });
+
   // Harnesses & Providers
   ipcMain.handle("studio:detectHarnesses", async () => {
     cachedHarnesses = await providerManager.detectAll();

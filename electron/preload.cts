@@ -98,6 +98,7 @@ const api: StudioApi = {
   pauseThreadAi: (threadId: string, minutes: number | "forever") =>
     ipcRenderer.invoke("studio:pauseThreadAi", threadId, minutes),
   abortThreadTurn: (threadId: string) => ipcRenderer.invoke("studio:abortThreadTurn", threadId),
+  abortSubagent: (subagentId: string) => ipcRenderer.invoke("studio:abortSubagent", subagentId),
 
   // Harnesses & Providers
   detectHarnesses: () => ipcRenderer.invoke("studio:detectHarnesses"),

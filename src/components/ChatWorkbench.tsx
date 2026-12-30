@@ -152,6 +152,7 @@ interface ChatWorkbenchProps {
   externalSelect?: { threadId: string; seq: number } | null;
   onActiveThreadChange?: (threadId: string | null) => void;
   onOpenPersonMemory?: (threadId: string) => void;
+  onOpenSubagentDrawer?: (threadId?: string) => void;
   onRefreshChats: () => Promise<void>;
   onMarkChatRead: (threadId: string) => Promise<void>;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<void>;
@@ -445,6 +446,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   externalSelect = null,
   onActiveThreadChange,
   onOpenPersonMemory,
+  onOpenSubagentDrawer,
   onRefreshChats,
   onMarkChatRead,
   onUpdateAgentConfig,
@@ -2636,18 +2638,23 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   </span>
                 )}
                 {activeThreadSubagents.length > 0 && (
-                  <span
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--cyan-soft)] text-cyan-tone text-[12px] font-medium shrink-0"
-                    title={activeThreadSubagents
-                      .map((s) => {
-                        const tag = [s.harness, s.model].filter(Boolean).join("/");
-                        return `• ${tag ? `[${tag}] ` : ""}${s.task}`;
-                      })
-                      .join("\n")}
+                  <button
+                    type="button"
+                    onClick={() => onOpenSubagentDrawer?.(selectedChat.id)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--cyan-soft)] hover:brightness-95 dark:hover:brightness-110 text-cyan-tone text-[12px] font-medium shrink-0 cursor-pointer transition"
+                    title={
+                      activeThreadSubagents
+                        .map((s) => {
+                          const tag = s.displayTarget || [s.harness, s.model].filter(Boolean).join("/");
+                          const step = s.latestStep ? ` · ${s.latestStep}` : "";
+                          return `• ${tag ? `[${tag}] ` : ""}${s.task}${step}`;
+                        })
+                        .join("\n") + "\n\n点击打开后台任务实时监视器"
+                    }
                   >
                     <Loader2 className="w-3 h-3 animate-spin" />
                     <span>后台任务 {activeThreadSubagents.length}</span>
-                  </span>
+                  </button>
                 )}
                 {(activeThreadInFlight ||
                   activeThreadDebouncing ||

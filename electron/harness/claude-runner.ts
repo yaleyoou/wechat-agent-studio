@@ -112,14 +112,17 @@ function spawnCommand(
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killChild();
-    }, Math.max(1000, options.timeoutMs));
-    timer.unref?.();
+    const hasTimeout = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0;
+    const timer = hasTimeout
+      ? setTimeout(() => {
+          timedOut = true;
+          killChild();
+        }, Math.max(1000, options.timeoutMs))
+      : null;
+    timer?.unref?.();
 
     const cleanupTimers = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       options.signal?.removeEventListener("abort", onAbort);
     };

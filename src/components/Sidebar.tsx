@@ -56,6 +56,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onToggleAgentRunning: (next: boolean) => void;
   onOpenAuthModal: () => void;
+  onOpenSubagentDrawer: () => void;
   onRenameAccount: (accountId: string, alias: string) => Promise<void>;
 }
 
@@ -75,6 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onToggleAgentRunning,
   onOpenAuthModal,
+  onOpenSubagentDrawer,
   onRenameAccount,
 }) => {
   const [editingAccount, setEditingAccount] = useState(false);
@@ -157,8 +159,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
   ];
 
-  const busyCount =
-    agentState.inFlightThreads.length + (agentState.activeSubagents?.length || 0);
+  const activeSubCount = agentState.activeSubagents?.length || 0;
+  const recentSubCount = agentState.recentSubagents?.length || 0;
+  const busyCount = agentState.inFlightThreads.length + activeSubCount;
 
   return (
     <aside className="w-[232px] shrink-0 h-full bg-sidebar border-r border-hairline flex flex-col select-none">
@@ -206,6 +209,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Compact Bottom Control Dock */}
       <div className="px-2.5 pb-2.5 pt-2 space-y-2 border-t border-hairline shrink-0">
+        {/* Clickable Background Tasks Monitor Pill (Codex-style live tasks button) */}
+        <button
+          type="button"
+          onClick={onOpenSubagentDrawer}
+          className={`no-drag w-full px-3 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 text-left ${
+            activeSubCount > 0
+              ? "bg-[var(--cyan-soft)]/80 hover:bg-[var(--cyan-soft)] text-primary border border-cyan-500/25"
+              : "bg-surface hover:bg-surface-2/80 text-secondary"
+          }`}
+          style={{ boxShadow: "var(--shadow-card)" }}
+          title="点击查看所有后台任务的实时执行进度与历史记录"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            {activeSubCount > 0 ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-tone shrink-0" />
+            ) : (
+              <Cpu className="w-3.5 h-3.5 text-muted shrink-0" />
+            )}
+            <span className="text-[12.5px] font-medium truncate">
+              {activeSubCount > 0 ? "后台任务运行中" : "后台任务"}
+            </span>
+          </span>
+          {activeSubCount > 0 ? (
+            <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-cyan-500/20 text-cyan-tone text-[11px] font-semibold tabular-nums inline-flex items-center justify-center shrink-0">
+              {activeSubCount}
+            </span>
+          ) : recentSubCount > 0 ? (
+            <span className="text-[11.5px] text-faint tabular-nums shrink-0">
+              {recentSubCount} 条
+            </span>
+          ) : (
+            <span className="text-[11.5px] text-faint shrink-0">空闲</span>
+          )}
+        </button>
+
         {/* Master Auto-Reply Switch */}
         <button
           type="button"

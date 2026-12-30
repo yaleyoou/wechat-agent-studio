@@ -406,14 +406,30 @@ export interface ActivityEvent {
   meta?: Record<string, unknown>;
 }
 
+export interface SubagentStepEvent {
+  ts: number;
+  kind: "status" | "thinking" | "search" | "command" | "tool" | "text" | "error";
+  label: string;
+  detail?: string;
+}
+
 export interface ActiveSubagentInfo {
   id: string;
   threadId: string;
+  peerLabel?: string;
   role: ThreadRole;
   task: string;
   harness?: HarnessId;
   model?: string;
+  reasoningEffort?: string;
+  displayTarget?: string;
+  status?: "running" | "succeeded" | "failed" | "aborted";
   startedAt: number;
+  finishedAt?: number | null;
+  latestStep?: string;
+  steps?: SubagentStepEvent[];
+  resultPreview?: string;
+  error?: string;
 }
 
 export interface AgentRuntimeState {
@@ -423,6 +439,7 @@ export interface AgentRuntimeState {
   inFlightThreads: string[];
   debouncingThreads: string[];
   activeSubagents?: ActiveSubagentInfo[];
+  recentSubagents?: ActiveSubagentInfo[];
   sessionCount: number;
   stickerCount: number;
   startedAt: number | null;
@@ -550,6 +567,7 @@ export interface StudioApi {
   generateReplyOnce: (threadId: string, promptOverride?: string) => Promise<{ ok: boolean; reply?: string; error?: string }>;
   pauseThreadAi: (threadId: string, minutes: number | "forever") => Promise<AgentConfig>;
   abortThreadTurn: (threadId: string) => Promise<{ ok: boolean; aborted: boolean }>;
+  abortSubagent: (subagentId: string) => Promise<{ ok: boolean; aborted: boolean }>;
 
   // Harnesses & Providers (cc-switch style)
   detectHarnesses: () => Promise<HarnessDetection[]>;

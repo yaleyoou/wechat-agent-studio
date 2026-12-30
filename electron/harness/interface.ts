@@ -23,6 +23,11 @@ export interface HarnessRunRequest {
   systemPromptOverride?: string;
   extraEnv?: Record<string, string>;
   signal?: AbortSignal;
+  onProgress?: (event: {
+    kind: "status" | "thinking" | "search" | "command" | "tool" | "text" | "error";
+    label: string;
+    detail?: string;
+  }) => void;
 }
 
 export interface HarnessTokenUsage {

@@ -349,6 +349,7 @@ function spawnCommand(
     stdinText?: string;
     timeoutMs: number;
     signal?: AbortSignal;
+    onStdoutLine?: (line: string) => void;
   }
 ): Promise<SubprocessOutput> {
   return new Promise((resolve, reject) => {
@@ -391,22 +392,41 @@ function spawnCommand(
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killChild();
-    }, Math.max(1000, options.timeoutMs));
-    timer.unref?.();
+    const hasTimeout = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0;
+    const timer = hasTimeout
+      ? setTimeout(() => {
+          timedOut = true;
+          killChild();
+        }, Math.max(1000, options.timeoutMs))
+      : null;
+    timer?.unref?.();
 
     const cleanupTimers = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       options.signal?.removeEventListener("abort", onAbort);
     };
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
+    let stdoutLineBuf = "";
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
+      if (options.onStdoutLine) {
+        stdoutLineBuf += chunk;
+        const lines = stdoutLineBuf.split(/\r?\n/);
+        stdoutLineBuf = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim();
+          if (trimmed) {
+            try {
+              options.onStdoutLine(trimmed);
+            } catch {
+              // Ignore progress listener errors
+            }
+          }
+        }
+      }
     });
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
@@ -720,12 +740,98 @@ export class CodexRunner implements IHarnessRunner {
     const outFile = path.join(tmpDir, "last-message.txt");
     try {
       const args = this.buildArgs(req, outFile, resumeSessionId);
+      const handleProgressLine = req.onProgress
+        ? (line: string) => {
+            if (!line.startsWith("{")) return;
+            try {
+              const obj = JSON.parse(line) as Record<string, unknown>;
+              const evtType = typeof obj.type === "string" ? obj.type : "";
+              if (evtType === "turn.started") {
+                req.onProgress?.({ kind: "status", label: "开始推理" });
+                return;
+              }
+              if (evtType === "item.started" || evtType === "item.completed") {
+                const item =
+                  obj.item && typeof obj.item === "object"
+                    ? (obj.item as Record<string, unknown>)
+                    : null;
+                if (!item) return;
+                const itemType = String(item.type || "").toLowerCase();
+                if (itemType === "command_execution" && evtType === "item.started") {
+                  const cmd = typeof item.command === "string" ? item.command.trim() : "";
+                  req.onProgress?.({
+                    kind: "command",
+                    label: "执行命令",
+                    detail: cmd.slice(0, 180) || undefined,
+                  });
+                } else if (itemType === "web_search" && evtType === "item.started") {
+                  const q =
+                    typeof item.query === "string"
+                      ? item.query.trim()
+                      : typeof item.text === "string"
+                        ? item.text.trim()
+                        : "";
+                  req.onProgress?.({
+                    kind: "search",
+                    label: "联网检索",
+                    detail: q.slice(0, 180) || undefined,
+                  });
+                } else if (itemType === "file_change" && evtType === "item.completed") {
+                  const changes = Array.isArray(item.changes) ? item.changes : [];
+                  const paths = changes
+                    .map((c) =>
+                      c && typeof c === "object" && typeof (c as Record<string, unknown>).path === "string"
+                        ? String((c as Record<string, unknown>).path)
+                        : ""
+                    )
+                    .filter(Boolean)
+                    .slice(0, 3);
+                  req.onProgress?.({
+                    kind: "tool",
+                    label: "修改文件",
+                    detail: paths.join(", ") || undefined,
+                  });
+                } else if (itemType === "mcp_tool_call" && evtType === "item.started") {
+                  const toolName =
+                    [item.server, item.tool].filter((x) => typeof x === "string" && x).join("/") ||
+                    "MCP 工具";
+                  req.onProgress?.({
+                    kind: "tool",
+                    label: `调用 ${toolName}`,
+                  });
+                } else if (itemType === "reasoning" && evtType === "item.completed") {
+                  const summary = typeof item.text === "string" ? item.text.trim() : "";
+                  if (summary) {
+                    req.onProgress?.({
+                      kind: "thinking",
+                      label: "推理思考",
+                      detail: summary.replace(/\s+/g, " ").slice(0, 160),
+                    });
+                  }
+                } else if (itemType === "agent_message" && evtType === "item.completed") {
+                  const txt = typeof item.text === "string" ? item.text.trim() : "";
+                  if (txt) {
+                    req.onProgress?.({
+                      kind: "text",
+                      label: "生成答复",
+                      detail: txt.replace(/\s+/g, " ").slice(0, 160),
+                    });
+                  }
+                }
+              }
+            } catch {
+              // Ignore non-JSONL lines
+            }
+          }
+        : undefined;
+
       const res = await spawnCommand(binaryPath, args, {
         cwd: req.workspaceDir,
         env,
         stdinText: req.prompt,
         timeoutMs: req.timeoutMs,
         signal: req.signal,
+        onStdoutLine: handleProgressLine,
       });
 
       if (res.aborted) {
