@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   ChevronDown,
   Clock,
   Columns2,
+  Copy,
   Loader2,
   Pin,
   Plus,
@@ -36,6 +38,7 @@ interface MemoryPersonaPanelProps {
   chats: WeChatChat[];
   initialPersonThreadId?: string | null;
   onClearInitialPersonThread?: () => void;
+  onJumpToThread?: (threadId: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveMemory: (content: string) => Promise<boolean | void>;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
@@ -208,6 +211,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   chats,
   initialPersonThreadId = null,
   onClearInitialPersonThread,
+  onJumpToThread,
   onDirtyChange,
   onSaveMemory,
   onUpdateAgentConfig,
@@ -240,6 +244,12 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const [savingPerson, setSavingPerson] = useState(false);
   const [consolidatingMode, setConsolidatingMode] = useState<"extract" | "rotate" | null>(null);
   const [compactingPerson, setCompactingPerson] = useState(false);
+  const [personContextMenu, setPersonContextMenu] = useState<{
+    id: string;
+    label: string;
+    top: number;
+    left: number;
+  } | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
   const [distillerOpen, setDistillerOpen] = useState(false);
@@ -550,15 +560,15 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     }
   }, [selectedPersonId, selectedPerson?.label, savingPerson, personDraft, onNotify]);
 
-  const handleConsolidatePerson = async (rotateSession: boolean) => {
-    const targetId = selectedPersonId;
+  const handleConsolidatePerson = async (rotateSession: boolean, overrideThreadId?: string) => {
+    const targetId = overrideThreadId || selectedPersonId;
     if (!targetId || consolidatingMode || compactingPerson) return;
     if (!window.studio?.consolidateThreadMemory) {
       onNotify("warn", "浏览器预览模式无法提炼聊天记忆");
       return;
     }
     // Save unsaved manual edits first so extraction sees latest manualNotes
-    if (isPersonDirty) {
+    if (targetId === selectedPersonId && isPersonDirty) {
       await handleSavePersonClick();
     }
     setConsolidatingMode(rotateSession ? "rotate" : "extract");
@@ -592,14 +602,14 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     }
   };
 
-  const handleCompactPerson = async () => {
-    const targetId = selectedPersonId;
+  const handleCompactPerson = async (overrideThreadId?: string) => {
+    const targetId = overrideThreadId || selectedPersonId;
     if (!targetId || compactingPerson || consolidatingMode) return;
     if (!window.studio?.compactThreadMemory) {
       onNotify("warn", "浏览器预览模式无法整理记忆");
       return;
     }
-    if (isPersonDirty) {
+    if (targetId === selectedPersonId && isPersonDirty) {
       await handleSavePersonClick();
     }
     setCompactingPerson(true);
@@ -670,6 +680,10 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (personContextMenu) {
+          setPersonContextMenu(null);
+          return;
+        }
         if (confirmDeleteKey) {
           setConfirmDeleteKey(null);
           return;
@@ -695,6 +709,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     confirmDeleteKey,
+    personContextMenu,
     strategyOpen,
     distillerOpen,
     activeDoc,
@@ -1068,6 +1083,15 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                       key={p.id}
                       type="button"
                       onClick={() => setSelectedPersonId(p.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const menuW = 210;
+                        const menuH = 225;
+                        const left = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+                        const top = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+                        setPersonContextMenu({ id: p.id, label: p.label, top, left });
+                      }}
                       className={`w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-xl text-left transition-colors ${
                         active
                           ? "bg-[var(--bg-active)] text-primary"
@@ -1150,6 +1174,17 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                           <ShieldCheck className="w-3.5 h-3.5" />
                           <span>仅此会话可见</span>
                         </span>
+                        {onJumpToThread && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToThread(selectedPerson.id)}
+                            className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
+                            title={`切回与「${selectedPerson.label}」的聊天窗口`}
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5 text-accent" />
+                            <span>去聊天</span>
+                          </button>
+                        )}
                       </div>
                       <div className="text-[12px] font-mono text-faint mt-1 truncate">
                         {selectedPerson.id}
@@ -1735,6 +1770,111 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             />
           </div>
         </div>
+      )}
+
+      {/* Right-click context menu for contact list in People Memory tab */}
+      {personContextMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setPersonContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setPersonContextMenu(null);
+            }}
+          />
+          <div
+            className="fixed z-50 w-[210px] rounded-xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
+            style={{
+              top: personContextMenu.top,
+              left: personContextMenu.left,
+              boxShadow: "var(--shadow-modal)",
+            }}
+          >
+            <div className="px-2.5 py-1.5 border-b border-hairline mb-1">
+              <div className="text-[12.5px] font-medium text-primary truncate">
+                {personContextMenu.label}
+              </div>
+              <div className="text-[11px] font-mono text-faint truncate">
+                {personContextMenu.id}
+              </div>
+            </div>
+            {onJumpToThread && (
+              <button
+                type="button"
+                onClick={() => {
+                  const tid = personContextMenu.id;
+                  setPersonContextMenu(null);
+                  onJumpToThread(tid);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] font-medium text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <ArrowUpRight className="w-3.5 h-3.5 text-accent shrink-0" />
+                <span>去聊天</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={Boolean(consolidatingMode) || compactingPerson}
+              onClick={() => {
+                const tid = personContextMenu.id;
+                setPersonContextMenu(null);
+                setSelectedPersonId(tid);
+                void handleConsolidatePerson(false, tid);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2 disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />
+              <span>立即提炼记忆</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(consolidatingMode) || compactingPerson}
+              onClick={() => {
+                const tid = personContextMenu.id;
+                setPersonContextMenu(null);
+                setSelectedPersonId(tid);
+                void handleCompactPerson(tid);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2 disabled:opacity-50"
+            >
+              <Wand2 className="w-3.5 h-3.5 text-accent shrink-0" />
+              <span>智能整理记忆</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(consolidatingMode) || compactingPerson}
+              onClick={() => {
+                const tid = personContextMenu.id;
+                setPersonContextMenu(null);
+                setSelectedPersonId(tid);
+                void handleConsolidatePerson(true, tid);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2 disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-emerald-tone shrink-0" />
+              <span>压缩并换新会话</span>
+            </button>
+            <div className="my-1 border-t border-hairline" />
+            <button
+              type="button"
+              onClick={async () => {
+                const tid = personContextMenu.id;
+                setPersonContextMenu(null);
+                try {
+                  await navigator.clipboard.writeText(tid);
+                  onNotify("success", `已复制微信 ID：${tid}`);
+                } catch {
+                  onNotify("error", "复制失败");
+                }
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-muted hover:text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+            >
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              <span>复制微信 ID</span>
+            </button>
+          </div>
+        </>
       )}
 
       <StyleDistillerModal

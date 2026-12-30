@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ArrowUpRight,
   Bell,
+  BookOpenText,
   CalendarClock,
   CheckCircle2,
   Clock,
@@ -28,6 +30,8 @@ interface ScheduledTasksSectionProps {
   tasks: ScheduledTask[];
   chats: WeChatChat[];
   agentConfig: AgentConfig;
+  onJumpToThread?: (threadId: string) => void;
+  onOpenPersonMemory?: (threadId: string) => void;
   onPatchScheduledConfig: (patch: Partial<ScheduledTasksConfig>) => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
@@ -129,6 +133,8 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   tasks,
   chats,
   agentConfig,
+  onJumpToThread,
+  onOpenPersonMemory,
   onPatchScheduledConfig,
   onNotify,
 }) => {
@@ -927,8 +933,32 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                         {task.content}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
-                        <span>发给：{task.targetLabel || task.targetThreadId}</span>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-muted">
+                        {onJumpToThread && task.targetThreadId ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onJumpToThread(task.targetThreadId)}
+                              className="inline-flex items-center gap-0.5 text-secondary hover:text-accent transition-colors"
+                              title={`点击直达「${task.targetLabel || task.targetThreadId}」的聊天会话`}
+                            >
+                              <span>发给：{task.targetLabel || task.targetThreadId}</span>
+                              <ArrowUpRight className="w-3 h-3 opacity-70" />
+                            </button>
+                            {onOpenPersonMemory && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenPersonMemory(task.targetThreadId)}
+                                className="p-0.5 rounded text-faint hover:text-accent transition-colors"
+                                title={`打开「${task.targetLabel || task.targetThreadId}」的专属记忆`}
+                              >
+                                <BookOpenText className="w-3 h-3" />
+                              </button>
+                            )}
+                          </span>
+                        ) : (
+                          <span>发给：{task.targetLabel || task.targetThreadId}</span>
+                        )}
                         <span>·</span>
                         <span>{describeSchedule(task)}</span>
                         {isActive && task.nextRunAt && (

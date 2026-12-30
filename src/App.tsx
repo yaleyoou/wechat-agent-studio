@@ -167,8 +167,8 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       contextTokenBudget: 160000,
       maxSessionTurns: 500,
       rotateIdleHours: 336,
-      maxEpisodes: 5,
-      maxFacts: 25,
+      maxEpisodes: 6,
+      maxFacts: 40,
     },
     humanRealism: {
       typingDelayEnabled: true,
@@ -1157,6 +1157,11 @@ export default function App() {
                     chats={chats}
                     initialPersonThreadId={pendingMemoryThreadId}
                     onClearInitialPersonThread={() => setPendingMemoryThreadId(null)}
+                    onJumpToThread={(tid) => {
+                      navigateSeqRef.current += 1;
+                      setActiveTab("chat");
+                      setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
+                    }}
                     onDirtyChange={setMemoryDirty}
                     onSaveMemory={handleSaveMemory}
                     onUpdateAgentConfig={handleUpdateAgentConfig}
@@ -1171,6 +1176,12 @@ export default function App() {
                     scheduledTasks={snapshot.scheduledTasks || []}
                     onUpdateAgentConfig={handleUpdateAgentConfig}
                     onOpenSettings={openSettingsSection}
+                    onJumpToThread={(tid) => {
+                      navigateSeqRef.current += 1;
+                      setActiveTab("chat");
+                      setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
+                    }}
+                    onOpenPersonMemory={handleOpenPersonMemory}
                     onNotify={notify}
                   />
                 )}
@@ -1197,6 +1208,7 @@ export default function App() {
                       setActiveTab("chat");
                       setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
                     }}
+                    onOpenPersonMemory={handleOpenPersonMemory}
                   />
                 )}
               </Suspense>
@@ -1227,6 +1239,12 @@ export default function App() {
           navigateSeqRef.current += 1;
           setActiveTab("chat");
           setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
+        }}
+        onOpenPersonMemory={(tid) => {
+          setAuthModalOpen(false);
+          setSubagentDrawer({ open: false, threadId: null });
+          setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
+          handleOpenPersonMemory(tid);
         }}
         onOpenAuthModal={() => {
           setSubagentDrawer({ open: false, threadId: null });

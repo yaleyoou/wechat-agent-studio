@@ -32,6 +32,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onSelectTab: (tab: NavTab) => void;
   onJumpToThread: (threadId: string) => void;
+  onOpenPersonMemory?: (threadId: string) => void;
   onOpenAuthModal: () => void;
   onOpenSubagentDrawer: () => void;
   onOpenSettings: (section?: string) => void;
@@ -64,6 +65,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   onSelectTab,
   onJumpToThread,
+  onOpenPersonMemory,
   onOpenAuthModal,
   onOpenSubagentDrawer,
   onOpenSettings,
@@ -145,11 +147,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             fallbackClassName="bg-surface-3 text-secondary text-[11px] font-semibold"
           />
         ),
-        badge: roleTag ? (
-          <span className="px-1.5 py-0.5 rounded bg-surface-2 text-muted text-[10.5px] font-mono">
-            {roleTag}
-          </span>
-        ) : undefined,
+        badge: (
+          <div className="flex items-center gap-1.5">
+            {onOpenPersonMemory && (
+              <span
+                role="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenPersonMemory(chat.id);
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-2 hover:bg-[var(--accent-soft)] text-muted hover:text-accent text-[10.5px] transition-colors"
+                title={`直接打开「${displayName}」的人物专属记忆`}
+              >
+                <BookOpenText className="w-3 h-3" />
+                <span>记忆</span>
+              </span>
+            )}
+            {roleTag && (
+              <span className="px-1.5 py-0.5 rounded bg-surface-2 text-muted text-[10.5px] font-mono">
+                {roleTag}
+              </span>
+            )}
+          </div>
+        ),
         onSelect: () => {
           onJumpToThread(chat.id);
           onClose();
@@ -401,6 +423,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     skin,
     onClose,
     onJumpToThread,
+    onOpenPersonMemory,
     onSelectTab,
     onOpenSubagentDrawer,
     onToggleAgentRunning,

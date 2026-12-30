@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpRight,
+  BookOpenText,
   Check,
   ChevronDown,
   ChevronRight,
@@ -22,6 +23,7 @@ interface ActivityConsoleProps {
   agentConfig?: AgentConfig;
   onClearView: () => void;
   onJumpToThread?: (threadId: string) => void;
+  onOpenPersonMemory?: (threadId: string) => void;
   onNotify?: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -94,6 +96,7 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
   agentConfig,
   onClearView,
   onJumpToThread,
+  onOpenPersonMemory,
   onNotify,
 }) => {
   const [category, setCategory] = useState<CategoryFilter>("all");
@@ -527,9 +530,38 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                           {ev.harness && <span>引擎：{ev.harness}</span>}
                           {ev.threadId && <span>会话：{ev.threadId}</span>}
                         </div>
-                        <button
-                          type="button"
-                          onClick={async (e) => {
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {ev.threadId && onJumpToThread && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToThread(ev.threadId!);
+                              }}
+                              className="studio-btn studio-btn-ghost h-7 px-2 text-[11.5px] text-secondary hover:text-accent"
+                              title="跳转到该会话聊天窗口"
+                            >
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                              <span>去聊天</span>
+                            </button>
+                          )}
+                          {ev.threadId && onOpenPersonMemory && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenPersonMemory(ev.threadId!);
+                              }}
+                              className="studio-btn studio-btn-ghost h-7 px-2 text-[11.5px] text-secondary hover:text-accent"
+                              title="打开该联系人的专属记忆"
+                            >
+                              <BookOpenText className="w-3.5 h-3.5" />
+                              <span>专属记忆</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async (e) => {
                             e.stopPropagation();
                             const payload = [
                               `[${ev.ts}] [${ev.level.toUpperCase()}] [${ev.category}] ${ev.title}`,
@@ -565,6 +597,7 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
                           )}
                           <span>{copiedId === ev.id ? "已复制" : "复制"}</span>
                         </button>
+                        </div>
                       </div>
                       {ev.detail && (
                         <pre className="text-[12.5px] font-mono text-secondary whitespace-pre-wrap break-words leading-relaxed bg-surface-2/70 p-3 rounded-lg border border-hairline">

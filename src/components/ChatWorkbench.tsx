@@ -39,6 +39,7 @@ import {
   Send,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Smile,
   Sparkles,
   Square,
@@ -68,6 +69,7 @@ import type {
 import { HARNESS_LABELS } from "./Sidebar";
 import { ModelCombobox } from "./ModelCombobox";
 import { ContactAvatar, isAvatarEligible, refreshContactAvatar } from "./ContactAvatar";
+import { ContactSettingsModal } from "./ContactSettingsModal";
 import { formatLastMessagePreview } from "../utils/message-preview";
 
 export type RbacRoleState = "ignore" | ThreadRole;
@@ -487,7 +489,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   const [generating, setGenerating] = useState(false);
   const [proactiveLoading, setProactiveLoading] = useState(false);
-  const [resettingSession, setResettingSession] = useState(false);
   const [abortingTurn, setAbortingTurn] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [aiPreview, setAiPreview] = useState<{
@@ -525,11 +526,31 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const [threadSearchFilterOnly, setThreadSearchFilterOnly] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
-  // Right-click chat list context menu (WeChat-style)
+  // Right-click chat list / header context menu (WeChat-style)
   const [chatContextMenu, setChatContextMenu] = useState<{
     chat: WeChatChat;
     top: number;
     left: number;
+  } | null>(null);
+
+  // Right-click message bubble context menu
+  const [msgContextMenu, setMsgContextMenu] = useState<{
+    threadId: string;
+    msg: WeChatMessage;
+    senderLabel: string;
+    quotePreview: string;
+    copyText: string;
+    mediaDataUrl?: string | null;
+    isFile: boolean;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  // Unified per-contact permissions & automation settings modal
+  const [contactSettingsTarget, setContactSettingsTarget] = useState<{
+    id: string;
+    displayName: string;
+    kind: "direct" | "group";
   } | null>(null);
 
   // Manual quote reply target in composer
@@ -703,8 +724,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       if (e.key === "Escape") {
         if (lightboxUrl) setLightboxUrl(null);
         else if (chatHistoryModal) setChatHistoryModal(null);
+        else if (contactSettingsTarget) setContactSettingsTarget(null);
         else if (renameTarget) setRenameTarget(null);
         else if (whitelistOpen) setWhitelistOpen(false);
+        else if (chatContextMenu) setChatContextMenu(null);
+        else if (msgContextMenu) setMsgContextMenu(null);
         else if (roleMenu) setRoleMenu(null);
         else if (pauseMenu) setPauseMenu(null);
         else if (moreMenu) setMoreMenu(null);
@@ -724,8 +748,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     selectedThreadId,
     lightboxUrl,
     chatHistoryModal,
+    contactSettingsTarget,
     renameTarget,
     whitelistOpen,
+    chatContextMenu,
+    msgContextMenu,
     roleMenu,
     pauseMenu,
     moreMenu,
@@ -783,20 +810,24 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
   };
 
-  // Close floating header popovers on window resize
+  // Close floating header & context popovers on window resize
   useEffect(() => {
-    if (!roleMenu && !pauseMenu && !moreMenu && !overrideMenu) return;
+    if (!roleMenu && !pauseMenu && !moreMenu && !overrideMenu && !chatContextMenu && !msgContextMenu) {
+      return;
+    }
     const onResize = () => {
       setRoleMenu(null);
       setPauseMenu(null);
       setMoreMenu(null);
       setOverrideMenu(null);
+      setChatContextMenu(null);
+      setMsgContextMenu(null);
     };
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
     };
-  }, [roleMenu, pauseMenu, moreMenu, overrideMenu]);
+  }, [roleMenu, pauseMenu, moreMenu, overrideMenu, chatContextMenu, msgContextMenu]);
 
   const openRoleMenu = (chat: WeChatChat, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -809,7 +840,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
     const rect = e.currentTarget.getBoundingClientRect();
     const menuWidth = 296;
-    const menuHeight = 270;
+    const menuHeight = 350;
     const left = Math.max(
       12,
       Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12),
@@ -1002,18 +1033,95 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     [onNotify, onRefreshChats],
   );
 
-  const handleResetChatSessionById = useCallback(
-    async (chat: WeChatChat) => {
-      setChatContextMenu(null);
-      if (!window.studio) return;
+  const handleResetChatContextById = useCallback(
+    async (threadId: string, label?: string) => {
+      if (!window.studio) {
+        onNotify("warn", "浏览器预览模式无本地模型会话");
+        return;
+      }
       try {
-        await window.studio.resetSession(chat.id);
-        onNotify("success", `已清空「${getDisplayName(chat.id, chat.displayName)}」的 AI 短期上下文`);
+        await window.studio.resetSession(threadId);
+        onNotify(
+          "success",
+          `已重置「${label || getDisplayName(threadId, threadId)}」的底层对话窗口（专属记忆完整保留）`,
+        );
       } catch (err) {
-        onNotify("error", `清空失败：${err instanceof Error ? err.message : String(err)}`);
+        onNotify("error", `重置失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
     [getDisplayName, onNotify],
+  );
+
+  const handlePauseThreadAiById = useCallback(
+    async (threadId: string, minutes: number | "forever", label?: string) => {
+      if (!window.studio) {
+        onNotify("warn", "浏览器预览模式无法暂停后台 AI 接管");
+        return;
+      }
+      const peer = label || getDisplayName(threadId, threadId);
+      setPausingThread(true);
+      try {
+        await window.studio.pauseThreadAi(threadId, minutes);
+        setNowMs(Date.now());
+        if (minutes === "forever") {
+          onNotify("info", `已暂停「${peer}」AI 接管（直到手动恢复）`);
+        } else if (minutes > 0) {
+          onNotify("info", `已暂停「${peer}」AI 接管 ${minutes} 分钟`);
+        } else {
+          onNotify("success", `已立即恢复「${peer}」AI 接管`);
+        }
+      } catch (err) {
+        onNotify("error", `更新暂停状态失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setPausingThread(false);
+      }
+    },
+    [getDisplayName, onNotify],
+  );
+
+  const handleProactiveNowById = useCallback(
+    async (threadId: string, label?: string) => {
+      if (proactiveLoading) return;
+      if (!window.studio) {
+        onNotify("warn", "浏览器预览模式无法触发主动聊天");
+        return;
+      }
+      setProactiveLoading(true);
+      try {
+        const res = await window.studio.triggerProactiveNow(threadId, agentConfig.dryRun);
+        if (!res.ok) {
+          onNotify("error", res.error || "主动冒泡失败");
+        } else {
+          if (res.preview && selectedThreadIdRef.current === threadId) {
+            setAiPreview({ source: "proactive", text: res.preview });
+          }
+          const peer = label || getDisplayName(threadId, threadId);
+          onNotify(
+            "success",
+            agentConfig.dryRun
+              ? `已演练生成一条发给「${peer}」的主动消息`
+              : `已向「${peer}」触发主动冒泡`,
+          );
+          if (selectedThreadIdRef.current === threadId) {
+            void window.studio.listMessagesPage(threadId, { limit: 60 }).then((page) => {
+              if (selectedThreadIdRef.current !== threadId) return;
+              const freshItems = Array.isArray(page?.items) ? page.items : [];
+              setMessages((prev) => {
+                const map = new Map<string, WeChatMessage>();
+                for (const m of prev) map.set(m.id, m);
+                for (const m of freshItems) map.set(m.id, m);
+                return sortMessagesChronological(Array.from(map.values()));
+              });
+            }).catch(() => {});
+          }
+        }
+      } catch (err) {
+        onNotify("error", `主动冒泡异常：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setProactiveLoading(false);
+      }
+    },
+    [agentConfig.dryRun, getDisplayName, onNotify, proactiveLoading],
   );
 
   const openChatContextMenu = useCallback((chat: WeChatChat, e: React.MouseEvent) => {
@@ -1021,13 +1129,60 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     e.stopPropagation();
     setRoleMenu(null);
     setPauseMenu(null);
+    setMoreMenu(null);
     setOverrideMenu(null);
-    const menuWidth = 224;
-    const menuHeight = 310;
+    setMsgContextMenu(null);
+    const menuWidth = 244;
+    const menuHeight = 450;
     const left = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
     const top = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
     setChatContextMenu({ chat, top, left });
   }, []);
+
+  const openMessageContextMenu = useCallback(
+    (
+      e: React.MouseEvent,
+      payload: {
+        threadId: string;
+        msg: WeChatMessage;
+        senderLabel: string;
+        quotePreview: string;
+        copyText: string;
+        mediaDataUrl?: string | null;
+        isFile: boolean;
+      },
+    ) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setChatContextMenu(null);
+      setRoleMenu(null);
+      setPauseMenu(null);
+      setMoreMenu(null);
+      setOverrideMenu(null);
+      const menuWidth = 186;
+      const menuHeight = 190;
+      const left = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+      const top = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
+      setMsgContextMenu({ ...payload, top, left });
+    },
+    [],
+  );
+
+  const openContactSettingsFor = useCallback(
+    (target: { id: string; displayName: string; kind?: string }) => {
+      setChatContextMenu(null);
+      setRoleMenu(null);
+      setMoreMenu(null);
+      setPauseMenu(null);
+      setWhitelistOpen(false);
+      setContactSettingsTarget({
+        id: target.id,
+        displayName: target.displayName,
+        kind: isGroupThreadId(target.id, target.kind) ? "group" : "direct",
+      });
+    },
+    [],
+  );
 
   const startChatWith = useCallback(
     (target: { id: string; displayName?: string | null; kind?: string }) => {
@@ -2485,23 +2640,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     }
   };
 
-  const handleResetSession = async () => {
-    if (!selectedChat || resettingSession) return;
-    if (!window.studio) {
-      onNotify("warn", "浏览器预览模式无本地会话记忆");
-      return;
-    }
-    setResettingSession(true);
-    try {
-      await window.studio.resetSession(selectedChat.id);
-      onNotify("success", `已清空「${selectedChat.displayName}」的短期会话记忆`);
-    } catch (err) {
-      onNotify("error", `清空会话记忆失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setResettingSession(false);
-    }
-  };
-
   const handleCopyThreadId = async (id: string) => {
     try {
       await navigator.clipboard.writeText(id);
@@ -2905,7 +3043,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           <>
             {/* Single-Row 52px Thread Header (4 crisp right controls, never wraps) */}
             <header className="page-header px-5 border-b border-hairline flex items-center justify-between gap-3 titlebar-drag bg-canvas">
-              <div className="flex items-center gap-2.5 min-w-0 no-drag">
+              <div
+                className="flex items-center gap-2.5 min-w-0 no-drag"
+                onContextMenu={(e) => openChatContextMenu(selectedChat, e)}
+              >
                 <ContactAvatar
                   contactId={selectedChat.id}
                   name={getDisplayName(selectedChat.id, selectedChat.displayName)}
@@ -2932,7 +3073,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       e,
                     )
                   }
-                  title={`${getDisplayName(selectedChat.id, selectedChat.displayName)} (${selectedChat.id}) · 双击重命名`}
+                  title={`${getDisplayName(selectedChat.id, selectedChat.displayName)} (${selectedChat.id}) · 双击改备注 · 右键打开快捷菜单`}
                 >
                   {getDisplayName(selectedChat.id, selectedChat.displayName)}
                 </h2>
@@ -3065,7 +3206,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       ? "bg-[var(--bg-active)] text-primary"
                       : "studio-btn-ghost"
                   }`}
-                  title="更多操作（主动冒泡、清空记忆、复制 ID 等）"
+                  title="更多操作（专属记忆、权限与自动化设置、主动冒泡等）"
                 >
                   <MoreHorizontal className="w-4 h-4" />
                 </button>
@@ -3370,6 +3511,17 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                             }`}
                           >
                             <div
+                              onContextMenu={(e) =>
+                                openMessageContextMenu(e, {
+                                  threadId: selectedChat.id,
+                                  msg,
+                                  senderLabel,
+                                  quotePreview: quotePreviewText.slice(0, 120),
+                                  copyText: (msg.body || voiceState?.text || "").trim(),
+                                  mediaDataUrl: mediaPreview?.dataUrl || null,
+                                  isFile: fileMsg,
+                                })
+                              }
                               className={`min-w-0 max-w-full overflow-hidden rounded-2xl px-4 py-2.5 text-[14px] leading-[1.6] space-y-2 border transition-shadow ${
                                 outgoing
                                   ? "rounded-tr-[6px] bg-[var(--bubble-out-bg)] border-[var(--bubble-out-border)] text-primary"
@@ -4220,6 +4372,15 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
             <button
               type="button"
+              onClick={() => openContactSettingsFor(selectedChat)}
+              className="w-full px-2.5 py-2 rounded-xl text-left text-[13px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2.5"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-accent shrink-0" />
+              <span>权限与自动化设置…</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setMoreMenu(null);
                 void handleProactiveNow();
@@ -4235,22 +4396,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               <span>主动冒泡聊一句</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMoreMenu(null);
-                void handleResetSession();
-              }}
-              disabled={resettingSession}
-              className="w-full px-2.5 py-2 rounded-xl text-left text-[13px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2.5 disabled:opacity-50"
-            >
-              {resettingSession ? (
-                <Loader2 className="w-4 h-4 animate-spin text-muted shrink-0" />
-              ) : (
-                <RotateCcw className="w-4 h-4 text-muted shrink-0" />
-              )}
-              <span>清空短期会话记忆</span>
-            </button>
+            <div className="my-1 border-t border-hairline" />
 
             <button
               type="button"
@@ -4292,6 +4438,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         const ctxChat = chatContextMenu.chat;
         const ctxRole = getThreadRole(ctxChat);
         const ctxName = getDisplayName(ctxChat.id, ctxChat.displayName);
+        const ctxPaused = Boolean(formatPauseStatus(agentConfig.pausedThreads?.[ctxChat.id], nowMs));
         return (
           <>
             <div
@@ -4303,7 +4450,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               }}
             />
             <div
-              className="fixed z-50 w-[224px] rounded-xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
+              className="fixed z-50 w-[244px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
               style={{
                 top: chatContextMenu.top,
                 left: chatContextMenu.left,
@@ -4312,9 +4459,98 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             >
               <div className="px-2.5 py-2 border-b border-hairline mb-1">
                 <div className="text-[13px] font-medium text-primary truncate">{ctxName}</div>
-                <div className="text-[12px] font-mono text-faint truncate">{ctxChat.id}</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCopyThreadId(ctxChat.id);
+                    onNotify("success", `已复制微信 ID：${ctxChat.id}`);
+                    setChatContextMenu(null);
+                  }}
+                  className="mt-0.5 w-full flex items-center justify-between gap-1.5 text-[11.5px] font-mono text-faint hover:text-primary transition-colors text-left"
+                  title="点击复制微信 ID"
+                >
+                  <span className="truncate">{ctxChat.id}</span>
+                  <Copy className="w-3 h-3 shrink-0 opacity-60" />
+                </button>
               </div>
 
+              {/* Group 1: Memory & Per-Contact Permissions */}
+              {onOpenPersonMemory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatContextMenu(null);
+                    onOpenPersonMemory(ctxChat.id);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] font-medium text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <BookOpenText className="w-3.5 h-3.5 text-accent shrink-0" />
+                  <span>人物专属记忆</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => openContactSettingsFor(ctxChat)}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] font-medium text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-accent shrink-0" />
+                <span>权限与自动化设置…</span>
+              </button>
+
+              {/* Inline quick RBAC switcher */}
+              <div className="px-2 py-1.5 space-y-1.5">
+                <div className="text-[11.5px] text-faint px-0.5">白名单权限角色</div>
+                <div className="grid grid-cols-4 gap-1">
+                  {RBAC_OPTIONS.map((opt) => {
+                    const active = ctxRole === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          setChatContextMenu(null);
+                          void handleSetThreadRole(ctxChat, opt.value);
+                        }}
+                        className={`py-1 rounded-lg text-[12px] font-medium transition-colors ${
+                          active
+                            ? opt.pillClass
+                            : "bg-surface-2/70 text-muted hover:text-primary"
+                        }`}
+                      >
+                        {opt.short}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {ctxRole !== "ignore" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatContextMenu(null);
+                    void handlePauseThreadAiById(ctxChat.id, ctxPaused ? 0 : 60, ctxName);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  {ctxPaused ? (
+                    <>
+                      <PlayCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>恢复 AI 接管</span>
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="w-3.5 h-3.5 text-amber-tone shrink-0" />
+                      <span>暂停 AI 接管（1 小时）</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <div className="my-1 border-t border-hairline" />
+
+              {/* Group 2: Native Chat Actions */}
               {ctxChat.unreadCount > 0 && (
                 <button
                   type="button"
@@ -4380,6 +4616,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 <span>重命名 / 改备注</span>
               </button>
 
+              {ctxRole !== "ignore" && (
+                <button
+                  type="button"
+                  disabled={proactiveLoading}
+                  onClick={() => {
+                    setChatContextMenu(null);
+                    void handleProactiveNowById(ctxChat.id, ctxName);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-tone shrink-0" />
+                  <span>主动冒泡聊一句</span>
+                </button>
+              )}
+
               {isAvatarEligible(ctxChat.id, ctxChat.kind) && (
                 <button
                   type="button"
@@ -4400,42 +4651,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 </button>
               )}
 
-              {/* Inline quick RBAC switcher */}
-              <div className="px-2 py-1.5 space-y-1.5">
-                <div className="text-[12px] text-faint px-0.5">白名单权限角色</div>
-                <div className="grid grid-cols-4 gap-1">
-                  {RBAC_OPTIONS.map((opt) => {
-                    const active = ctxRole === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => {
-                          setChatContextMenu(null);
-                          void handleSetThreadRole(ctxChat, opt.value);
-                        }}
-                        className={`py-1 rounded-lg text-[12px] font-medium transition-colors ${
-                          active
-                            ? opt.pillClass
-                            : "bg-surface-2/70 text-muted hover:text-primary"
-                        }`}
-                      >
-                        {opt.short}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleResetChatSessionById(ctxChat)}
-                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-muted shrink-0" />
-                <span>清空 AI 短期记忆</span>
-              </button>
-
               <div className="my-1 border-t border-hairline" />
 
               <button
@@ -4450,6 +4665,111 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           </>
         );
       })()}
+
+      {/* Floating Right-Click Message Bubble Context Menu */}
+      {msgContextMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setMsgContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setMsgContextMenu(null);
+            }}
+          />
+          <div
+            className="fixed z-50 w-[186px] rounded-xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
+            style={{
+              top: msgContextMenu.top,
+              left: msgContextMenu.left,
+              boxShadow: "var(--shadow-modal)",
+            }}
+          >
+            {msgContextMenu.copyText && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = msgContextMenu.copyText;
+                  setMsgContextMenu(null);
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    onNotify("success", "已复制消息文字");
+                  } catch {
+                    onNotify("error", "复制失败");
+                  }
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5 text-muted shrink-0" />
+                <span>复制文字</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = msgContextMenu;
+                setMsgContextMenu(null);
+                setReplyQuote({
+                  messageId: target.msg.id,
+                  serverId: target.msg.serverId || null,
+                  senderName: target.senderLabel,
+                  preview: target.quotePreview,
+                });
+                composerRef.current?.focus();
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+            >
+              <CornerUpLeft className="w-3.5 h-3.5 text-muted shrink-0" />
+              <span>引用回复</span>
+            </button>
+
+            {msgContextMenu.mediaDataUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  const url = msgContextMenu.mediaDataUrl!;
+                  setMsgContextMenu(null);
+                  setLightboxUrl(url);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-accent shrink-0" />
+                <span>查看大图</span>
+              </button>
+            )}
+
+            {msgContextMenu.isFile && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { threadId, msg } = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleFileAction(threadId, msg.id, "reveal");
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>在访达中显示</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { threadId, msg } = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleFileAction(threadId, msg.id, "saveAs");
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <Download className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>另存为…</span>
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Floating Per-Thread Pause AI Menu Popover */}
       {pauseMenu && selectedChat && (
@@ -4901,6 +5221,29 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 </button>
               );
             })}
+            <div className="my-1 border-t border-hairline" />
+            <button
+              type="button"
+              onClick={() => openContactSettingsFor(roleMenu.chat)}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-accent shrink-0" />
+              <span>更多权限（提醒 / 主动聊 / 朋友圈）…</span>
+            </button>
+            {onOpenPersonMemory && (
+              <button
+                type="button"
+                onClick={() => {
+                  const tid = roleMenu.chat.id;
+                  setRoleMenu(null);
+                  onOpenPersonMemory(tid);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <BookOpenText className="w-3.5 h-3.5 text-accent shrink-0" />
+                <span>打开 TA 的专属记忆</span>
+              </button>
+            )}
           </div>
         </>
       )}
@@ -5164,11 +5507,38 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                     kind: c.kind,
                                   })
                                 }
-                                className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px] mr-1"
+                                className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
                                 title="立即打开与该联系人的聊天窗口"
                               >
                                 <ArrowUpRight className="w-3.5 h-3.5 text-accent" />
                                 <span>去聊天</span>
+                              </button>
+                              {onOpenPersonMemory && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setWhitelistOpen(false);
+                                    onOpenPersonMemory(c.id);
+                                  }}
+                                  className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-muted hover:text-accent"
+                                  title="打开 TA 的人物专属记忆"
+                                >
+                                  <BookOpenText className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openContactSettingsFor({
+                                    id: c.id,
+                                    displayName: c.displayName,
+                                    kind: c.kind,
+                                  })
+                                }
+                                className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-muted hover:text-accent mr-0.5"
+                                title="配置 TA 的提醒、主动聊天、朋友圈与模型权限"
+                              >
+                                <SlidersHorizontal className="w-3.5 h-3.5" />
                               </button>
                               {(["guest", "friend", "owner"] as const).map((r) => {
                                 const active = role === r;
@@ -5271,11 +5641,38 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                   kind: item.kind,
                                 })
                               }
-                              className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px] mr-1"
+                              className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
                               title="立即打开该会话"
                             >
                               <ArrowUpRight className="w-3.5 h-3.5 text-accent" />
                               <span>去聊天</span>
+                            </button>
+                            {onOpenPersonMemory && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWhitelistOpen(false);
+                                  onOpenPersonMemory(item.id);
+                                }}
+                                className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-muted hover:text-accent"
+                                title="打开 TA 的人物专属记忆"
+                              >
+                                <BookOpenText className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openContactSettingsFor({
+                                  id: item.id,
+                                  displayName: item.originalName,
+                                  kind: item.kind,
+                                })
+                              }
+                              className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-muted hover:text-accent mr-0.5"
+                              title="配置 TA 的提醒、主动聊天、朋友圈与模型权限"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
                             </button>
                             {(["guest", "friend", "owner"] as const).map((r) => {
                               const active = item.role === r;
@@ -5413,6 +5810,83 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Unified Per-Contact Permissions & Automation Settings Modal */}
+      {contactSettingsTarget && (
+        <ContactSettingsModal
+          chat={contactSettingsTarget}
+          displayName={getDisplayName(
+            contactSettingsTarget.id,
+            contactSettingsTarget.displayName,
+          )}
+          role={getThreadRoleById(contactSettingsTarget.id, contactSettingsTarget.kind)}
+          agentConfig={agentConfig}
+          chats={mergedChats}
+          providers={providers}
+          nowMs={nowMs}
+          onClose={() => setContactSettingsTarget(null)}
+          onSetRole={(nextRole) =>
+            handleSetRoleById(
+              {
+                id: contactSettingsTarget.id,
+                displayName: getDisplayName(
+                  contactSettingsTarget.id,
+                  contactSettingsTarget.displayName,
+                ),
+                kind: contactSettingsTarget.kind,
+              },
+              nextRole,
+            )
+          }
+          onPauseThread={(tid, mins) =>
+            handlePauseThreadAiById(
+              tid,
+              mins,
+              getDisplayName(tid, contactSettingsTarget.displayName),
+            )
+          }
+          onResetContext={(tid) =>
+            handleResetChatContextById(
+              tid,
+              getDisplayName(tid, contactSettingsTarget.displayName),
+            )
+          }
+          onUpdateAgentConfig={onUpdateAgentConfig}
+          onOpenPersonMemory={onOpenPersonMemory}
+          onOpenRename={() =>
+            openRenameModal({
+              id: contactSettingsTarget.id,
+              originalName: contactSettingsTarget.displayName,
+              kind: contactSettingsTarget.kind,
+            })
+          }
+          onOpenModelOverride={() => {
+            const target = contactSettingsTarget;
+            startChatWith({
+              id: target.id,
+              displayName: target.displayName,
+              kind: target.kind,
+            });
+            const cur = agentConfig.threadOverrides?.[target.id];
+            const hasCur = Boolean(
+              cur && (cur.harness || cur.providerId || cur.model || cur.reasoningEffort),
+            );
+            const curRole = getThreadRoleById(target.id, target.kind);
+            const roleOv =
+              curRole !== "ignore"
+                ? agentConfig.threadOverrides?.[`role:${curRole}`]
+                : undefined;
+            setOverrideMode(hasCur ? "custom" : "inherit");
+            setOverrideHarness(cur?.harness || roleOv?.harness || agentConfig.activeHarness);
+            setOverrideProviderId(cur?.providerId || "");
+            setOverrideModel(cur?.model || "");
+            setOverrideEffort(cur?.reasoningEffort || "");
+            const left = Math.max(12, Math.min(window.innerWidth / 2 - 162, window.innerWidth - 336));
+            setOverrideMenu({ bottom: 78, left });
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

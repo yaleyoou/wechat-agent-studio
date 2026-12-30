@@ -107,6 +107,8 @@ interface AutomationPanelProps {
   scheduledTasks?: ScheduledTask[];
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onOpenSettings?: (section?: string) => void;
+  onJumpToThread?: (threadId: string) => void;
+  onOpenPersonMemory?: (threadId: string) => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -330,6 +332,8 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   scheduledTasks = [],
   onUpdateAgentConfig,
   onOpenSettings,
+  onJumpToThread,
+  onOpenPersonMemory,
   onNotify,
 }) => {
   const [subTab, setSubTab] = useState<AutoSubTab>("schedule");
@@ -1043,6 +1047,8 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
               tasks={scheduledTasks}
               chats={chats}
               agentConfig={draft}
+              onJumpToThread={onJumpToThread}
+              onOpenPersonMemory={onOpenPersonMemory}
               onPatchScheduledConfig={(patch: Partial<ScheduledTasksConfig>) =>
                 setDraft({
                   ...draft,
@@ -2240,16 +2246,27 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                             className="p-4 rounded-xl bg-surface-2/45 border border-hairline space-y-3"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span
-                                className="text-[14px] font-semibold text-primary truncate"
-                                title={
-                                  authorDisplay !== post.author
-                                    ? `${authorDisplay} (${post.author})`
-                                    : post.author
-                                }
-                              >
-                                {authorDisplay}
-                              </span>
+                              {onJumpToThread && post.author ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onJumpToThread(post.author)}
+                                  className="text-[14px] font-semibold text-primary hover:text-accent transition-colors truncate text-left"
+                                  title={`点击打开与「${authorDisplay}」的聊天 (${post.author})`}
+                                >
+                                  {authorDisplay}
+                                </button>
+                              ) : (
+                                <span
+                                  className="text-[14px] font-semibold text-primary truncate"
+                                  title={
+                                    authorDisplay !== post.author
+                                      ? `${authorDisplay} (${post.author})`
+                                      : post.author
+                                  }
+                                >
+                                  {authorDisplay}
+                                </span>
+                              )}
                               <span className="text-[12px] font-mono tabular-nums text-faint shrink-0">
                                 {formatMomentTime(post.createdAt)}
                               </span>
