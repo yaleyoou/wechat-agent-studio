@@ -9,6 +9,7 @@ import type {
   AgentConfig,
   AgentRuntimeState,
   AppSnapshot,
+  CompactMemoryResult,
   ConsolidateMemoryResult,
   DistillStyleRequest,
   DistillStyleResult,
@@ -337,6 +338,67 @@ export function resolveEffectiveThreadOverride(
     ...(rawProviderId ? { providerIdOverride: rawProviderId } : {}),
     ...(modelOverride ? { modelOverride } : {}),
     ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
+  };
+}
+
+/**
+ * Resolve lightweight model routing for background memory extraction & compaction:
+ * 1. If `cfg.memoryAutomation?.memoryModel` is configured, honor it cleanly.
+ * 2. Otherwise inherit thread/role/global harness & auto-downgrade heavyweight AGY `-xhigh`/`-high`
+ *    models (e.g. `gemini-4-neon-xhigh` -> `gemini-4-neon-low`) and use `effort=low` so memory jobs
+ *    finish in ~3-8s without burning flagship reasoning quota.
+ */
+export function resolveMemoryModelRouting(
+  cfg: Pick<AgentConfig, "activeHarness" | "activeProviderIds" | "threadOverrides" | "memoryAutomation">,
+  threadId: string,
+  role: ThreadRole,
+  activeProviderModel?: string
+): ResolvedThreadModelRouting {
+  const custom = cfg.memoryAutomation?.memoryModel;
+  const hasCustom = Boolean(
+    custom &&
+      (custom.harness || custom.providerId?.trim() || custom.model?.trim() || custom.reasoningEffort)
+  );
+  if (hasCustom && custom) {
+    const harness: HarnessId = custom.harness || cfg.activeHarness;
+    const rawModel = custom.model?.trim() || undefined;
+    const stale = Boolean(rawModel && isModelIncompatibleWithHarness(rawModel, harness));
+    const modelOverride = stale ? undefined : rawModel;
+    const rawEffort = (custom.reasoningEffort || undefined) as
+      | "low"
+      | "medium"
+      | "high"
+      | "xhigh"
+      | undefined;
+    return {
+      harness,
+      ...(custom.providerId?.trim() ? { providerIdOverride: custom.providerId.trim() } : {}),
+      ...(modelOverride ? { modelOverride } : {}),
+      reasoningEffortOverride: harness === "agy" ? undefined : (rawEffort || "low"),
+    };
+  }
+
+  const base = resolveEffectiveThreadOverride(cfg, threadId, role);
+  if (base.harness === "agy") {
+    const candidateModel = (base.modelOverride || activeProviderModel || "").trim();
+    let downgradedModel = base.modelOverride;
+    if (/^claude-opus-5-5-(?:xhigh|high|medium)$/i.test(candidateModel)) {
+      downgradedModel = "claude-sonnet-5-5-low";
+    } else if (/-(?:xhigh|high)$/i.test(candidateModel)) {
+      downgradedModel = candidateModel.replace(/-(?:xhigh|high)$/i, "-low");
+    }
+    return {
+      harness: "agy",
+      ...(base.providerIdOverride ? { providerIdOverride: base.providerIdOverride } : {}),
+      ...(downgradedModel ? { modelOverride: downgradedModel } : {}),
+    };
+  }
+
+  return {
+    harness: base.harness,
+    ...(base.providerIdOverride ? { providerIdOverride: base.providerIdOverride } : {}),
+    ...(base.modelOverride ? { modelOverride: base.modelOverride } : {}),
+    reasoningEffortOverride: "low",
   };
 }
 
@@ -5767,13 +5829,14 @@ export class AgentEngine {
     patch: {
       manualNotes?: string;
       autoFacts?: string[];
+      pinnedFacts?: string[];
       episodes?: ThreadMemoryEpisode[];
     }
   ): Promise<ThreadMemoryRecord> {
     const cfg = this.getConfig();
     const rec = await this.memoryManager.saveThreadMemory(threadId, patch, {
-      maxFacts: cfg.memoryAutomation?.maxFacts ?? 25,
-      maxEpisodes: cfg.memoryAutomation?.maxEpisodes ?? 5,
+      maxFacts: cfg.memoryAutomation?.maxFacts ?? 40,
+      maxEpisodes: cfg.memoryAutomation?.maxEpisodes ?? 6,
     });
     const peerLabel = await this.getChatLabel(threadId);
     this.emitActivity({
@@ -5945,16 +6008,28 @@ export class AgentEngine {
       }
 
       const role = resolveThreadRole(cfg, cleanId, false);
-      const memRouting = resolveEffectiveThreadOverride(cfg, cleanId, role);
+      let activeAgyModel: string | undefined;
+      try {
+        activeAgyModel = this.providerManager.getActiveProvider("agy", cfg.activeProviderIds)?.model;
+      } catch {
+        activeAgyModel = undefined;
+      }
+      const memRouting = resolveMemoryModelRouting(cfg, cleanId, role, activeAgyModel);
       const harness = memRouting.harness;
       const providerIdOverride = memRouting.providerIdOverride;
       const modelOverride = memRouting.modelOverride;
+      const memoryEffort = memRouting.reasoningEffortOverride;
 
+      const pinnedSet = new Set(
+        (rec.pinnedFacts || []).map((p) => p.toLowerCase().replace(/\s+/g, ""))
+      );
       const existingManualBlock = rec.manualNotes
         ? `【已有的手动固定备注（请勿重复提取里面已写明的内容）】\n${rec.manualNotes.slice(0, 1200)}`
         : "【已有的手动固定备注】无";
       const existingFactsBlock = rec.autoFacts.length
-        ? `【已有的自动沉淀事实】\n${rec.autoFacts.map((f) => `- ${f}`).join("\n")}`
+        ? `【已有的自动沉淀事实（标 [核心置顶] 的禁止删除）】\n${rec.autoFacts
+            .map((f) => `- ${pinnedSet.has(f.toLowerCase().replace(/\s+/g, "")) ? "[核心置顶] " : ""}${f}`)
+            .join("\n")}`
         : "【已有的自动沉淀事实】无";
       const extractFactsOnly = Boolean(opts.extractFactsOnly);
       const useRecursive = Boolean(opts.recursive) && rec.episodes.length > 0;
@@ -5964,10 +6039,11 @@ export class AgentEngine {
             .map((e) => `- [${e.dateLabel}] ${e.summary}`)
             .join("\n")}`
         : "";
+      const beijingNowStr = formatBeijingNow();
 
       const extractionPrompt = [
-        `你是一个严谨的私人社交记忆整理员。请阅读“我”与微信联系人「${peerLabel}」的最近聊天记录，完成以下整理：`,
-        "1. **提炼/更新长期个人事实**：提取关于对方（或两人关系/约定/专属梗）值得长期记住的客观事实，例如：喜好、厌恶、近况、学业/工作、作息、性格情绪规律、重要承诺、待办约定。严禁提取无意义的寒暄（如“哈哈”“在吗”“晚安”），严禁重复【手动固定备注】或【已有事实】里已经存在的条目；如果某条已有事实已过时或被推翻，把原句放进 removeFacts 并在 addFacts 放入新版本。",
+        `你是一个严谨的私人社交记忆整理员（当前北京时间：${beijingNowStr}）。请阅读“我”与微信联系人「${peerLabel}」的最近聊天记录，完成以下整理：`,
+        "1. **提炼/更新长期个人事实**：提取关于对方（或两人关系/约定/专属梗）值得长期记住的客观事实，例如：喜好、厌恶、近况、学业/工作、作息、性格情绪规律、重要承诺、待办约定。严禁提取无意义的寒暄（如“哈哈”“在吗”“晚安”），严禁重复【手动固定备注】或【已有事实】里已经存在的条目；如果某条已有未置顶事实已过期（对照当前日期判断一次性安排是否已经过去）、与新事实重复或被推翻，把原句放进 removeFacts 并在 addFacts 放入精炼合并后的新版本。",
         extractFactsOnly
           ? '2. **本次仅做睡眠期轻量事实抽取**：不要生成前情摘要，把 `episodeSummary` 固定留空字符串 `""` 即可。'
           : useRecursive
@@ -6008,7 +6084,7 @@ export class AgentEngine {
           : {}),
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
-        reasoningEffortOverride: "low",
+        ...(memoryEffort ? { reasoningEffortOverride: memoryEffort } : {}),
         extraEnv: { ...ISOLATED_WX_ENV },
         ...(this.stopAbortController ? { signal: this.stopAbortController.signal } : {}),
       });
@@ -6037,13 +6113,16 @@ export class AgentEngine {
             .slice(0, 6)
         : [];
 
-      // Re-read latest persisted record after slow LLM call so concurrent manual UI edits are never clobbered
+      // Re-read latest persisted record after slow LLM call so concurrent manual UI edits & pins are never clobbered
       const latestRec = this.memoryManager.getThreadMemory(cleanId);
+      const latestPinnedSet = new Set(
+        (latestRec.pinnedFacts || []).map((p) => p.toLowerCase().replace(/\s+/g, ""))
+      );
       const keptFacts: string[] = [];
       const removedFacts: string[] = [];
       for (const existing of latestRec.autoFacts) {
         const norm = existing.toLowerCase().replace(/\s+/g, "");
-        if (removeNormSet.has(norm)) {
+        if (removeNormSet.has(norm) && !latestPinnedSet.has(norm)) {
           removedFacts.push(existing);
         } else {
           keptFacts.push(existing);
@@ -6086,18 +6165,47 @@ export class AgentEngine {
         }
       }
 
-      const savedRec = await this.memoryManager.saveThreadMemory(
+      const maxFactsLimit = cfg.memoryAutomation?.maxFacts ?? 40;
+      const maxEpisodesLimit = cfg.memoryAutomation?.maxEpisodes ?? 6;
+      const needsAutoCompact =
+        keptFacts.length > maxFactsLimit ||
+        (addedFacts.length > 0 && keptFacts.length >= Math.max(12, Math.ceil(maxFactsLimit * 0.85))) ||
+        nextEpisodes.length > maxEpisodesLimit;
+
+      // Save with temporary headroom if auto-compaction will immediately run so important facts aren't FIFO-dropped first
+      let savedRec = await this.memoryManager.saveThreadMemory(
         cleanId,
         {
           autoFacts: keptFacts,
+          pinnedFacts: latestRec.pinnedFacts || [],
           episodes: nextEpisodes,
           lastConsolidatedAt: maxMsgTs > 0 ? maxMsgTs : Date.now(),
         },
         {
-          maxFacts: cfg.memoryAutomation?.maxFacts ?? 25,
-          maxEpisodes: cfg.memoryAutomation?.maxEpisodes ?? 5,
+          maxFacts: needsAutoCompact ? Math.max(maxFactsLimit + 10, keptFacts.length) : maxFactsLimit,
+          maxEpisodes: needsAutoCompact ? Math.max(maxEpisodesLimit + 4, nextEpisodes.length) : maxEpisodesLimit,
         }
       );
+
+      if (needsAutoCompact) {
+        const compactRes = await this.compactThreadMemoryInternal(cleanId, peerLabel, {
+          silent: true,
+        }).catch(() => null);
+        if (compactRes?.ok && compactRes.record) {
+          savedRec = compactRes.record;
+        } else {
+          // Fallback to pin-protected cap if LLM compaction fails transiently
+          savedRec = await this.memoryManager.saveThreadMemory(
+            cleanId,
+            {
+              autoFacts: savedRec.autoFacts,
+              pinnedFacts: savedRec.pinnedFacts || [],
+              episodes: savedRec.episodes,
+            },
+            { maxFacts: maxFactsLimit, maxEpisodes: maxEpisodesLimit }
+          );
+        }
+      }
 
       let sessionRotated = false;
       if (opts.rotateSession) {
@@ -6164,6 +6272,290 @@ export class AgentEngine {
       };
     } finally {
       this.consolidatingThreads.delete(cleanId);
+    }
+  }
+
+  /**
+   * Smart Memory Compaction:
+   * - Cleans expired short-term dated facts (Beijing time aware)
+   * - Semantically merges duplicate/overlapping facts
+   * - Guarantees 100% preservation of all user-pinned facts
+   * - Onion-merges oldest episodes into a concise earlier-stage summary when episodes exceed maxEpisodes
+   */
+  async compactThreadMemory(threadId: string): Promise<CompactMemoryResult> {
+    const cleanId = (threadId || "").trim();
+    if (!cleanId) {
+      return {
+        ok: false,
+        threadId: "",
+        beforeFacts: 0,
+        afterFacts: 0,
+        beforeEpisodes: 0,
+        afterEpisodes: 0,
+        mergedEpisodes: false,
+        error: "缺少联系人会话 ID",
+      };
+    }
+    if (this.consolidatingThreads.has(cleanId)) {
+      return {
+        ok: false,
+        threadId: cleanId,
+        beforeFacts: 0,
+        afterFacts: 0,
+        beforeEpisodes: 0,
+        afterEpisodes: 0,
+        mergedEpisodes: false,
+        error: "该联系人正在进行记忆整理，请稍候",
+      };
+    }
+    this.consolidatingThreads.add(cleanId);
+    try {
+      const peerLabel = await this.getChatLabel(cleanId);
+      return await this.compactThreadMemoryInternal(cleanId, peerLabel, { silent: false });
+    } finally {
+      this.consolidatingThreads.delete(cleanId);
+    }
+  }
+
+  private async compactThreadMemoryInternal(
+    cleanId: string,
+    peerLabel: string,
+    opts: { silent?: boolean } = {}
+  ): Promise<CompactMemoryResult> {
+    const cfg = this.getConfig();
+    const rec = this.memoryManager.getThreadMemory(cleanId);
+    const maxFacts = Math.max(5, Math.min(100, cfg.memoryAutomation?.maxFacts ?? 40));
+    const maxEpisodes = Math.max(1, Math.min(15, cfg.memoryAutomation?.maxEpisodes ?? 6));
+    const beforeFacts = rec.autoFacts.length;
+    const beforeEpisodes = rec.episodes.length;
+
+    if (beforeFacts < 2 && beforeEpisodes <= maxEpisodes) {
+      return {
+        ok: true,
+        threadId: cleanId,
+        beforeFacts,
+        afterFacts: beforeFacts,
+        beforeEpisodes,
+        afterEpisodes: beforeEpisodes,
+        mergedEpisodes: false,
+        record: rec,
+        message: "当前记忆条目很少，暂无需整理",
+      };
+    }
+
+    const role = resolveThreadRole(cfg, cleanId, false);
+    let activeAgyModel: string | undefined;
+    try {
+      activeAgyModel = this.providerManager.getActiveProvider("agy", cfg.activeProviderIds)?.model;
+    } catch {
+      activeAgyModel = undefined;
+    }
+    const memRouting = resolveMemoryModelRouting(cfg, cleanId, role, activeAgyModel);
+    const harness = memRouting.harness;
+    const providerIdOverride = memRouting.providerIdOverride;
+    const modelOverride = memRouting.modelOverride;
+    const memoryEffort = memRouting.reasoningEffortOverride;
+    const modelLabel = [harness, modelOverride].filter(Boolean).join(" · ");
+
+    const pinnedKeySet = new Set(
+      (rec.pinnedFacts || []).map((p) => p.toLowerCase().replace(/\s+/g, ""))
+    );
+    const targetFacts = Math.max(
+      rec.pinnedFacts?.length || 0,
+      Math.min(maxFacts, Math.floor(maxFacts * 0.85))
+    );
+    const needMergeEpisodes =
+      beforeEpisodes > maxEpisodes || (!opts.silent && beforeEpisodes >= Math.max(4, maxEpisodes));
+    const mergeSliceCount = needMergeEpisodes
+      ? Math.max(2, beforeEpisodes - maxEpisodes + 1)
+      : 0;
+    const oldestEpisodes = needMergeEpisodes ? rec.episodes.slice(0, mergeSliceCount) : [];
+
+    const beijingNowStr = formatBeijingNow();
+    const promptLines = [
+      `你是私人社交长期记忆的智能整理归并器（当前北京时间：${beijingNowStr}）。请帮我整理联系人「${peerLabel}」的记忆档案：`,
+      "",
+      "整理规则（严格遵守）：",
+      "1. **核心置顶条目绝对保留**：标有 `[核心置顶]` 的条目必须完整保留在 `keptFacts` 中，不可删除或丢失关键信息。",
+      "2. **清理过期短期事实**：对照当前日期，删除已经过去、完成或失效的一次性临时安排（如“12月30日提醒刷网课”在日期已过后应删去）；但**正在进行中或未来的重要计划**请保留。",
+      "3. **合并重复与相近条目**：将语义重叠的条目合并为一条更精炼的事实（例如多条关于互相称呼/昵称的碎片合并成一句），并删除与【手动固定备注】完全重复的条目。",
+      `4. **按长期重要度优胜劣汰**：优先保留称呼/关系、喜好厌恶、性格雷区、学业工作背景、重要长期习惯；若条目仍偏多，优先删去低价值闲聊碎碎念，将整理后的总条数尽量控制在 ${targetFacts} 条以内（绝不超过 ${maxFacts} 条）。`,
+      "5. 每条不超过 45 字，严禁记录密码、密钥或 AI/模型字眼。",
+      needMergeEpisodes
+        ? `6. **旧摘要洋葱压缩**：将下方【待合并的较早前情摘要（共 ${oldestEpisodes.length} 段）】浓缩合并为 1 段 90～220 字第三人称阶段回顾，写入 \`mergedOldEpisode\`，保留关键事件、关系推进与未了话题。`
+        : '6. 本次无需合并前情摘要，把 `mergedOldEpisode` 固定留空字符串 `""`。',
+      "",
+      '只输出一行合法 JSON，不要 Markdown 代码块或任何解释：{"keptFacts": ["..."], "mergedOldEpisode": "..."}',
+      "",
+      rec.manualNotes
+        ? `【手动固定备注（永久存在，自动事实无需重复这里）】\n${rec.manualNotes.slice(0, 1200)}`
+        : "【手动固定备注】无",
+      "",
+      `【待整理的自动沉淀事实（共 ${beforeFacts} 条）】`,
+      ...rec.autoFacts.map(
+        (f) => `- ${pinnedKeySet.has(f.toLowerCase().replace(/\s+/g, "")) ? "[核心置顶] " : ""}${f}`
+      ),
+    ];
+
+    if (needMergeEpisodes && oldestEpisodes.length >= 2) {
+      promptLines.push(
+        "",
+        `【待合并的较早前情摘要（共 ${oldestEpisodes.length} 段，按时间从早到晚）】`,
+        ...oldestEpisodes.map((ep) => `- [${ep.dateLabel}] ${ep.summary}`)
+      );
+    }
+
+    try {
+      const runDir = path.join(this.workspaceDir, "memory-jobs");
+      await fsp.mkdir(runDir, { recursive: true, mode: 0o700 });
+      const res = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+        workspaceDir: runDir,
+        prompt: promptLines.join("\n"),
+        imagePaths: [],
+        sandboxMode: "read-only",
+        networkAccess: false,
+        timeoutMs: 75_000,
+        ephemeral: true,
+        isolateCodingInstructions: true,
+        ...(harness === "claude"
+          ? {
+              systemPromptOverride:
+                '你是一个只输出严格 JSON 的记忆归并器。不要输出 Markdown 代码块或解释文字，严格返回 {"keptFacts":[],"mergedOldEpisode":""}。',
+            }
+          : {}),
+        ...(providerIdOverride ? { providerIdOverride } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
+        ...(memoryEffort ? { reasoningEffortOverride: memoryEffort } : {}),
+        extraEnv: { ...ISOLATED_WX_ENV },
+        ...(this.stopAbortController ? { signal: this.stopAbortController.signal } : {}),
+      });
+
+      const rawOut = (res.reply || "").trim();
+      const jsonMatch = rawOut.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        throw new Error("模型未返回合法 JSON 归并结果");
+      }
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        keptFacts?: unknown;
+        mergedOldEpisode?: unknown;
+      };
+
+      const compactedFactsRaw = Array.isArray(parsed.keptFacts)
+        ? parsed.keptFacts
+            .map((x) =>
+              this.sanitizeExtractedMemoryLine(String(x || "").replace(/^\[核心置顶\]\s*/, ""))
+            )
+            .filter(Boolean)
+        : [];
+
+      // Re-read latest persisted record so concurrent manual edits or new pins are never lost
+      const latestRec = this.memoryManager.getThreadMemory(cleanId);
+      const latestPinned = latestRec.pinnedFacts || [];
+      const finalFacts: string[] = [];
+      const seenKeys = new Set<string>();
+      const pushFact = (f: string) => {
+        const k = f.toLowerCase().replace(/\s+/g, "");
+        if (!k || seenKeys.has(k)) return;
+        seenKeys.add(k);
+        finalFacts.push(f);
+      };
+
+      // Guarantee 100% preservation of all pinned facts first
+      for (const pf of latestPinned) pushFact(pf);
+      // Then add LLM-compacted facts (fallback to latestRec.autoFacts if LLM returned empty unexpectedly)
+      const sourceFacts = compactedFactsRaw.length > 0 ? compactedFactsRaw : latestRec.autoFacts;
+      for (const f of sourceFacts) pushFact(f);
+      // Preserve any brand-new fact added concurrently while LLM was running
+      const snapshotKeySet = new Set(rec.autoFacts.map((f) => f.toLowerCase().replace(/\s+/g, "")));
+      for (const f of latestRec.autoFacts) {
+        if (!snapshotKeySet.has(f.toLowerCase().replace(/\s+/g, ""))) {
+          pushFact(f);
+        }
+      }
+
+      let nextEpisodes = [...latestRec.episodes];
+      let mergedEpisodes = false;
+      const mergedSummary =
+        needMergeEpisodes && typeof parsed.mergedOldEpisode === "string"
+          ? this.sanitizeExtractedMemoryLine(parsed.mergedOldEpisode, 460)
+          : "";
+      if (needMergeEpisodes && mergedSummary.length >= 16 && oldestEpisodes.length >= 2) {
+        const mergedIdSet = new Set(oldestEpisodes.map((e) => e.id));
+        const remainingEps = nextEpisodes.filter((e) => !mergedIdSet.has(e.id));
+        const firstLabel = oldestEpisodes[0].dateLabel.split(" ")[0] || "早期";
+        const lastLabel = oldestEpisodes[oldestEpisodes.length - 1].dateLabel.split(" ")[0] || "阶段";
+        const rangeLabel = firstLabel === lastLabel ? `${firstLabel} 阶段回顾` : `${firstLabel}~${lastLabel} 回顾`;
+        const totalTurns = oldestEpisodes.reduce((sum, e) => sum + (e.turnCount || 0), 0);
+        const mergedEp: ThreadMemoryEpisode = {
+          id: `merged-${randomUUID().slice(0, 8)}`,
+          ts: oldestEpisodes[oldestEpisodes.length - 1].ts,
+          dateLabel: rangeLabel,
+          summary: mergedSummary,
+          turnCount: totalTurns,
+        };
+        nextEpisodes = [mergedEp, ...remainingEps];
+        mergedEpisodes = true;
+      }
+
+      const savedRec = await this.memoryManager.saveThreadMemory(
+        cleanId,
+        {
+          autoFacts: finalFacts,
+          pinnedFacts: latestPinned,
+          episodes: nextEpisodes,
+        },
+        { maxFacts, maxEpisodes }
+      );
+
+      const afterFacts = savedRec.autoFacts.length;
+      const afterEpisodes = savedRec.episodes.length;
+      const parts: string[] = [];
+      if (beforeFacts !== afterFacts) parts.push(`事实 ${beforeFacts} → ${afterFacts} 条`);
+      else parts.push(`事实已去重整理（共 ${afterFacts} 条）`);
+      if (mergedEpisodes) parts.push(`摘要 ${beforeEpisodes} → ${afterEpisodes} 段`);
+      const summaryMsg = `智能整理完成：${parts.join("，")}`;
+
+      this.emitActivity({
+        level: "success",
+        category: "system",
+        title: `人物记忆智能归并完成：${peerLabel}`,
+        detail: `${parts.join(" · ")} (${modelLabel})`,
+        threadId: cleanId,
+        harness,
+      });
+
+      return {
+        ok: true,
+        threadId: cleanId,
+        beforeFacts,
+        afterFacts,
+        beforeEpisodes,
+        afterEpisodes,
+        mergedEpisodes,
+        modelUsed: modelLabel,
+        record: savedRec,
+        message: summaryMsg,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.emitActivity({
+        level: "warn",
+        category: "system",
+        title: `人物记忆智能归并失败：${peerLabel}`,
+        detail: msg,
+        threadId: cleanId,
+        harness,
+      });
+      return {
+        ok: false,
+        threadId: cleanId,
+        beforeFacts,
+        afterFacts: beforeFacts,
+        beforeEpisodes,
+        afterEpisodes: beforeEpisodes,
+        mergedEpisodes: false,
+        error: msg,
+      };
     }
   }
 

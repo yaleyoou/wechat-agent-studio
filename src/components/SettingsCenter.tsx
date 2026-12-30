@@ -1999,9 +1999,9 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   <label className="space-y-1 text-[12px] text-muted">
                     <span>最多保留事实条数</span>
                     <NumericInput
-                      value={agentConfig.memoryAutomation?.maxFacts ?? 25}
+                      value={agentConfig.memoryAutomation?.maxFacts ?? 40}
                       min={5}
-                      max={60}
+                      max={100}
                       onChange={(v) => void patchMemAuto({ maxFacts: v })}
                       className="studio-input w-full h-8 px-2.5 font-mono text-primary"
                     />
@@ -2009,14 +2009,44 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   <label className="space-y-1 text-[12px] text-muted">
                     <span>最多保留前情摘要段</span>
                     <NumericInput
-                      value={agentConfig.memoryAutomation?.maxEpisodes ?? 5}
+                      value={agentConfig.memoryAutomation?.maxEpisodes ?? 6}
                       min={1}
-                      max={12}
+                      max={15}
                       onChange={(v) => void patchMemAuto({ maxEpisodes: v })}
                       className="studio-input w-full h-8 px-2.5 font-mono text-primary"
                     />
                   </label>
                 </div>
+              </div>
+
+              <div className="studio-card p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-primary">
+                    记忆提炼与智能整理模型
+                  </div>
+                  <div className="text-[12.5px] text-muted mt-0.5">
+                    {agentConfig.memoryAutomation?.memoryModel &&
+                    (agentConfig.memoryAutomation.memoryModel.harness ||
+                      agentConfig.memoryAutomation.memoryModel.model ||
+                      agentConfig.memoryAutomation.memoryModel.providerId)
+                      ? `当前指定：${[
+                          agentConfig.memoryAutomation.memoryModel.harness || agentConfig.activeHarness,
+                          agentConfig.memoryAutomation.memoryModel.model,
+                          agentConfig.memoryAutomation.memoryModel.reasoningEffort,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}`
+                      : "当前策略：自动轻量降档（AGY 重模型降为 low，Codex/Claude 强制 effort=low）"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onJumpToHarness("routing")}
+                  className="studio-btn studio-btn-secondary h-8 px-3.5 text-[12.5px] shrink-0"
+                >
+                  <Cpu className="w-3.5 h-3.5 text-accent" />
+                  <span>配置专属模型</span>
+                </button>
               </div>
             </>
           )}

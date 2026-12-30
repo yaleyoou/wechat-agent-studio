@@ -2066,6 +2066,7 @@ function registerIpcHandlers(): void {
       patch: {
         manualNotes?: string;
         autoFacts?: string[];
+        pinnedFacts?: string[];
         episodes?: ThreadMemoryEpisode[];
       }
     ) => agentEngine.saveThreadMemory(threadId, patch)
@@ -2080,6 +2081,10 @@ function registerIpcHandlers(): void {
         force: true,
         reason: "manual_ui",
       })
+  );
+
+  ipcMain.handle("studio:compactThreadMemory", async (_e, threadId: string) =>
+    agentEngine.compactThreadMemory(threadId)
   );
 
   ipcMain.handle("studio:deleteThreadMemory", async (_e, threadId: string) =>

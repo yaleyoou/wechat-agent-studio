@@ -4,6 +4,7 @@ import {
   Clock,
   Columns2,
   Loader2,
+  Pin,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Trash2,
   UserRound,
+  Wand2,
   X,
 } from "lucide-react";
 import type {
@@ -48,8 +50,8 @@ const DEFAULT_MEM_AUTO: MemoryAutomationConfig = {
   contextTokenBudget: 160000,
   maxSessionTurns: 500,
   rotateIdleHours: 336,
-  maxEpisodes: 5,
-  maxFacts: 25,
+  maxEpisodes: 6,
+  maxFacts: 40,
 };
 
 function formatTokenCount(tokens?: number): string {
@@ -196,6 +198,7 @@ function renderSimpleMarkdown(md: string): React.ReactNode {
 interface PersonDraft {
   manualNotes: string;
   autoFacts: string[];
+  pinnedFacts: string[];
   episodes: ThreadMemoryEpisode[];
 }
 
@@ -230,11 +233,13 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const [personDraft, setPersonDraft] = useState<PersonDraft>({
     manualNotes: "",
     autoFacts: [],
+    pinnedFacts: [],
     episodes: [],
   });
   const [newFactInput, setNewFactInput] = useState("");
   const [savingPerson, setSavingPerson] = useState(false);
   const [consolidatingMode, setConsolidatingMode] = useState<"extract" | "rotate" | null>(null);
+  const [compactingPerson, setCompactingPerson] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
   const [distillerOpen, setDistillerOpen] = useState(false);
@@ -389,6 +394,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     return {
       manualNotes: rec?.manualNotes || "",
       autoFacts: rec?.autoFacts ? [...rec.autoFacts] : [],
+      pinnedFacts: rec?.pinnedFacts ? [...rec.pinnedFacts] : [],
       episodes: rec?.episodes ? rec.episodes.map((e) => ({ ...e })) : [],
     };
   }, [selectedPersonId, threadMemories]);
@@ -407,6 +413,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
           personDraftCacheRef.current.set(prevId, {
             manualNotes: curDraft.manualNotes,
             autoFacts: [...curDraft.autoFacts],
+            pinnedFacts: [...curDraft.pinnedFacts],
             episodes: curDraft.episodes.map((e) => ({ ...e })),
           });
         } else {
@@ -420,6 +427,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         setPersonDraft({
           manualNotes: cached.manualNotes,
           autoFacts: [...cached.autoFacts],
+          pinnedFacts: [...cached.pinnedFacts],
           episodes: cached.episodes.map((e) => ({ ...e })),
         });
       } else {
@@ -516,6 +524,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     const snapshotDraft: PersonDraft = {
       manualNotes: personDraft.manualNotes,
       autoFacts: [...personDraft.autoFacts],
+      pinnedFacts: [...personDraft.pinnedFacts],
       episodes: personDraft.episodes.map((e) => ({ ...e })),
     };
     setSavingPerson(true);
@@ -527,6 +536,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         const cleanDraft: PersonDraft = {
           manualNotes: saved.manualNotes,
           autoFacts: [...saved.autoFacts],
+          pinnedFacts: saved.pinnedFacts ? [...saved.pinnedFacts] : [],
           episodes: saved.episodes.map((e) => ({ ...e })),
         };
         setPersonDraft(cleanDraft);
@@ -542,7 +552,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
   const handleConsolidatePerson = async (rotateSession: boolean) => {
     const targetId = selectedPersonId;
-    if (!targetId || consolidatingMode) return;
+    if (!targetId || consolidatingMode || compactingPerson) return;
     if (!window.studio?.consolidateThreadMemory) {
       onNotify("warn", "浏览器预览模式无法提炼聊天记忆");
       return;
@@ -567,6 +577,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
           const nextDraft: PersonDraft = {
             manualNotes: res.record.manualNotes,
             autoFacts: [...res.record.autoFacts],
+            pinnedFacts: res.record.pinnedFacts ? [...res.record.pinnedFacts] : [],
             episodes: res.record.episodes.map((e) => ({ ...e })),
           };
           setPersonDraft(nextDraft);
@@ -579,6 +590,57 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     } finally {
       setConsolidatingMode(null);
     }
+  };
+
+  const handleCompactPerson = async () => {
+    const targetId = selectedPersonId;
+    if (!targetId || compactingPerson || consolidatingMode) return;
+    if (!window.studio?.compactThreadMemory) {
+      onNotify("warn", "浏览器预览模式无法整理记忆");
+      return;
+    }
+    if (isPersonDirty) {
+      await handleSavePersonClick();
+    }
+    setCompactingPerson(true);
+    try {
+      const res = await window.studio.compactThreadMemory(targetId);
+      if (!res.ok) {
+        onNotify("error", res.error || "记忆智能整理失败");
+        return;
+      }
+      if (res.record) {
+        personDraftCacheRef.current.delete(targetId);
+        setThreadMemories((prev) => ({ ...prev, [targetId]: res.record! }));
+        if (selectedPersonIdRef.current === targetId) {
+          const nextDraft: PersonDraft = {
+            manualNotes: res.record.manualNotes,
+            autoFacts: [...res.record.autoFacts],
+            pinnedFacts: res.record.pinnedFacts ? [...res.record.pinnedFacts] : [],
+            episodes: res.record.episodes.map((e) => ({ ...e })),
+          };
+          setPersonDraft(nextDraft);
+          prevSavedJsonRef.current = JSON.stringify(nextDraft);
+        }
+      }
+      onNotify("success", res.message || "已完成记忆智能整理");
+    } catch (err) {
+      onNotify("error", `整理失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCompactingPerson(false);
+    }
+  };
+
+  const handleTogglePinFact = (fact: string) => {
+    setPersonDraft((prev) => {
+      const exists = prev.pinnedFacts.includes(fact);
+      return {
+        ...prev,
+        pinnedFacts: exists
+          ? prev.pinnedFacts.filter((p) => p !== fact)
+          : [...prev.pinnedFacts, fact],
+      };
+    });
   };
 
   const handleAddManualFact = () => {
@@ -853,7 +915,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleConsolidatePerson(false)}
-                    disabled={Boolean(consolidatingMode)}
+                    disabled={Boolean(consolidatingMode) || compactingPerson}
                     className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
                     title="从最近微信聊天记录中提炼该联系人的个人事实与前情摘要"
                   >
@@ -868,7 +930,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleConsolidatePerson(true)}
-                    disabled={Boolean(consolidatingMode)}
+                    disabled={Boolean(consolidatingMode) || compactingPerson}
                     className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
                     title="提炼记忆、生成前情摘要，并主动开启全新清爽会话防上下文膨胀"
                   >
@@ -1186,66 +1248,128 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
                 {/* Card 2: Auto-Extracted Atomic Facts */}
                 <section className="studio-card p-5 space-y-3.5">
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h4 className="text-[14px] font-semibold text-primary">
                         自动沉淀的长期细节
                       </h4>
                       <p className="text-[12.5px] text-muted mt-0.5">
-                        对话静默后由后台自动从聊天里提炼并去重，你也可以随时增删修正。
+                        后台静默提炼；接近上限时自动清理过期短期事并语义合并，点击图钉可置顶永不淘汰。
                       </p>
                     </div>
-                    <span className="text-[12px] font-mono tabular-nums text-faint shrink-0">
-                      {personDraft.autoFacts.length} / {memAuto.maxFacts}
-                    </span>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="text-[12px] font-mono tabular-nums text-faint">
+                        {personDraft.autoFacts.length} / {memAuto.maxFacts}
+                        {personDraft.pinnedFacts.length > 0
+                          ? ` · ${personDraft.pinnedFacts.length} 置顶`
+                          : ""}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCompactPerson()}
+                        disabled={
+                          compactingPerson ||
+                          Boolean(consolidatingMode) ||
+                          (personDraft.autoFacts.length < 2 &&
+                            personDraft.episodes.length <= memAuto.maxEpisodes)
+                        }
+                        className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
+                        title="立即调用轻量模型清理过期短期安排、合并重复事实与归并旧摘要（核心置顶项受保护）"
+                      >
+                        {compactingPerson ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                        ) : (
+                          <Wand2 className="w-3.5 h-3.5 text-accent" />
+                        )}
+                        <span>{compactingPerson ? "整理中…" : "智能整理"}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {personDraft.autoFacts.length > 0 ? (
                     <div className="space-y-1.5">
-                      {personDraft.autoFacts.map((fact, idx) => (
-                        <div
-                          key={`${idx}-${fact.slice(0, 16)}`}
-                          className="group flex items-start justify-between gap-2.5 px-3 py-2 rounded-xl bg-surface-2/60 border border-hairline"
-                        >
-                          <div className="flex items-start gap-2.5 min-w-0">
-                            <span className="mt-2 w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />
-                            <span className="text-[13px] text-primary leading-relaxed break-words">
-                              {fact}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const key = `fact:${idx}`;
-                              if (confirmDeleteKey === key) {
-                                setConfirmDeleteKey(null);
-                                setPersonDraft((prev) => ({
-                                  ...prev,
-                                  autoFacts: prev.autoFacts.filter((_, i) => i !== idx),
-                                }));
-                              } else {
-                                setConfirmDeleteKey(key);
-                              }
-                            }}
-                            className={`rounded-lg transition-opacity shrink-0 ${
-                              confirmDeleteKey === `fact:${idx}`
-                                ? "opacity-100 px-2 py-0.5 text-[11.5px] font-medium bg-[var(--rose-soft)] text-rose-tone"
-                                : "opacity-0 group-hover:opacity-100 focus:opacity-100 text-muted hover:text-rose-tone p-1"
+                      {personDraft.autoFacts.map((fact, idx) => {
+                        const isPinned = personDraft.pinnedFacts.includes(fact);
+                        return (
+                          <div
+                            key={`${idx}-${fact.slice(0, 16)}`}
+                            className={`group flex items-start justify-between gap-2.5 px-3 py-2 rounded-xl border transition-colors ${
+                              isPinned
+                                ? "bg-[var(--amber-soft)]/50 border-amber-500/25"
+                                : "bg-surface-2/60 border-hairline"
                             }`}
-                            title={
-                              confirmDeleteKey === `fact:${idx}`
-                                ? "再次点击确认删除（删除后点击右上角保存生效）"
-                                : "删除这条记忆"
-                            }
                           >
-                            {confirmDeleteKey === `fact:${idx}` ? (
-                              <span>确认?</span>
-                            ) : (
-                              <Trash2 className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      ))}
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <span
+                                className={`mt-2 w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  isPinned ? "bg-amber-500" : "bg-[var(--accent)]"
+                                }`}
+                              />
+                              <span className="text-[13px] text-primary leading-relaxed break-words">
+                                {isPinned && (
+                                  <span className="inline-block mr-1.5 px-1.5 py-0.2 rounded bg-[var(--amber-soft)] text-amber-tone text-[11px] font-medium align-middle">
+                                    核心
+                                  </span>
+                                )}
+                                {fact}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePinFact(fact)}
+                                className={`p-1 rounded-lg transition-opacity ${
+                                  isPinned
+                                    ? "opacity-100 text-amber-tone hover:opacity-80"
+                                    : "opacity-0 group-hover:opacity-100 focus:opacity-100 text-muted hover:text-amber-tone"
+                                }`}
+                                title={
+                                  isPinned
+                                    ? "取消核心置顶（保存后生效）"
+                                    : "置顶为核心记忆，永不被上限或智能整理淘汰（保存后生效）"
+                                }
+                              >
+                                <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-current" : ""}`} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const key = `fact:${idx}`;
+                                  if (confirmDeleteKey === key) {
+                                    setConfirmDeleteKey(null);
+                                    setPersonDraft((prev) => {
+                                      const removed = prev.autoFacts[idx];
+                                      return {
+                                        ...prev,
+                                        autoFacts: prev.autoFacts.filter((_, i) => i !== idx),
+                                        pinnedFacts: prev.pinnedFacts.filter((p) => p !== removed),
+                                      };
+                                    });
+                                  } else {
+                                    setConfirmDeleteKey(key);
+                                  }
+                                }}
+                                className={`rounded-lg transition-opacity shrink-0 ${
+                                  confirmDeleteKey === `fact:${idx}`
+                                    ? "opacity-100 px-2 py-0.5 text-[11.5px] font-medium bg-[var(--rose-soft)] text-rose-tone"
+                                    : "opacity-0 group-hover:opacity-100 focus:opacity-100 text-muted hover:text-rose-tone p-1"
+                                }`}
+                                title={
+                                  confirmDeleteKey === `fact:${idx}`
+                                    ? "再次点击确认删除（删除后点击右上角保存生效）"
+                                    : "删除这条记忆"
+                                }
+                              >
+                                {confirmDeleteKey === `fact:${idx}` ? (
+                                  <span>确认?</span>
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="px-3.5 py-4 rounded-xl bg-surface-2/40 border border-dashed border-hairline text-[12.5px] text-faint text-center">
@@ -1494,6 +1618,56 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                     className="studio-input w-full h-9 px-3 text-[13px] font-mono"
                   />
                 </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <label className="space-y-1.5">
+                  <span className="text-[12px] text-muted">最多保留事实条数（5–100）</span>
+                  <NumericInput
+                    min={5}
+                    max={100}
+                    step={5}
+                    fallback={40}
+                    commitOnBlurOnly
+                    value={memAuto.maxFacts}
+                    onChange={(v) => {
+                      void handleUpdateMemAuto({ maxFacts: v });
+                    }}
+                    className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                  />
+                </label>
+                <label className="space-y-1.5">
+                  <span className="text-[12px] text-muted">最多保留前情摘要段（1–15）</span>
+                  <NumericInput
+                    min={1}
+                    max={15}
+                    fallback={6}
+                    commitOnBlurOnly
+                    value={memAuto.maxEpisodes}
+                    onChange={(v) => {
+                      void handleUpdateMemAuto({ maxEpisodes: v });
+                    }}
+                    className="studio-input w-full h-9 px-3 text-[13px] font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="px-3 py-2 rounded-xl bg-surface-2/60 border border-hairline text-[12px] text-muted flex items-center justify-between gap-2">
+                <span>记忆整理模型：</span>
+                <span className="font-mono text-secondary truncate">
+                  {memAuto.memoryModel &&
+                  (memAuto.memoryModel.harness ||
+                    memAuto.memoryModel.model ||
+                    memAuto.memoryModel.providerId)
+                    ? [
+                        memAuto.memoryModel.harness || agentConfig.activeHarness,
+                        memAuto.memoryModel.model,
+                        memAuto.memoryModel.reasoningEffort,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : "自动轻量降档（可在「模型与 Harness → 角色分流」单独指定）"}
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">

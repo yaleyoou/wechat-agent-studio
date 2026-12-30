@@ -28,6 +28,7 @@ import {
   isThreadAllowedRecurringReminders,
   isThreadAllowedReminders,
   resolveEffectiveThreadOverride,
+  resolveMemoryModelRouting,
 } from "../dist-electron/electron/agent/agent-engine.js";
 import {
   dedupeTrailingEmoji,
@@ -1003,7 +1004,7 @@ test("MemoryManager prompt budgeting prioritizes newest episodes over long manua
   try {
     const mm = new MemoryManager({ storeDir: dir });
     await mm.saveThreadMemory("wxid_alice", {
-      manualNotes: "长备注。".repeat(450),
+      manualNotes: "长备注。".repeat(900),
       autoFacts: ["喜欢喝冰美式", "最近在准备秋招"],
       episodes: [
         { id: "ep1", ts: 1000, dateLabel: "12-28 20:00", summary: "聊了上周末去公园散步", turnCount: 10 },
@@ -1011,7 +1012,7 @@ test("MemoryManager prompt budgeting prioritizes newest episodes over long manua
       ],
     });
     const promptBlock = mm.formatThreadMemoryForPrompt("wxid_alice", "Alice");
-    assert.ok(promptBlock.length <= 2600);
+    assert.ok(promptBlock.length <= 4800);
     assert.ok(promptBlock.includes("刚刚约好明晚七点一起吃火锅"));
     assert.ok(promptBlock.includes("=== 当前联系人专属记忆结束 ==="));
   } finally {
@@ -1121,4 +1122,155 @@ test("Per-contact reminder & recurring permissions + repeated trailing emoji ded
   // Never strips an emoji-only reply to empty string
   const r4 = dedupeTrailingEmoji("😂", ["😂"]);
   assert.equal(r4.text, "😂");
+});
+
+test("Pinned facts survive cap eviction, smart memory model routing auto-downgrades, and AppStore clamps 1M memory limits", async () => {
+  const dir = makeTempDir("mem-pin-routing");
+  try {
+    // 1. Pinned oldest facts survive when autoFacts overflows maxFacts (min cap = 5) and render first as [核心]
+    const mm = new MemoryManager({ storeDir: dir });
+    const saved = await mm.saveThreadMemory(
+      "wxid_chestnut",
+      {
+        autoFacts: [
+          "对海鲜严重过敏",
+          "生日是10月12日",
+          "大前天去逛街",
+          "前天聊到想去公园",
+          "昨天买了奶茶",
+          "今天打算刷网课",
+          "喜欢小猫表情包",
+        ],
+        pinnedFacts: ["对海鲜严重过敏", "生日是10月12日"],
+      },
+      { maxFacts: 5 },
+    );
+    assert.equal(saved.autoFacts.length, 5);
+    assert.ok(saved.autoFacts.includes("对海鲜严重过敏"));
+    assert.ok(saved.autoFacts.includes("生日是10月12日"));
+    assert.ok(saved.autoFacts.includes("昨天买了奶茶"));
+    assert.ok(saved.autoFacts.includes("今天打算刷网课"));
+    assert.ok(saved.autoFacts.includes("喜欢小猫表情包"));
+    assert.ok(!saved.autoFacts.includes("大前天去逛街"));
+    assert.ok(!saved.autoFacts.includes("前天聊到想去公园"));
+    assert.deepEqual(saved.pinnedFacts, ["对海鲜严重过敏", "生日是10月12日"]);
+
+    const promptBlock = mm.formatThreadMemoryForPrompt("wxid_chestnut", "板栗饼");
+    const coreIdx = promptBlock.indexOf("- [核心] 对海鲜严重过敏");
+    const normalIdx = promptBlock.indexOf("- 喜欢小猫表情包");
+    assert.ok(coreIdx > 0, "Pinned fact must be tagged with [核心]");
+    assert.ok(normalIdx > coreIdx, "Pinned [核心] facts must appear before regular facts");
+
+    // 2. resolveMemoryModelRouting: explicit override, stale-model guard, and automatic lightweight downgrade
+    const explicit = resolveMemoryModelRouting(
+      {
+        activeHarness: "codex",
+        activeProviderIds: {},
+        threadOverrides: {},
+        memoryAutomation: {
+          enabled: true,
+          autoExtract: true,
+          contextTokenBudget: 160000,
+          maxSessionTurns: 500,
+          rotateIdleHours: 336,
+          maxEpisodes: 6,
+          maxFacts: 40,
+          memoryModel: { harness: "agy", model: "gemini-4-neon-low" },
+        },
+      },
+      "wxid_chestnut",
+      "friend",
+    );
+    assert.equal(explicit.harness, "agy");
+    assert.equal(explicit.modelOverride, "gemini-4-neon-low");
+
+    const staleCustom = resolveMemoryModelRouting(
+      {
+        activeHarness: "codex",
+        activeProviderIds: {},
+        threadOverrides: {},
+        memoryAutomation: {
+          enabled: true,
+          autoExtract: true,
+          contextTokenBudget: 160000,
+          maxSessionTurns: 500,
+          rotateIdleHours: 336,
+          maxEpisodes: 6,
+          maxFacts: 40,
+          memoryModel: { harness: "agy", model: "gpt-6.3-astra" },
+        },
+      },
+      "wxid_chestnut",
+      "friend",
+    );
+    assert.equal(staleCustom.harness, "agy");
+    assert.equal(staleCustom.modelOverride, undefined);
+
+    const agyDowngradeNeon = resolveMemoryModelRouting(
+      {
+        activeHarness: "agy",
+        activeProviderIds: {},
+        threadOverrides: { "role:friend": { harness: "agy", model: "gemini-4-neon-xhigh" } },
+      },
+      "wxid_chestnut",
+      "friend",
+    );
+    assert.equal(agyDowngradeNeon.harness, "agy");
+    assert.equal(agyDowngradeNeon.modelOverride, "gemini-4-neon-low");
+
+    const agyDowngradeOpus = resolveMemoryModelRouting(
+      {
+        activeHarness: "agy",
+        activeProviderIds: {},
+        threadOverrides: {},
+      },
+      "wxid_owner",
+      "owner",
+      "claude-opus-5-5-high",
+    );
+    assert.equal(agyDowngradeOpus.harness, "agy");
+    assert.equal(agyDowngradeOpus.modelOverride, "claude-sonnet-5-5-low");
+
+    const codexLow = resolveMemoryModelRouting(
+      {
+        activeHarness: "codex",
+        activeProviderIds: {},
+        threadOverrides: { "role:owner": { harness: "codex", model: "gpt-6.3-astra", reasoningEffort: "xhigh" } },
+      },
+      "wxid_owner",
+      "owner",
+    );
+    assert.equal(codexLow.harness, "codex");
+    assert.equal(codexLow.modelOverride, "gpt-6.3-astra");
+    assert.equal(codexLow.reasoningEffortOverride, "low");
+
+    // 3. AppStore defaults & normalization for maxFacts (5..100), maxEpisodes (1..15), and memoryModel
+    const store = new AppStore(dir);
+    const initial = store.getAgentConfig();
+    assert.equal(initial.memoryAutomation?.maxFacts, 40);
+    assert.equal(initial.memoryAutomation?.maxEpisodes, 6);
+
+    const updated = store.updateAgentConfig({
+      memoryAutomation: {
+        ...initial.memoryAutomation,
+        maxFacts: 150,
+        maxEpisodes: 20,
+        memoryModel: { harness: "agy", model: "  gemini-4-neon-low  " },
+      },
+    });
+    assert.equal(updated.memoryAutomation?.maxFacts, 100);
+    assert.equal(updated.memoryAutomation?.maxEpisodes, 15);
+    assert.equal(updated.memoryAutomation?.memoryModel?.harness, "agy");
+    assert.equal(updated.memoryAutomation?.memoryModel?.model, "gemini-4-neon-low");
+
+    const cleared = store.updateAgentConfig({
+      memoryAutomation: {
+        ...updated.memoryAutomation,
+        memoryModel: {},
+      },
+    });
+    assert.equal(cleared.memoryAutomation?.memoryModel, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

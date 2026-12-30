@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Brain,
   Check,
   CheckCircle2,
   Crown,
@@ -316,12 +317,15 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
 
-  // Role & Background Subagent routing draft state
+  // Role, Background Subagent & Memory Compaction routing draft state
   const [roleOverridesDraft, setRoleOverridesDraft] = useState<
     Record<string, ThreadModelOverride>
   >(agentConfig.threadOverrides || {});
   const [subagentDraft, setSubagentDraft] = useState<ThreadModelOverride>(
     agentConfig.subagentDefaults || {},
+  );
+  const [memoryModelDraft, setMemoryModelDraft] = useState<ThreadModelOverride>(
+    agentConfig.memoryAutomation?.memoryModel || {},
   );
   const [savingRouting, setSavingRouting] = useState(false);
 
@@ -331,18 +335,34 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   const lastSyncedSubagentRef = useRef<string>(
     JSON.stringify(agentConfig.subagentDefaults || {}),
   );
+  const lastSyncedMemoryModelRef = useRef<string>(
+    JSON.stringify(agentConfig.memoryAutomation?.memoryModel || {}),
+  );
+
+  const normalizeRoutingOv = (ov?: ThreadModelOverride): ThreadModelOverride => {
+    const clean: ThreadModelOverride = {};
+    if (ov?.harness) clean.harness = ov.harness;
+    if (ov?.providerId?.trim()) clean.providerId = ov.providerId.trim();
+    if (ov?.model?.trim()) clean.model = ov.model.trim();
+    if (ov?.reasoningEffort) clean.reasoningEffort = ov.reasoningEffort;
+    return clean;
+  };
 
   const routingDirty = useMemo(
     () =>
       JSON.stringify(roleOverridesDraft) !==
         JSON.stringify(agentConfig.threadOverrides || {}) ||
-      JSON.stringify(subagentDraft) !==
-        JSON.stringify(agentConfig.subagentDefaults || {}),
+      JSON.stringify(normalizeRoutingOv(subagentDraft)) !==
+        JSON.stringify(normalizeRoutingOv(agentConfig.subagentDefaults)) ||
+      JSON.stringify(normalizeRoutingOv(memoryModelDraft)) !==
+        JSON.stringify(normalizeRoutingOv(agentConfig.memoryAutomation?.memoryModel)),
     [
       roleOverridesDraft,
       subagentDraft,
+      memoryModelDraft,
       agentConfig.threadOverrides,
       agentConfig.subagentDefaults,
+      agentConfig.memoryAutomation?.memoryModel,
     ],
   );
 
@@ -365,6 +385,17 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
       JSON.stringify(cur) === prevServerJson ? agentConfig.subagentDefaults || {} : cur,
     );
   }, [agentConfig.subagentDefaults]);
+
+  useEffect(() => {
+    const incoming = agentConfig.memoryAutomation?.memoryModel || {};
+    const incomingJson = JSON.stringify(incoming);
+    const prevServerJson = lastSyncedMemoryModelRef.current;
+    if (incomingJson === prevServerJson) return;
+    lastSyncedMemoryModelRef.current = incomingJson;
+    setMemoryModelDraft((cur) =>
+      JSON.stringify(cur) === prevServerJson ? incoming : cur,
+    );
+  }, [agentConfig.memoryAutomation?.memoryModel]);
 
   const updateRoleOverride = useCallback(
     (roleKey: string, patch: Partial<ThreadModelOverride>) => {
@@ -421,6 +452,24 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
     setSubagentDraft({});
   }, []);
 
+  const updateMemoryModelDraft = useCallback(
+    (patch: Partial<ThreadModelOverride>) => {
+      setMemoryModelDraft((prev) => {
+        const merged: ThreadModelOverride = { ...prev, ...patch };
+        if (!merged.harness) delete merged.harness;
+        if (!merged.providerId) delete merged.providerId;
+        if (!merged.model) delete merged.model;
+        if (!merged.reasoningEffort) delete merged.reasoningEffort;
+        return merged;
+      });
+    },
+    [],
+  );
+
+  const clearMemoryModelDraft = useCallback(() => {
+    setMemoryModelDraft({});
+  }, []);
+
   const handleSaveRouting = useCallback(async () => {
     if (savingRouting || !routingDirty) return;
     setSavingRouting(true);
@@ -431,6 +480,14 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
       if (subagentDraft.model?.trim()) cleanSub.model = subagentDraft.model.trim();
       if (subagentDraft.reasoningEffort) {
         cleanSub.reasoningEffort = subagentDraft.reasoningEffort;
+      }
+
+      const cleanMemModel: ThreadModelOverride = {};
+      if (memoryModelDraft.harness) cleanMemModel.harness = memoryModelDraft.harness;
+      if (memoryModelDraft.providerId) cleanMemModel.providerId = memoryModelDraft.providerId;
+      if (memoryModelDraft.model?.trim()) cleanMemModel.model = memoryModelDraft.model.trim();
+      if (memoryModelDraft.reasoningEffort) {
+        cleanMemModel.reasoningEffort = memoryModelDraft.reasoningEffort;
       }
 
       const cleanOverrides: Record<string, ThreadModelOverride> = Object.fromEntries(
@@ -459,14 +516,26 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
       const ok = await onUpdateAgentConfig({
         threadOverrides: cleanOverrides,
         subagentDefaults: cleanSub,
+        memoryAutomation: {
+          enabled: agentConfig.memoryAutomation?.enabled !== false,
+          autoExtract: agentConfig.memoryAutomation?.autoExtract !== false,
+          contextTokenBudget: agentConfig.memoryAutomation?.contextTokenBudget ?? 160000,
+          maxSessionTurns: agentConfig.memoryAutomation?.maxSessionTurns ?? 500,
+          rotateIdleHours: agentConfig.memoryAutomation?.rotateIdleHours ?? 336,
+          maxEpisodes: agentConfig.memoryAutomation?.maxEpisodes ?? 6,
+          maxFacts: agentConfig.memoryAutomation?.maxFacts ?? 40,
+          memoryModel: cleanMemModel,
+        },
       });
       if (ok !== false) {
-        onNotify("success", "分角色与后台 Subagent 模型分流配置已保存");
+        onNotify("success", "分角色、Subagent 与记忆整理模型分流配置已保存");
       }
     } finally {
       setSavingRouting(false);
     }
   }, [
+    agentConfig.memoryAutomation,
+    memoryModelDraft,
     onNotify,
     onUpdateAgentConfig,
     roleOverridesDraft,
@@ -1233,6 +1302,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                     onClick={() => {
                       setRoleOverridesDraft(agentConfig.threadOverrides || {});
                       setSubagentDraft(agentConfig.subagentDefaults || {});
+                      setMemoryModelDraft(agentConfig.memoryAutomation?.memoryModel || {});
                     }}
                     className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px]"
                   >
@@ -1988,6 +2058,202 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                             <option value="medium">medium（均衡）</option>
                             <option value="high">high（深度）</option>
                             <option value="xhigh">xhigh（极深）</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Dedicated Lightweight Memory Extraction & Compaction Model */}
+                {(() => {
+                  const memOv = memoryModelDraft;
+                  const hasMemOverride = Boolean(
+                    memOv &&
+                      (memOv.harness ||
+                        memOv.providerId ||
+                        memOv.model?.trim() ||
+                        memOv.reasoningEffort),
+                  );
+                  const memHarness: HarnessId =
+                    memOv?.harness || agentConfig.activeHarness;
+                  const memHarnessProviders = providers.filter(
+                    (p) => p.harness === memHarness,
+                  );
+                  const activeMemProviderId =
+                    agentConfig.activeProviderIds?.[memHarness];
+                  const selectedMemProvider =
+                    memHarnessProviders.find((p) => p.id === memOv?.providerId) ||
+                    memHarnessProviders.find((p) => p.id === activeMemProviderId) ||
+                    memHarnessProviders[0] ||
+                    null;
+
+                  const memCandidateModels = Array.from(
+                    new Set(
+                      [
+                        ...(selectedMemProvider?.availableModels || []),
+                        selectedMemProvider?.model || "",
+                        selectedMemProvider?.extraModels?.haiku || "",
+                        selectedMemProvider?.extraModels?.sonnet || "",
+                        selectedMemProvider?.extraModels?.opus || "",
+                      ]
+                        .map((m) => m.trim())
+                        .filter(Boolean),
+                    ),
+                  );
+                  const missingMemProvider = Boolean(
+                    memOv?.providerId &&
+                      !memHarnessProviders.some((p) => p.id === memOv.providerId),
+                  );
+
+                  return (
+                    <div className="studio-card p-4 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex flex-wrap items-center gap-2.5">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12.5px] font-medium shrink-0 bg-[var(--accent-soft)] text-accent">
+                            <Brain className="w-3.5 h-3.5" />
+                            <span>记忆整理与归并</span>
+                          </span>
+                          <span className="text-[12.5px] text-muted">
+                            负责睡眠期事实提炼、过期记忆清理与超长前情归并；留空时自动将重模型降档为轻量模式
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[12px] font-mono ${
+                              hasMemOverride
+                                ? "bg-[var(--accent-soft)] text-accent"
+                                : "bg-surface-2 text-muted"
+                            }`}
+                          >
+                            {hasMemOverride
+                              ? [
+                                  memOv?.harness || agentConfig.activeHarness,
+                                  memOv?.model?.trim(),
+                                  memOv?.reasoningEffort,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : "自动轻量降档"}
+                          </span>
+                          {hasMemOverride && (
+                            <button
+                              type="button"
+                              onClick={clearMemoryModelDraft}
+                              className="studio-btn studio-btn-ghost h-7 px-2 text-[12px]"
+                              title="恢复为自动轻量降档策略"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>恢复自动</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="space-y-1.5">
+                          <label className="text-[12.5px] text-muted">
+                            默认引擎
+                          </label>
+                          <select
+                            value={memOv?.harness || ""}
+                            onChange={(e) => {
+                              const val = e.target.value as HarnessId | "";
+                              const nextHarness = val || agentConfig.activeHarness;
+                              const changedHarness = nextHarness !== memHarness;
+                              const keepProvider =
+                                memOv?.providerId &&
+                                providers.some(
+                                  (p) =>
+                                    p.id === memOv.providerId &&
+                                    p.harness === nextHarness,
+                                );
+                              updateMemoryModelDraft({
+                                harness: val || undefined,
+                                providerId: keepProvider ? memOv?.providerId : undefined,
+                                ...(changedHarness ? { model: undefined, reasoningEffort: undefined } : {}),
+                              });
+                            }}
+                            className="studio-input w-full h-9 px-2.5 text-[13px]"
+                          >
+                            <option value="">
+                              自动跟随会话并降档
+                            </option>
+                            <option value="codex">Codex CLI</option>
+                            <option value="claude">Claude Code</option>
+                            <option value="agy">Antigravity CLI</option>
+                          </select>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[12.5px] text-muted">
+                            供应商 Provider
+                          </label>
+                          <select
+                            value={memOv?.providerId || ""}
+                            onChange={(e) =>
+                              updateMemoryModelDraft({
+                                providerId: e.target.value || undefined,
+                              })
+                            }
+                            className="studio-input w-full h-9 px-2.5 text-[13px]"
+                          >
+                            <option value="">
+                              继承默认
+                              {selectedMemProvider && !memOv?.providerId
+                                ? ` (${selectedMemProvider.name})`
+                                : ""}
+                            </option>
+                            {missingMemProvider && memOv?.providerId && (
+                              <option value={memOv.providerId}>
+                                {memOv.providerId} (未在列表中)
+                              </option>
+                            )}
+                            {memHarnessProviders.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                                {p.model ? ` · ${p.model}` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[12.5px] text-muted">
+                            整理模型
+                          </label>
+                          <ModelCombobox
+                            value={memOv?.model || ""}
+                            onChange={(nextModel) =>
+                              updateMemoryModelDraft({
+                                model: nextModel,
+                              })
+                            }
+                            options={memCandidateModels}
+                            placeholder="留空自动轻量降档（推荐）"
+                            inheritLabel="留空（自动轻量降档）"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[12.5px] text-muted">
+                            推理强度
+                          </label>
+                          <select
+                            value={memOv?.reasoningEffort || ""}
+                            onChange={(e) =>
+                              updateMemoryModelDraft({
+                                reasoningEffort: (e.target.value ||
+                                  undefined) as ThreadModelOverride["reasoningEffort"],
+                              })
+                            }
+                            className="studio-input w-full h-9 px-2.5 text-[13px]"
+                          >
+                            <option value="">自动（默认 low）</option>
+                            <option value="low">low（快速推荐）</option>
+                            <option value="medium">medium（均衡）</option>
+                            <option value="high">high（深度）</option>
                           </select>
                         </div>
                       </div>

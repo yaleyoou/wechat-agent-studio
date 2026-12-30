@@ -142,11 +142,14 @@ const api: StudioApi = {
     patch: {
       manualNotes?: string;
       autoFacts?: string[];
+      pinnedFacts?: string[];
       episodes?: ThreadMemoryEpisode[];
     }
   ) => ipcRenderer.invoke("studio:saveThreadMemory", threadId, patch),
   consolidateThreadMemory: (threadId: string, opts?: { rotateSession?: boolean }) =>
     ipcRenderer.invoke("studio:consolidateThreadMemory", threadId, opts),
+  compactThreadMemory: (threadId: string) =>
+    ipcRenderer.invoke("studio:compactThreadMemory", threadId),
   deleteThreadMemory: (threadId: string) => ipcRenderer.invoke("studio:deleteThreadMemory", threadId),
   resetSession: (threadId?: string) => ipcRenderer.invoke("studio:resetSession", threadId),
   listScheduledTasks: () => ipcRenderer.invoke("studio:listScheduledTasks"),

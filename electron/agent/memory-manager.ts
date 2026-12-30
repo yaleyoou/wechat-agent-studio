@@ -544,6 +544,21 @@ export class MemoryManager {
           .filter((ep) => Boolean(ep.summary))
       : [];
 
+    const rawPinned = Array.isArray(obj.pinnedFacts)
+      ? obj.pinnedFacts
+          .map((item) => (typeof item === "string" ? item.trim().slice(0, 180) : ""))
+          .filter(Boolean)
+      : [];
+    const factKeySet = new Set(autoFacts.map((f) => f.toLowerCase().replace(/\s+/g, "")));
+    const pinnedFacts: string[] = [];
+    const seenPinned = new Set<string>();
+    for (const p of rawPinned) {
+      const k = p.toLowerCase().replace(/\s+/g, "");
+      if (!factKeySet.has(k) || seenPinned.has(k)) continue;
+      seenPinned.add(k);
+      pinnedFacts.push(p);
+    }
+
     const lastConsolidatedAt =
       typeof obj.lastConsolidatedAt === "number" && Number.isFinite(obj.lastConsolidatedAt)
         ? obj.lastConsolidatedAt
@@ -555,6 +570,7 @@ export class MemoryManager {
       threadId: typeof obj.threadId === "string" && obj.threadId.trim() ? obj.threadId.trim() : threadId,
       manualNotes,
       autoFacts,
+      pinnedFacts,
       episodes,
       lastConsolidatedAt,
       updatedAt,
@@ -566,6 +582,7 @@ export class MemoryManager {
     return {
       ...rec,
       autoFacts: [...rec.autoFacts],
+      pinnedFacts: [...(rec.pinnedFacts || [])],
       episodes: rec.episodes.map((e) => ({ ...e })),
       sessionTurns: sess?.turnCount ?? 0,
       sessionContextTokens: sess?.contextTokens ?? 0,
@@ -582,6 +599,7 @@ export class MemoryManager {
         threadId: "",
         manualNotes: "",
         autoFacts: [],
+        pinnedFacts: [],
         episodes: [],
         lastConsolidatedAt: 0,
         updatedAt: 0,
@@ -604,6 +622,7 @@ export class MemoryManager {
       threadId: cleanId,
       manualNotes: "",
       autoFacts: [],
+      pinnedFacts: [],
       episodes: [],
       lastConsolidatedAt: 0,
       updatedAt: 0,
@@ -653,6 +672,7 @@ export class MemoryManager {
     patch: {
       manualNotes?: string;
       autoFacts?: string[];
+      pinnedFacts?: string[];
       episodes?: ThreadMemoryEpisode[];
       lastConsolidatedAt?: number;
     },
@@ -663,8 +683,8 @@ export class MemoryManager {
       throw new Error("threadId is required");
     }
     const existing = this.getThreadMemory(cleanId);
-    const maxFacts = Math.max(5, Math.min(60, limits?.maxFacts ?? 25));
-    const maxEpisodes = Math.max(1, Math.min(12, limits?.maxEpisodes ?? 5));
+    const maxFacts = Math.max(5, Math.min(100, limits?.maxFacts ?? 40));
+    const maxEpisodes = Math.max(1, Math.min(15, limits?.maxEpisodes ?? 6));
 
     const manualNotes =
       patch.manualNotes !== undefined ? patch.manualNotes.trim() : existing.manualNotes;
@@ -679,8 +699,38 @@ export class MemoryManager {
       seenFactKeys.add(key);
       dedupFacts.push(clean);
     }
-    const autoFacts =
-      dedupFacts.length > maxFacts ? dedupFacts.slice(dedupFacts.length - maxFacts) : dedupFacts;
+
+    const rawPinnedSource =
+      patch.pinnedFacts !== undefined ? patch.pinnedFacts : (existing.pinnedFacts || []);
+    const pinnedKeySet = new Set<string>();
+    for (const p of rawPinnedSource) {
+      const k = String(p || "").trim().toLowerCase().replace(/\s+/g, "");
+      if (k) pinnedKeySet.add(k);
+    }
+
+    // Pin-protected cap: pinned/core facts are NEVER evicted; remaining slots keep the newest unpinned facts
+    let autoFacts: string[];
+    if (dedupFacts.length > maxFacts) {
+      const pinnedItems: string[] = [];
+      const unpinnedItems: string[] = [];
+      for (const f of dedupFacts) {
+        const k = f.toLowerCase().replace(/\s+/g, "");
+        if (pinnedKeySet.has(k)) pinnedItems.push(f);
+        else unpinnedItems.push(f);
+      }
+      const unpinnedRoom = Math.max(0, maxFacts - pinnedItems.length);
+      const keptUnpinned = unpinnedRoom > 0 ? unpinnedItems.slice(-unpinnedRoom) : [];
+      const keptKeys = new Set(
+        [...pinnedItems, ...keptUnpinned].map((f) => f.toLowerCase().replace(/\s+/g, ""))
+      );
+      autoFacts = dedupFacts.filter((f) => keptKeys.has(f.toLowerCase().replace(/\s+/g, "")));
+    } else {
+      autoFacts = dedupFacts;
+    }
+
+    const pinnedFacts = autoFacts.filter((f) =>
+      pinnedKeySet.has(f.toLowerCase().replace(/\s+/g, ""))
+    );
 
     const rawEpisodes = patch.episodes !== undefined ? patch.episodes : existing.episodes;
     const cleanedEpisodes = rawEpisodes
@@ -701,6 +751,7 @@ export class MemoryManager {
       threadId: cleanId,
       manualNotes,
       autoFacts,
+      pinnedFacts,
       episodes,
       lastConsolidatedAt:
         typeof patch.lastConsolidatedAt === "number" && Number.isFinite(patch.lastConsolidatedAt)
@@ -741,17 +792,17 @@ export class MemoryManager {
     ].join("\n");
     const footer = "=== 当前联系人专属记忆结束 ===";
 
-    // Priority budgeting (2600 chars max): preserve newest episodes first, then recent facts, then manualNotes
-    const MAX_BUDGET = 2600;
+    // Priority budgeting (4800 chars max for 1M-context era): preserve newest episodes first, then pinned + recent facts, then manualNotes
+    const MAX_BUDGET = 4800;
     let remaining = MAX_BUDGET - header.length - footer.length - 6;
 
     let episodesBlock = "";
     if (hasEpisodes && remaining > 80) {
       const epHeader = "【近期聊天前情摘要（按时间从早到晚）】";
-      const epCap = Math.min(remaining, 1150);
+      const epCap = Math.min(remaining, 1600);
       const selected: string[] = [];
       let used = epHeader.length;
-      for (const ep of rec.episodes.slice(-5).reverse()) {
+      for (const ep of rec.episodes.slice(-8).reverse()) {
         const tag = ep.dateLabel ? `[${ep.dateLabel}] ` : "";
         const line = `- ${tag}${ep.summary}`;
         if (used + 1 + line.length <= epCap || selected.length === 0) {
@@ -770,18 +821,39 @@ export class MemoryManager {
     let factsBlock = "";
     if (hasFacts && remaining > 60) {
       const factHeader = "【长期沉淀的个人细节】";
-      const factCap = Math.min(remaining, hasManual ? 950 : remaining);
-      const selected: string[] = [];
+      const factCap = Math.min(remaining, hasManual ? 1850 : remaining);
+      const pinnedKeySet = new Set(
+        (rec.pinnedFacts || []).map((p) => p.toLowerCase().replace(/\s+/g, ""))
+      );
+      const pinnedLines: string[] = [];
+      const unpinnedFacts: string[] = [];
+      for (const f of rec.autoFacts) {
+        if (pinnedKeySet.has(f.toLowerCase().replace(/\s+/g, ""))) {
+          pinnedLines.push(`- [核心] ${f}`);
+        } else {
+          unpinnedFacts.push(f);
+        }
+      }
+
+      const selectedPinned: string[] = [];
       let used = factHeader.length;
-      for (const fact of rec.autoFacts.slice(-20).reverse()) {
-        const line = `- ${fact}`;
-        if (used + 1 + line.length <= factCap) {
-          selected.unshift(line);
+      for (const line of pinnedLines) {
+        if (used + 1 + line.length <= factCap || selectedPinned.length === 0) {
+          selectedPinned.push(line);
           used += 1 + line.length;
         }
       }
-      if (selected.length > 0) {
-        factsBlock = [factHeader, ...selected].join("\n");
+      const selectedUnpinned: string[] = [];
+      for (const fact of [...unpinnedFacts].reverse()) {
+        const line = `- ${fact}`;
+        if (used + 1 + line.length <= factCap) {
+          selectedUnpinned.unshift(line);
+          used += 1 + line.length;
+        }
+      }
+      const allSelected = [...selectedPinned, ...selectedUnpinned];
+      if (allSelected.length > 0) {
+        factsBlock = [factHeader, ...allSelected].join("\n");
         remaining -= factsBlock.length + 1;
       }
     }
@@ -789,7 +861,7 @@ export class MemoryManager {
     let manualBlock = "";
     if (hasManual && remaining > 40) {
       const manualHeader = "【固定备注与画像】";
-      const noteCap = Math.min(1200, Math.max(30, remaining - manualHeader.length - 2));
+      const noteCap = Math.min(1500, Math.max(30, remaining - manualHeader.length - 2));
       const trimmedManual = rec.manualNotes.trim();
       const body =
         trimmedManual.length > noteCap

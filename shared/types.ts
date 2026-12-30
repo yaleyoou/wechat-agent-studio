@@ -348,6 +348,8 @@ export interface ThreadMemoryRecord {
   threadId: string;
   manualNotes: string;
   autoFacts: string[];
+  /** Subset of autoFacts marked as core/pinned — never evicted by compaction or caps */
+  pinnedFacts?: string[];
   episodes: ThreadMemoryEpisode[];
   lastConsolidatedAt: number;
   updatedAt: number;
@@ -369,6 +371,8 @@ export interface MemoryAutomationConfig {
   rotateIdleHours: number;
   maxEpisodes: number;
   maxFacts: number;
+  /** Optional dedicated lightweight model for background memory extraction & compaction (blank = auto-downgrade) */
+  memoryModel?: ThreadModelOverride;
 }
 
 export interface HumanRealismConfig {
@@ -566,6 +570,20 @@ export interface ConsolidateMemoryResult {
   removedFacts: string[];
   episodeAdded: boolean;
   sessionRotated: boolean;
+  record?: ThreadMemoryRecord;
+  message?: string;
+  error?: string;
+}
+
+export interface CompactMemoryResult {
+  ok: boolean;
+  threadId: string;
+  beforeFacts: number;
+  afterFacts: number;
+  beforeEpisodes: number;
+  afterEpisodes: number;
+  mergedEpisodes: boolean;
+  modelUsed?: string;
   record?: ThreadMemoryRecord;
   message?: string;
   error?: string;
@@ -843,6 +861,7 @@ export interface StudioApi {
     patch: {
       manualNotes?: string;
       autoFacts?: string[];
+      pinnedFacts?: string[];
       episodes?: ThreadMemoryEpisode[];
     }
   ) => Promise<ThreadMemoryRecord>;
@@ -850,6 +869,7 @@ export interface StudioApi {
     threadId: string,
     opts?: { rotateSession?: boolean }
   ) => Promise<ConsolidateMemoryResult>;
+  compactThreadMemory: (threadId: string) => Promise<CompactMemoryResult>;
   deleteThreadMemory: (threadId: string) => Promise<{ ok: boolean }>;
   resetSession: (threadId?: string) => Promise<void>;
   listScheduledTasks: () => Promise<ScheduledTask[]>;

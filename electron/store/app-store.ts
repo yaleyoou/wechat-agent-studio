@@ -392,8 +392,8 @@ export function createDefaultAgentConfig(): AgentConfig {
     contextTokenBudget: 160000,
     maxSessionTurns: 500,
     rotateIdleHours: 336,
-    maxEpisodes: 5,
-    maxFacts: 25,
+    maxEpisodes: 6,
+    maxFacts: 40,
   };
 
   const humanRealism: NonNullable<AgentConfig["humanRealism"]> = {
@@ -901,13 +901,39 @@ export class AppStore {
           maxEpisodes:
             typeof patch.memoryAutomation?.maxEpisodes === "number" &&
             Number.isFinite(patch.memoryAutomation.maxEpisodes)
-              ? Math.max(1, Math.min(12, Math.floor(patch.memoryAutomation.maxEpisodes)))
-              : (base.memoryAutomation?.maxEpisodes ?? 5),
+              ? Math.max(1, Math.min(15, Math.floor(patch.memoryAutomation.maxEpisodes)))
+              : (base.memoryAutomation?.maxEpisodes ?? 6),
           maxFacts:
             typeof patch.memoryAutomation?.maxFacts === "number" &&
             Number.isFinite(patch.memoryAutomation.maxFacts)
-              ? Math.max(5, Math.min(60, Math.floor(patch.memoryAutomation.maxFacts)))
-              : (base.memoryAutomation?.maxFacts ?? 25),
+              ? Math.max(5, Math.min(100, Math.floor(patch.memoryAutomation.maxFacts)))
+              : (base.memoryAutomation?.maxFacts ?? 40),
+          ...((): { memoryModel?: ThreadModelOverride } => {
+            const rawMm =
+              patch.memoryAutomation?.memoryModel !== undefined
+                ? patch.memoryAutomation.memoryModel
+                : base.memoryAutomation?.memoryModel;
+            if (!rawMm || typeof rawMm !== "object") return {};
+            const clean: ThreadModelOverride = {};
+            if (rawMm.harness === "codex" || rawMm.harness === "claude" || rawMm.harness === "agy") {
+              clean.harness = rawMm.harness;
+            }
+            if (typeof rawMm.providerId === "string" && rawMm.providerId.trim()) {
+              clean.providerId = rawMm.providerId.trim();
+            }
+            if (typeof rawMm.model === "string" && rawMm.model.trim()) {
+              clean.model = rawMm.model.trim();
+            }
+            if (
+              rawMm.reasoningEffort === "low" ||
+              rawMm.reasoningEffort === "medium" ||
+              rawMm.reasoningEffort === "high" ||
+              rawMm.reasoningEffort === "xhigh"
+            ) {
+              clean.reasoningEffort = rawMm.reasoningEffort;
+            }
+            return Object.keys(clean).length > 0 ? { memoryModel: clean } : {};
+          })(),
         };
       })(),
       humanRealism: (() => {
