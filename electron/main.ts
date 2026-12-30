@@ -3543,7 +3543,10 @@ async function bootstrapServices(): Promise<void> {
     buildSyncPayload: () => ({
       petName: desktopPet?.getDisplayName() ?? "灵宠",
       memos: agentEngine.listMemos(),
-      scheduledTasks: agentEngine.listScheduledTasks(),
+      // The pet board is YyX's personal workspace. Do not surface WeChat contact reminders here.
+      scheduledTasks: agentEngine
+        .listScheduledTasks()
+        .filter((task) => task.targetThreadId === ASSISTANT_THREAD_ID),
       assistantMessages: agentEngine.listAssistantMessages(),
       assistantBusy: agentEngine.getRuntimeState().inFlightThreads.includes(ASSISTANT_THREAD_ID),
       focusTimer: desktopPet?.getFocusTimerSnapshot() ?? { active: false },
