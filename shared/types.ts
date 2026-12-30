@@ -709,16 +709,20 @@ export const ASSISTANT_THREAD_ID = "__assistant__";
 
 export type MemoColor = "default" | "amber" | "sky" | "emerald" | "rose" | "violet";
 
+export type MemoRepeat = "none" | "daily" | "weekdays" | "weekly" | "monthly";
+
 export interface MemoNote {
   id: string;
   title: string;
   content: string;
+  emoji?: string;
   done: boolean;
   doneAt?: number | null;
   pinned: boolean;
   color: MemoColor;
   remindAt?: number | null;
   remindedAt?: number | null;
+  repeat?: MemoRepeat;
   source: "manual" | "assistant" | "pet";
   createdAt: number;
   updatedAt: number;
@@ -728,10 +732,12 @@ export interface UpsertMemoInput {
   id?: string;
   title: string;
   content?: string;
+  emoji?: string | null;
   done?: boolean;
   pinned?: boolean;
   color?: MemoColor;
   remindAt?: number | null;
+  repeat?: MemoRepeat;
   source?: "manual" | "assistant" | "pet";
 }
 
@@ -765,7 +771,9 @@ export interface SendAssistantMessageRequest {
   source?: "studio" | "pet";
 }
 
-export type PetBoardTab = "schedule" | "memos" | "assistant" | "timer";
+export type PetBoardTab = "schedule" | "memos" | "timer";
+
+export type PetBoardLayoutMode = "sticky" | "overview";
 
 export interface PetBoardState {
   visible: boolean;
@@ -774,11 +782,15 @@ export interface PetBoardState {
   activeTab: PetBoardTab;
   /** Percentage of the desktop showing through the background, not the content. */
   backgroundTransparency: number;
+  fontScale: number;
+  boardTitle: string;
+  boardEmoji: string;
+  layoutMode: PetBoardLayoutMode;
 }
 
 export type PetBoardOptions = Partial<Omit<PetBoardState, "activeTab">> & {
   tab?: PetBoardTab;
-  panelSize?: "compact" | "overview";
+  panelSize?: "compact" | "standard" | "wide" | "overview";
   weatherCity?: string;
 };
 
@@ -786,14 +798,20 @@ export const DEFAULT_PET_BOARD_STATE: Readonly<PetBoardState> = {
   visible: false,
   pinned: false,
   alwaysOnTop: true,
-  activeTab: "schedule",
+  activeTab: "memos",
   backgroundTransparency: 75,
+  fontScale: 1,
+  boardTitle: "个人便签",
+  boardEmoji: "",
+  layoutMode: "sticky",
 };
 
 export interface DesktopPetFocusTimerSnapshot {
   active: boolean;
+  paused?: boolean;
   label?: string;
   endAt?: number;
+  remainingMs?: number;
   durationMinutes?: number;
 }
 
@@ -1023,7 +1041,9 @@ export interface StudioApi {
   startDesktopPetTimer: (
     minutes: number,
     label?: string
-  ) => Promise<{ ok: boolean; active: boolean; endAt?: number; label?: string }>;
+  ) => Promise<{ ok: boolean; active: boolean; paused?: boolean; endAt?: number; remainingMs?: number; label?: string }>;
+  pauseDesktopPetTimer: () => Promise<DesktopPetFocusTimerSnapshot>;
+  extendDesktopPetTimer: (deltaMinutes: number) => Promise<DesktopPetFocusTimerSnapshot>;
   getPetFocusTimer: () => Promise<DesktopPetFocusTimerSnapshot>;
   captureOwnWindow: (target?: "main" | "desktopPet" | "petBoard") => Promise<OwnWindowCaptureResult>;
   openPetBoard: (opts?: {
@@ -1112,6 +1132,7 @@ export interface StudioApi {
   onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) => () => void;
   onNavigateToThread: (cb: (threadId: string) => void) => () => void;
   onNavigateToAssistant: (cb: () => void) => () => void;
+  onOpenSettings: (cb: (section: string) => void) => () => void;
   onOpenSubagentDrawer: (cb: () => void) => () => void;
   onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) => () => void;
 }

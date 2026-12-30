@@ -54,6 +54,7 @@ import {
 import { AgentEngine } from "./agent/index.js";
 import { clampMainWindowToVisibleDisplay, createWorkbenchWindow, revealWorkbench } from "./workbench-window.js";
 import { resolvePetBoardTaskScope } from "./agent/pet-board-scope.js";
+import { createScreenCapture, permissionFailure } from "./screen-capture.js";
 import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
 import {
   DesktopPetManager,
@@ -71,6 +72,44 @@ import { HubManager } from "./wechat/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
+
+const studioScreen = createScreenCapture(
+  () => systemPreferences.getMediaAccessStatus("screen"), desktopCapturer,
+);
+
+async function captureOwnWindow(target: "main" | "desktopPet" | "petBoard" = "main"): Promise<OwnWindowCaptureResult> {
+  try {
+    const png =
+      target === "desktopPet"
+        ? await desktopPet?.captureOwnWindow()
+        : target === "petBoard"
+          ? await petBoard?.captureOwnWindow()
+          : mainWindow && !mainWindow.isDestroyed()
+            ? (await mainWindow.webContents.capturePage()).toPNG()
+            : null;
+    if (!png) return { ok: false, error: "目标自有窗口当前不可用" };
+    const outPath = path.join(os.tmpdir(), `was-own-window-${Date.now()}-${randomUUID().slice(0, 8)}.png`);
+    await fsp.writeFile(outPath, png, { flag: "wx", mode: 0o600 });
+    return {
+      ok: true,
+      path: outPath,
+      method: "electron.capturePage",
+      screenRecordingRequired: false,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function captureOwnerTarget(target: string) {
+  if (target === "main" || target === "desktopPet" || target === "petBoard") return captureOwnWindow(target);
+  const [kind, id] = target.split("/");
+  if (kind !== "window" && kind !== "screen") return { ok: false, error: "未知截图目标" };
+  const png = await studioScreen.capture(kind, Number(id));
+  const file = path.join(os.tmpdir(), `was-screen-${randomUUID()}.png`);
+  await fsp.writeFile(file, png, { flag: "wx", mode: 0o600 });
+  return { ok: true, path: file };
+}
 
 const MAX_RECENT_LOGS = 250;
 const LOG_RETENTION_DAYS = 14;
@@ -284,8 +323,11 @@ function updateTrayMenu(): void {
       label: "打开主窗口",
       click: () => showAndFocusWindow(),
     },
+    { type: "separator" },
     {
-      label: aiRunning ? "✓ AI 自动回复：运行中（点击暂停）" : "○ AI 自动回复：已暂停（点击开启）",
+      type: "checkbox",
+      label: "AI 自动回复",
+      checked: aiRunning,
       click: async () => {
         try {
           const next = !agentEngine.getRuntimeState().running;
@@ -313,7 +355,33 @@ function updateTrayMenu(): void {
       },
     },
     {
-      label: cfg?.desktopNotifications !== false ? "✓ 新消息桌面弹窗" : "○ 新消息桌面弹窗",
+      type: "checkbox",
+      label: "显示桌面灵宠",
+      checked: cfg?.desktopPet?.enabled !== false,
+      click: () => {
+        const cur = store.getAgentConfig();
+        const basePet = cur.desktopPet ?? {
+          enabled: true,
+          character: "cyber-cat" as const,
+          size: "md" as const,
+          opacity: 1,
+          locked: false,
+          notifyIncoming: true,
+          notifyReminders: true,
+          showTaskStatus: true,
+        };
+        const nextVal = !(basePet.enabled !== false);
+        const nextCfg = store.updateAgentConfig({
+          desktopPet: { ...basePet, enabled: nextVal },
+        });
+        emitState({ agentConfig: nextCfg });
+        updateTrayMenu();
+      },
+    },
+    {
+      type: "checkbox",
+      label: "新消息桌面弹窗",
+      checked: cfg?.desktopNotifications !== false,
       click: () => {
         const nextVal = !(store.getAgentConfig().desktopNotifications !== false);
         const nextCfg = store.updateAgentConfig({ desktopNotifications: nextVal });
@@ -322,7 +390,9 @@ function updateTrayMenu(): void {
       },
     },
     {
-      label: cfg?.notificationSound !== false ? "✓ 新消息提示音" : "○ 新消息提示音",
+      type: "checkbox",
+      label: "新消息提示音",
+      checked: cfg?.notificationSound !== false,
       click: () => {
         const nextVal = !(store.getAgentConfig().notificationSound !== false);
         const nextCfg = store.updateAgentConfig({ notificationSound: nextVal });
@@ -331,7 +401,9 @@ function updateTrayMenu(): void {
       },
     },
     {
-      label: cfg?.openAtLogin ? "✓ 登录系统时自动启动" : "○ 登录系统时自动启动",
+      type: "checkbox",
+      label: "登录系统时自动启动",
+      checked: Boolean(cfg?.openAtLogin),
       click: () => {
         const nextVal = !Boolean(store.getAgentConfig().openAtLogin);
         try {
@@ -769,7 +841,6 @@ function emitState(patch: Partial<AppSnapshot>): void {
   }
   if (
     patch.memos ||
-    patch.assistantMessages ||
     patch.scheduledTasks ||
     patch.agentState ||
     patch.petFocusTimer ||
@@ -2007,12 +2078,15 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("studio:scrapeDesktopWeChat", async (_e, req: ScrapeDesktopWeChatRequest) => {
     if (process.platform === "darwin") {
-      const screenStatus = systemPreferences.getMediaAccessStatus("screen");
+      const screenStatus = studioScreen.status();
       if (screenStatus !== "granted") {
         return {
           ok: false,
           missingPermission: "screen" as const,
-          error: `当前应用的屏幕录制状态为「${screenStatus}」。外部窗口截图由 /usr/sbin/screencapture 执行，需要在「隐私与安全性 → 屏幕录制」中勾选当前安装的 WeChat Agent Studio，并在授权后重启应用。桌宠、主窗口和便签面板使用应用内 capturePage，不依赖这项权限。`,
+          captureProcess: "electron.desktopCapturer",
+          captureErrorCode: "screen-recording-preflight" as const,
+          capturePreflight: false,
+          error: permissionFailure(screenStatus).message,
         };
       }
       const axGranted = systemPreferences.isTrustedAccessibilityClient(true);
@@ -2032,7 +2106,7 @@ function registerIpcHandlers(): void {
       `正在从桌面版微信自动抓取聊天记录：${req.useCurrentWindow ? "当前已打开窗口" : req.contactName || ""}`,
       `计划向上翻页 ${req.pages || 10} 屏并按左右气泡分离发言`
     );
-    const res = await runDesktopWeChatScrape(req);
+    const res = await runDesktopWeChatScrape(req, id => studioScreen.capture("window", id));
     if (res.ok) {
       emitActivity(
         "success",
@@ -2275,20 +2349,7 @@ function registerIpcHandlers(): void {
       };
     }
 
-    let screenRecording: MacPermissionsStatus["screenRecording"] = "unknown";
-    try {
-      const raw = systemPreferences.getMediaAccessStatus("screen");
-      if (
-        raw === "granted" ||
-        raw === "denied" ||
-        raw === "restricted" ||
-        raw === "not-determined"
-      ) {
-        screenRecording = raw;
-      }
-    } catch {
-      screenRecording = "unknown";
-    }
+    const screenRecording = studioScreen.status();
 
     let accessibility = false;
     try {
@@ -2338,15 +2399,8 @@ function registerIpcHandlers(): void {
       }
 
       if (kind === "screen") {
-        try {
-          // Official Electron API: triggers macOS Screen Recording registration & prompt
-          await desktopCapturer.getSources({
-            types: ["screen"],
-            thumbnailSize: { width: 1, height: 1 },
-          });
-        } catch {
-          // Expected if denied
-        }
+        await studioScreen.requestIfNeeded();
+        if (studioScreen.status() === "granted") return readMacPermissionsStatus();
         await shell
           .openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
           .catch(() => {});
@@ -2416,36 +2470,21 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle("studio:pauseDesktopPetTimer", async () => {
+    if (!desktopPet) return { active: false };
+    return desktopPet.togglePauseFocusTimer();
+  });
+
+  ipcMain.handle("studio:extendDesktopPetTimer", async (_e, deltaMinutes: number) => {
+    if (!desktopPet) return { active: false };
+    return desktopPet.extendFocusTimer(Number(deltaMinutes) || 5);
+  });
+
   ipcMain.handle("studio:getPetFocusTimer", async () => {
     return desktopPet?.getFocusTimerSnapshot() ?? { active: false };
   });
 
-  ipcMain.handle(
-    "studio:captureOwnWindow",
-    async (_e, target: "main" | "desktopPet" | "petBoard" = "main"): Promise<OwnWindowCaptureResult> => {
-      try {
-        const png =
-          target === "desktopPet"
-            ? await desktopPet?.captureOwnWindow()
-            : target === "petBoard"
-              ? await petBoard?.captureOwnWindow()
-              : mainWindow && !mainWindow.isDestroyed()
-                ? (await mainWindow.webContents.capturePage()).toPNG()
-                : null;
-        if (!png) return { ok: false, error: "目标自有窗口当前不可用" };
-        const outPath = path.join(os.tmpdir(), `was-own-window-${Date.now()}-${randomUUID().slice(0, 8)}.png`);
-        await fsp.writeFile(outPath, png);
-        return {
-          ok: true,
-          path: outPath,
-          method: "electron.capturePage",
-          screenRecordingRequired: false,
-        };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    },
-  );
+  ipcMain.handle("studio:captureOwnWindow", (_e, target) => captureOwnWindow(target));
 
   ipcMain.handle(
     "studio:openPetBoard",
@@ -3320,6 +3359,7 @@ async function bootstrapServices(): Promise<void> {
   imageGenService = new ImageGenService();
 
   agentEngine = new AgentEngine({
+    ownerCapture: process.platform === "darwin" ? captureOwnerTarget : undefined,
     hubManager,
     providerManager,
     imageGenService,
@@ -3435,6 +3475,15 @@ async function bootstrapServices(): Promise<void> {
           label: saved.label,
           endAt: saved.endAt,
           durationMinutes: Number(saved.durationMinutes) || 25,
+          paused: Boolean(saved.paused),
+          remainingMs:
+            typeof saved.remainingMs === "number" && Number.isFinite(saved.remainingMs)
+              ? saved.remainingMs
+              : undefined,
+          totalSeconds:
+            typeof saved.totalSeconds === "number" && Number.isFinite(saved.totalSeconds)
+              ? saved.totalSeconds
+              : undefined,
         };
       }
       return null;
@@ -3470,6 +3519,11 @@ async function bootstrapServices(): Promise<void> {
       showAndFocusWindow();
       pushWhenReady("studio:navigateToAssistant", null);
     },
+    onOpenSettings: (section) => {
+      showAndFocusWindow();
+      pushWhenReady("studio:openSettings", section);
+    },
+    getPetBoardPinned: () => Boolean(petBoard?.getState().pinned),
     onOpenBoard: (opts) => {
       void petBoard?.open(opts);
     },
@@ -3525,8 +3579,6 @@ async function bootstrapServices(): Promise<void> {
       memos: agentEngine.listMemos(),
       // The pet board is YxY's personal workspace plus the local assistant's schedule.
       scheduledTasks: agentEngine.listScheduledTasks().filter(isPersonalPetBoardTask),
-      assistantMessages: agentEngine.listAssistantMessages(),
-      assistantBusy: agentEngine.getRuntimeState().inFlightThreads.includes(ASSISTANT_THREAD_ID),
       focusTimer: desktopPet?.getFocusTimerSnapshot() ?? { active: false },
     }),
     onStateChanged: (st) => {
@@ -3540,15 +3592,17 @@ async function bootstrapServices(): Promise<void> {
     onToggleMemoDone: (id, done) => agentEngine.toggleMemoDone(id, done),
     onSnoozeMemo: (id, minutes) => agentEngine.snoozeMemo(id, minutes),
     onDeleteMemo: (id) => agentEngine.deleteMemo(id),
-    onSendAssistant: (text) =>
-      agentEngine.sendAssistantMessage({ text, source: "pet" }),
-    onAbortAssistant: async () => ({
-      ok: true,
-      aborted: agentEngine.abortThreadTurn(ASSISTANT_THREAD_ID),
-    }),
     onSetFocusTimer: async (minutes, label) => {
       if (!desktopPet) return { ok: false, active: false };
       return desktopPet.setFocusTimer(minutes, label);
+    },
+    onPauseFocusTimer: async () => {
+      if (!desktopPet) return { active: false };
+      return desktopPet.togglePauseFocusTimer();
+    },
+    onExtendFocusTimer: async (deltaMinutes) => {
+      if (!desktopPet) return { active: false };
+      return desktopPet.extendFocusTimer(deltaMinutes);
     },
   });
 

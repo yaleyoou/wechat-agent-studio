@@ -130,8 +130,10 @@ npm start
 
 ### Build & Install macOS App (Persistent Local Code Signing)
 
+Both `pack:mac` and `dist:mac` require a unique valid `WeChat Agent Studio Local Signer` or an explicit `STUDIO_CODESIGN_IDENTITY` matching the original signer. Builds refuse silent ad-hoc fallback. Verify the designated requirement, not just the bundle name, when troubleshooting macOS permissions. Never replace a running app or its ASAR.
+
 ```bash
-# Pack, install to /Applications, and sign with persistent local keychain identity (preserves macOS TCC permissions)
+# Pack, verify and install in /Applications after quitting Studio normally
 npm run install:mac
 open "/Applications/WeChat Agent Studio.app"
 

@@ -38,6 +38,7 @@ import {
   type WeChatChatHistoryItem,
   type WeChatMessage,
 } from "../../shared/types.js";
+import { withOwnerCapture, type OwnerCapture } from "../owner-capture.js";
 import type { IImageGenService, IProviderManager } from "../harness/interface.js";
 import { isModelIncompatibleWithHarness } from "../harness/provider-manager.js";
 import type { IHubManager, IWeChatClient, MediaDownloadResult, WeChatSseEvent } from "../wechat/interface.js";
@@ -93,6 +94,7 @@ import {
 export type { OutgoingAction } from "./proactive-scheduler.js";
 
 export interface AgentEngineOptions {
+  ownerCapture?: OwnerCapture;
   hubManager: IHubManager;
   providerManager: IProviderManager;
   imageGenService: IImageGenService;
@@ -444,6 +446,7 @@ export function isThreadAllowedRecurringReminders(
 }
 
 export class AgentEngine {
+  private readonly ownerCapture?: OwnerCapture;
   private readonly hubManager: IHubManager;
   private readonly providerManager: IProviderManager;
   private readonly imageGenService: IImageGenService;
@@ -516,6 +519,7 @@ export class AgentEngine {
   private localScheduleTimer: NodeJS.Timeout | null = null;
 
   constructor(opts: AgentEngineOptions) {
+    this.ownerCapture = opts.ownerCapture;
     this.hubManager = opts.hubManager;
     this.providerManager = opts.providerManager;
     this.imageGenService = opts.imageGenService;
@@ -2000,15 +2004,17 @@ export class AgentEngine {
         ? `当前 wx 命令：\`"${wxBin}"\`（活动账号：\`${accountId}\`，AGENT_WECHAT_URL / AGENT_WECHAT_TOKEN_FILE / AGENT_WECHAT_ACCOUNT 已自动注入，执行时无需额外加 --server-name，直接运行 \`"${wxBin}" --json ...\` 即可）。`
         : `当前 wx 命令：\`"${wxBin}"\`。`;
       const fullAccessLines =
-        ctx.sandboxMode === "danger-full-access"
+        ctx.unrestrictedMediaPaths && ctx.sandboxMode === "danger-full-access"
           ? [
-              "- **本机全权操控已开启（Full Access / 无沙箱免确认）**：当前 CLI 进程已开放完整本机权限，可直接执行 Shell、AppleScript（`osascript`）、`screencapture`、蓝牙/网络/窗口/应用控制及任意目录文件读写，**无需向主人申请命令授权**。",
-              "- **减少无谓系统弹窗**：查询运行中应用、打开网页/App、截屏、读写文件或蓝牙操作优先用原生 Shell 命令（如 `lsappinfo`、`ps`、`open`、`screencapture`、`blueutil`），仅在确实需要操控特定 App 界面或模拟键鼠时才用 `osascript`，避免频繁触发无关 App 的 macOS 自动化弹窗。",
-              "- **本机截图与文件回传（支持多屏与窗口自检）**：主应用、桌宠和便签面板自有窗口优先走应用内 `capturePage` 路径，屏幕录制权限不参与；微信、cmux 等外部窗口才使用 `screencapture` 与 `CGWindowID`（可用 `screencapture -x -o -l <wid> /tmp/was-screen-<时间戳>.png`，副屏先确认窗口所在显示器）；外部窗口失败时先检查 `CGPreflightScreenCaptureAccess` 和实际截图进程权限，不要重复绕过系统授权。截完后必须先用读图工具确认画面确实包含目标窗口，再通过 `[[IMAGE:/tmp/was-screen-<时间戳>.png]]` 回传。",
-              "- 若执行 `screencapture` 或 `System Events` 时被 macOS 系统级隐私权限拦住（如尚未在系统设置勾选「屏幕录制」或「辅助功能」），请直接简短告知主人在「WeChat Agent Studio → 自动化与朋友圈 → 生图与桌面 → macOS 本机操控授权」里一键开启对应开关即可。",
+              "- **本机全权操控已开启（Full Access / 无沙箱免确认）**：可按主人要求执行 Shell、AppleScript、蓝牙/网络/窗口/应用控制及文件读写，无需向主人申请命令授权。",
+              "- **减少无谓系统弹窗**：查询运行中应用、打开网页/App、读写文件或蓝牙操作优先用原生 Shell 命令，仅在确实需要操控特定 App 界面或模拟键鼠时才用 osascript。",
+              ...(this.ownerCapture ? [
+                '- **本机截图**：仅用 Studio 主进程。环境变量 STUDIO_CAPTURE_SOCKET 或 STUDIO_CAPTURE_URL 为空时停止并说明通道不可用，不要回退到其他工具。先确认目标所在显示器、可见性和 CGWindowID，再执行 `/usr/bin/curl -q --noproxy "*" -sS --unix-socket "$STUDIO_CAPTURE_SOCKET" -X POST "${STUDIO_CAPTURE_URL}window/窗口编号"`，把窗口编号替换为数字。仅主人明确要求整屏时用 `screen/显示器编号`。自有窗口用 `main`、`desktopPet` 或 `petBoard` 替换整个 `window/窗口编号`，不需录屏权限。',
+                "- 成功后用读图工具核实返回的 path 确实包含目标且不含敏感信息，再通过 [[IMAGE:绝对路径]] 回传。失败时据实说明原因，窗口不可见不代表未授权；不要改走其他截图进程、反复申请权限或改动系统设置。",
+              ] : []),
             ]
           : [
-              "- 当前对话对象是账号主人/管理员，拥有完整工作区与本机工具权限。",
+              "- 当前对话对象是账号主人/管理员，当前未开启本机全权操控。",
             ];
       return [
         "=== 当前会话权限级别：主人 (owner) ===",
@@ -3117,7 +3123,9 @@ export class AgentEngine {
           const created = this.memoManager.upsertMemo({
             title: parsed.title,
             content: parsed.content,
+            ...(parsed.emoji ? { emoji: parsed.emoji } : {}),
             remindAt: parsed.remindAt,
+            repeat: parsed.repeat,
             color: parsed.color,
             pinned: parsed.pinned,
             source: context.source || "assistant",
@@ -3277,6 +3285,26 @@ export class AgentEngine {
     } catch {
       return "";
     }
+  }
+
+  private runInteractiveHarness(
+    threadId: string, selfTrigger: boolean, ctx: ThreadIsolationContext,
+    ...args: Parameters<IProviderManager["runWithHarness"]>
+  ) {
+    const capture = this.ownerCapture;
+    const [harness, providers, req] = args;
+    if (!capture || ctx.role !== "owner" || !ctx.unrestrictedMediaPaths || req.sandboxMode !== "danger-full-access") {
+      return this.providerManager.runWithHarness(...args);
+    }
+    return withOwnerCapture(async target => {
+      const current = this.getConfig();
+      if (current.ownerFullAccess === false || resolveThreadRole(current, threadId, selfTrigger) !== "owner") {
+        return { ok: false, error: "当前会话已无本机操控权限" };
+      }
+      return capture(target);
+    }, req.signal, env => this.providerManager.runWithHarness(harness, providers, {
+      ...req, extraEnv: { ...req.extraEnv, ...env },
+    }));
   }
 
   private async callHarnessForThread(
@@ -3527,7 +3555,7 @@ export class AgentEngine {
     const runAttempt = async (sessionId: string | null, isFresh: boolean, isUpdate: boolean) => {
       const promptText = await buildPrompt(isFresh, isUpdate);
       lastPromptChars = promptText.length;
-      return this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+      return this.runInteractiveHarness(threadId, selfFlag, ctx, harness, cfg.activeProviderIds, {
         workspaceDir: ctx.runWorkspaceDir,
         prompt: promptText,
         sessionId,
@@ -4155,7 +4183,7 @@ export class AgentEngine {
           : subLimits.friendTimeoutMinutes > 0
             ? subLimits.friendTimeoutMinutes * 60_000
             : 0;
-      const result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+      const result = await this.runInteractiveHarness(threadId, isSelfTrigger, ctx, harness, cfg.activeProviderIds, {
         workspaceDir: ctx.runWorkspaceDir,
         prompt: subagentPrompt,
         sessionId: null,

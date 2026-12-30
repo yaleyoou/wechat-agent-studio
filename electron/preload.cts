@@ -189,6 +189,9 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:testDesktopPetEffect", effect),
   startDesktopPetTimer: (minutes: number, label?: string) =>
     ipcRenderer.invoke("studio:startDesktopPetTimer", minutes, label),
+  pauseDesktopPetTimer: () => ipcRenderer.invoke("studio:pauseDesktopPetTimer"),
+  extendDesktopPetTimer: (deltaMinutes: number) =>
+    ipcRenderer.invoke("studio:extendDesktopPetTimer", deltaMinutes),
   getPetFocusTimer: () => ipcRenderer.invoke("studio:getPetFocusTimer"),
   captureOwnWindow: (target?: "main" | "desktopPet" | "petBoard") =>
     ipcRenderer.invoke("studio:captureOwnWindow", target) as Promise<OwnWindowCaptureResult>,
@@ -257,6 +260,8 @@ const api: StudioApi = {
     subscribe<string>("studio:navigateToThread", cb),
   onNavigateToAssistant: (cb: () => void) =>
     subscribe<void>("studio:navigateToAssistant", () => cb()),
+  onOpenSettings: (cb: (section: string) => void) =>
+    subscribe<string>("studio:openSettings", cb),
   onOpenSubagentDrawer: (cb: () => void) => subscribe<void>("studio:openSubagentDrawer", () => cb()),
   onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) =>
     subscribe<IncomingNotificationPayload>("studio:incomingNotification", cb),

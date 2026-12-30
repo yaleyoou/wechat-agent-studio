@@ -27,15 +27,11 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
-  Timer,
   Volume2,
   X,
 } from "lucide-react";
 import type {
   AgentConfig,
-  DesktopPetCharacterId,
-  DesktopPetConfig,
-  DesktopPetSize,
   HumanRealismConfig,
   MacPermissionsStatus,
   ScheduledTask,
@@ -50,17 +46,6 @@ import { UI_SKINS, resolveUiSkin } from "../themes";
 import { RBAC_META, RBAC_OPTIONS, type RbacRoleState } from "./ChatWorkbench";
 import { NumericInput } from "./NumericInput";
 import { ScheduledTasksSection } from "./ScheduledTasksSection";
-
-const DEFAULT_DESKTOP_PET: DesktopPetConfig = {
-  enabled: true,
-  character: "cyber-cat",
-  size: "md",
-  opacity: 1,
-  locked: false,
-  notifyIncoming: true,
-  notifyReminders: true,
-  showTaskStatus: true,
-};
 
 function pickAutomationFields(cfg: AgentConfig): Partial<AgentConfig> {
   return {
@@ -516,65 +501,9 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     });
   }, [agentConfig]);
 
-  const activePet: DesktopPetConfig = useMemo(
-    () => ({ ...DEFAULT_DESKTOP_PET, ...(draft.desktopPet || agentConfig.desktopPet || {}) }),
-    [draft.desktopPet, agentConfig.desktopPet],
-  );
-
-  const handleUpdateDesktopPet = async (patch: Partial<DesktopPetConfig>) => {
-    const nextPet: DesktopPetConfig = {
-      ...activePet,
-      ...patch,
-    };
-    setDraft((prev) => ({ ...prev, desktopPet: nextPet }));
-    await onUpdateAgentConfig({ desktopPet: nextPet });
-  };
-
   const handleSelectSkinInPanel = async (nextSkin: UiSkinId) => {
     setDraft((prev) => ({ ...prev, uiSkin: nextSkin }));
     await onUpdateAgentConfig({ uiSkin: nextSkin });
-  };
-
-  const handlePreviewPetEffect = async (
-    effect: "reminder" | "message" | "happy" | "working",
-  ) => {
-    if (!activePet.enabled) {
-      await handleUpdateDesktopPet({ enabled: true });
-    }
-    if (!window.studio?.testDesktopPetEffect) {
-      onNotify("info", "预览模式：桌面灵宠将触发对应动效与提醒气泡");
-      return;
-    }
-    try {
-      await window.studio.testDesktopPetEffect(effect);
-      onNotify(
-        "success",
-        effect === "reminder"
-          ? "已在桌宠触发到点提醒摇铃动效"
-          : "已在桌宠触发新消息气泡动效",
-      );
-    } catch (err) {
-      onNotify(
-        "error",
-        `触发桌宠动效失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  };
-
-  const handleResetPetPosition = async () => {
-    if (!window.studio?.resetDesktopPetPosition) {
-      onNotify("info", "预览模式：已将桌面灵宠重置回屏幕右下角");
-      return;
-    }
-    try {
-      await window.studio.resetDesktopPetPosition();
-      onNotify("success", "已将桌面灵宠归位到当前屏幕右下角");
-    } catch (err) {
-      onNotify(
-        "error",
-        `归位失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
   };
 
   const handleToggleDesktopSwitch = async (
@@ -616,6 +545,10 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     try {
       const next = await window.studio.requestMacPermission(kind);
       setMacPerms(next);
+      if (kind === "screen" && next.screenRecording === "granted") {
+        onNotify("info", "当前 Studio 主进程已获屏幕录制授权");
+        return;
+      }
       const label =
         kind === "screen"
           ? "屏幕录制"
@@ -2779,209 +2712,28 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                 </div>
               </section>
 
-              <section className="studio-card overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Cat className="w-4 h-4 text-accent shrink-0" />
-                    <span className="text-[13.5px] font-medium text-primary truncate">
-                      桌面灵宠与提醒动效（可拖拽置顶桌宠）
-                    </span>
+              <section className="studio-card p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-accent flex items-center justify-center shrink-0">
+                    <Cat className="w-4.5 h-4.5" />
                   </div>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-medium text-primary">桌面灵宠</div>
+                    <p className="text-[12.5px] text-muted mt-0.5 leading-relaxed">
+                      桌面灵宠已升级并支持自定义形象，前往「设置 → 桌面灵宠」管理
+                    </p>
+                  </div>
+                </div>
+                {onOpenSettings && (
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={activePet.enabled}
-                    onClick={() => void handleUpdateDesktopPet({ enabled: !activePet.enabled })}
-                    className={`w-9 h-5 rounded-full p-[2.5px] transition-colors shrink-0 ${
-                      activePet.enabled ? "bg-emerald-500" : "bg-surface-3"
-                    }`}
+                    onClick={() => onOpenSettings("pet")}
+                    className="studio-btn studio-btn-secondary h-8 px-3.5 text-[12.5px] shrink-0"
                   >
-                    <span
-                      className={`block w-[15px] h-[15px] rounded-full bg-white shadow transform transition-transform ${
-                        activePet.enabled ? "translate-x-[16px]" : "translate-x-0"
-                      }`}
-                    />
+                    <span>前往桌面灵宠设置</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
                   </button>
-                </div>
-
-                <div className="p-5 space-y-4">
-                  <p className="text-[12.5px] text-muted leading-relaxed">
-                    常驻在 macOS 桌面的灵动伙伴：平时呼吸眨眼、夜间打盹；AI 推理或跑后台任务时浮现工作光环；收到微信新消息或定时提醒到点时会有跃起摇铃特效，点击气泡直达对应聊天，空白区域完全鼠标穿透不挡操作。
-                  </p>
-
-                  {/* Character Selector */}
-                  <div className="space-y-1.5">
-                    <label className="text-[12.5px] font-medium text-secondary">灵宠形象</label>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {(
-                        [
-                          {
-                            id: "cyber-cat" as DesktopPetCharacterId,
-                            name: "赛博黑猫",
-                            desc: "霓虹折耳 · 灵动眨眼摇尾",
-                          },
-                          {
-                            id: "mochi-spirit" as DesktopPetCharacterId,
-                            name: "糯米团子",
-                            desc: "Q 弹软萌 · 腮红跳跃冒泡",
-                          },
-                          {
-                            id: "aurora-fox" as DesktopPetCharacterId,
-                            name: "极光小狐",
-                            desc: "星云蓬尾 · 警觉竖耳提醒",
-                          },
-                        ] as const
-                      ).map((c) => {
-                        const selected = activePet.character === c.id;
-                        return (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => void handleUpdateDesktopPet({ character: c.id })}
-                            className={`p-3 rounded-xl border text-left transition-all ${
-                              selected
-                                ? "border-accent bg-[var(--accent-soft)]"
-                                : "border-hairline bg-surface-2/45 hover:bg-[var(--bg-hover)]"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[13px] font-semibold text-primary">
-                                {c.name}
-                              </span>
-                              {selected && <Check className="w-3.5 h-3.5 text-accent" />}
-                            </div>
-                            <div className="text-[11.5px] text-muted mt-0.5">{c.desc}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Size & Position Controls */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <label className="text-[12.5px] font-medium text-secondary">体型尺寸</label>
-                      <div className="studio-segment w-full grid grid-cols-3">
-                        {(
-                          [
-                            { id: "sm" as DesktopPetSize, label: "小巧" },
-                            { id: "md" as DesktopPetSize, label: "标准" },
-                            { id: "lg" as DesktopPetSize, label: "醒目" },
-                          ] as const
-                        ).map((sz) => (
-                          <button
-                            key={sz.id}
-                            type="button"
-                            data-active={activePet.size === sz.id}
-                            onClick={() => void handleUpdateDesktopPet({ size: sz.id })}
-                            className="studio-segment-item !py-1.5 !text-[12.5px]"
-                          >
-                            {sz.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-[12.5px] font-medium text-secondary">
-                        不透明度 ({Math.round((activePet.opacity ?? 1) * 100)}%)
-                      </label>
-                      <div className="h-9 px-3 rounded-xl bg-surface-2/60 border border-hairline flex items-center gap-3">
-                        <input
-                          type="range"
-                          min={50}
-                          max={100}
-                          step={5}
-                          value={Math.round((activePet.opacity ?? 1) * 100)}
-                          onChange={(e) =>
-                            void handleUpdateDesktopPet({
-                              opacity: Math.max(0.5, Math.min(1, Number(e.target.value) / 100)),
-                            })
-                          }
-                          className="w-full accent-[var(--accent)] cursor-pointer"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="divide-y divide-[var(--border-hairline)] border-t border-b border-hairline">
-                    <SwitchRow
-                      title="定时与贴心提醒摇铃动效"
-                      desc="当定时任务或主动捕捉的日程到点触发时，灵宠跃起摇响金铃并悬停提醒卡片"
-                      checked={activePet.notifyReminders !== false}
-                      onChange={(v) => void handleUpdateDesktopPet({ notifyReminders: v })}
-                    />
-                    <SwitchRow
-                      title="微信新消息气泡动效"
-                      desc="收到微信新消息时灵宠开心弹跳并冒出对话预览气泡，点击气泡直接打开该聊天"
-                      checked={activePet.notifyIncoming !== false}
-                      onChange={(v) => void handleUpdateDesktopPet({ notifyIncoming: v })}
-                    />
-                    <SwitchRow
-                      title="后台任务与思考状态光环"
-                      desc="AI 正在回复或运行后台 Subagent 时，灵宠实时显示运转光环与任务计数"
-                      checked={activePet.showTaskStatus !== false}
-                      onChange={(v) => void handleUpdateDesktopPet({ showTaskStatus: v })}
-                    />
-                    <SwitchRow
-                      title="锁定桌面位置"
-                      desc="开启后防止误拖拽移动灵宠位置（仍可点击抚摸、右键呼出菜单与点开提醒气泡）"
-                      checked={Boolean(activePet.locked)}
-                      onChange={(v) => void handleUpdateDesktopPet({ locked: v })}
-                    />
-                  </div>
-
-                  {/* Quick Effect Preview Buttons */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handlePreviewPetEffect("reminder")}
-                        className="studio-btn studio-btn-secondary h-8 px-3 text-[12px]"
-                      >
-                        <Bell className="w-3.5 h-3.5 text-amber-tone" />
-                        <span>预览到点提醒动效</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handlePreviewPetEffect("message")}
-                        className="studio-btn studio-btn-secondary h-8 px-3 text-[12px]"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5 text-emerald-tone" />
-                        <span>预览新消息冒泡</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!window.studio?.startDesktopPetTimer) {
-                            onNotify("info", "预览模式：将在桌宠开启 25 分钟番茄专注");
-                            return;
-                          }
-                          const res = await window.studio.startDesktopPetTimer(
-                            25,
-                            "25 分钟番茄专注",
-                          );
-                          if (res.ok && res.active) {
-                            onNotify("success", "已在桌面灵宠开启 25 分钟番茄专注（右键灵宠可管理）");
-                          }
-                        }}
-                        className="studio-btn studio-btn-secondary h-8 px-3 text-[12px]"
-                      >
-                        <Timer className="w-3.5 h-3.5 text-accent" />
-                        <span>开启 25 分番茄钟</span>
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleResetPetPosition()}
-                      className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12px]"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>归位到右下角</span>
-                    </button>
-                  </div>
-                </div>
+                )}
               </section>
 
               {/* macOS Desktop Integration Card */}
@@ -3086,7 +2838,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   {(!macPerms || macPerms.platform === "darwin") && (
                     <div className="py-3.5 space-y-2.5">
                       <div className="text-[12.5px] text-muted leading-relaxed">
-                        macOS 权限按实际截图链路区分。主应用自有窗口使用 Electron capturePage，外部窗口（微信、cmux 等）由 /usr/sbin/screencapture 读取，需要在「屏幕录制」中勾选当前安装的 WeChat Agent Studio，并在授权后重启应用：
+                        工作台、桌宠和便签截图无需录屏。外部窗口由当前 Studio 主进程检查权限并截图。若系统已勾选但这里仍未授权，请核对安装版本和签名，待任务结束后正常重开，不要重复授权。
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -3119,7 +2871,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                             onClick={() => void handleRequestMacPermission("screen")}
                             className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12px] shrink-0"
                           >
-                            <span>{macPerms?.screenRecording === "granted" ? "设置" : "去授权"}</span>
+                            <span>{macPerms?.screenRecording === "granted" ? "检查" : "去授权"}</span>
                             <ExternalLink className="w-3 h-3" />
                           </button>
                         </div>

@@ -11,6 +11,28 @@ export function assertAppStopped(bundle) {
   }
 }
 
+const bundleId = 'io.github.yaleyoou.wechat-agent-studio';
+
+function signedRequirement(bundle) {
+  const output = execFileSync('/usr/bin/codesign', ['-dr', '-', bundle], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  // An ad-hoc signature has only an implicit hash, not a signed designated requirement.
+  return output.match(/^designated => (.+)$/m)?.[1];
+}
+
+export function verifyStudioSignature(bundle, previous) {
+  const verify = (...args) => execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', ...args, bundle]);
+  verify();
+  const requirement = signedRequirement(bundle);
+  if (!requirement?.includes(`identifier "${bundleId}"`) || !/certificate |anchor apple/.test(requirement)) {
+    throw new Error('Expected the Studio bundle identifier and a certificate-backed signature');
+  }
+  if (previous && fs.existsSync(previous)) {
+    const original = signedRequirement(previous);
+    // Allow migration from the old ad-hoc package, but never silently break an existing identity.
+    if (original) execFileSync('/usr/bin/codesign', ['--verify', '-R=' + original, bundle]);
+  }
+}
+
 export function installSignedApp(source, destination) {
   if (path.resolve(source) === path.resolve(destination)) throw new Error("Expected a separate staged build");
   assertAppStopped(destination);
@@ -19,7 +41,7 @@ export function installSignedApp(source, destination) {
   const backup = path.join(dir, "previous.app");
   try {
     execFileSync("/usr/bin/ditto", [source, staged]);
-    execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", staged]);
+    verifyStudioSignature(staged, destination);
     // Never hot-swap ASAR: an existing process still uses offsets from its original header.
     assertAppStopped(destination);
     if (fs.existsSync(destination)) fs.renameSync(destination, backup);

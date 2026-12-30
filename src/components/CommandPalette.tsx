@@ -263,9 +263,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: "act:pet-board-pin",
         group: "actions",
-        title: "钉出独立桌面便签提醒框",
-        subtitle: "在桌面常驻固定一个便签、提醒与个人助手快捷浮窗",
-        keywords: "memo note sticky 便签 提醒 固定 钉出 浮窗 桌宠",
+        title: "钉出独立桌面便签框",
+        subtitle: "在桌面常驻固定便签、提醒与专注计时小组件（对话请用个人助手 ⌘2）",
+        keywords: "memo note sticky timer 便签 提醒 计时 固定 钉出 浮窗 桌宠",
         icon: <Pin className="w-4 h-4 text-amber-tone" />,
         onSelect: () => {
           onOpenPetBoard?.({ tab: "memos", pinned: true });
@@ -287,9 +287,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: "act:pet-board-memos",
         group: "actions",
-        title: "展开灵宠随身便签与快聊",
-        subtitle: "在桌面灵宠旁快速记便签、查提醒或直接向全权助手提问",
-        keywords: "memo reminders assistant 便签 随身板 灵宠 快聊",
+        title: "展开桌面便签与提醒面板",
+        subtitle: "在桌面快速管理便签、设置提醒与开启专注倒计时（对话请用个人助手 ⌘2）",
+        keywords: "memo reminders timer 便签 提醒 计时 随身板 桌宠",
         icon: <StickyNote className="w-4 h-4 text-emerald-tone" />,
         onSelect: () => {
           onOpenPetBoard?.({ tab: "memos" });

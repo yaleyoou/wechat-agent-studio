@@ -11,11 +11,11 @@ contextBridge.exposeInMainWorld("petBoardBridge", {
   snoozeMemo: (id: string, minutes: number) =>
     ipcRenderer.invoke("studio-pet-board:snoozeMemo", id, minutes),
   deleteMemo: (id: string) => ipcRenderer.invoke("studio-pet-board:deleteMemo", id),
-  sendAssistant: (text: string) =>
-    ipcRenderer.invoke("studio-pet-board:sendAssistant", text),
-  abortAssistant: () => ipcRenderer.invoke("studio-pet-board:abortAssistant"),
   setFocusTimer: (minutes: number, label?: string) =>
     ipcRenderer.invoke("studio-pet-board:setFocusTimer", minutes, label),
+  pauseFocusTimer: () => ipcRenderer.invoke("studio-pet-board:pauseFocusTimer"),
+  extendFocusTimer: (deltaMinutes: number) =>
+    ipcRenderer.invoke("studio-pet-board:extendFocusTimer", deltaMinutes),
   openMainAssistant: () => ipcRenderer.send("studio-pet-board:openMainAssistant"),
   hideBoard: () => ipcRenderer.send("studio-pet-board:hide"),
   onSync: (cb: (payload: unknown) => void) => {

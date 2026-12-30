@@ -1452,3 +1452,39 @@ test("Desktop screenshot failure classification distinguishes preflight, window 
   assert.equal(classifyCaptureFailure("could not create image from window", true), "window-capture-failed");
   assert.equal(classifyCaptureFailure("spawn /usr/sbin/screencapture EPERM", true), "capture-process");
 });
+
+test("MemoManager supports emoji, repeat rules, directive fields, and repeating reminder rollover on completion", () => {
+  const dir = makeTempDir("memo-repeat");
+  try {
+    const parsed = parseMemoDirectiveSpec("title=吃维生素, at=2026-12-31 09:00, emoji=💊, repeat=daily", "饭后温水");
+    assert.equal(parsed?.emoji, "💊");
+    assert.equal(parsed?.repeat, "daily");
+    assert.equal(parsed?.title, "吃维生素");
+    assert.equal(parsed?.content, "饭后温水");
+
+    const mm = new MemoManager({ storeDir: dir });
+    const baseTime = new Date(2026, 11, 31, 9, 0, 0, 0).getTime();
+    const created = mm.upsertMemo({
+      title: "喝水打卡",
+      content: "每天早起一杯温水",
+      emoji: "💧",
+      remindAt: baseTime,
+      repeat: "daily",
+      color: "sky",
+    });
+    assert.equal(created.emoji, "💧");
+    assert.equal(created.repeat, "daily");
+
+    // Completing a repeating memo rolls remindAt forward by +1 day and keeps done=false
+    const rolled = mm.toggleDone(created.id, true);
+    assert.equal(rolled?.done, false);
+    assert.ok(typeof rolled?.remindAt === "number" && rolled.remindAt > baseTime);
+
+    // Non-repeating memo completes normally
+    const once = mm.upsertMemo({ title: "取快递", repeat: "none" });
+    const finished = mm.toggleDone(once.id, true);
+    assert.equal(finished?.done, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

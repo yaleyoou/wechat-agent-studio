@@ -1,13 +1,27 @@
 export const memoHeader = `
   <div class="memo-list-head">
-    <button type="button" id="btnMemoNav" class="memo-list-nav" aria-label="导航" aria-expanded="false">
+    <button type="button" id="btnMemoNav" class="memo-list-nav memo-head-ctrl" aria-label="导航" aria-expanded="false" title="切换功能页">
       <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="m2 7.8 4.2 4.2L2 16.2M10.5 4.5H22M10.5 12H22M10.5 19.5H22"/>
       </svg>
     </button>
-    <div class="memo-list-name">个人便签</div>
-    <button type="button" id="btnMemoMenu" class="memo-list-menu" aria-controls="memoList" aria-pressed="false">归档</button>
-    <button type="button" id="btnMemoSettings" class="memo-list-settings" aria-label="设置" aria-expanded="false">
+    <button type="button" id="btnBoardEmoji" class="board-emoji-btn" aria-label="设置便签图标" aria-haspopup="dialog" title="点击修改图标">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/>
+        <circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/>
+        <circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+    <div class="memo-title-slot">
+      <button type="button" id="boardTitle" class="memo-list-name" title="点击编辑标题">个人便签</button>
+      <input type="text" id="boardTitleInput" class="board-title-input hidden" maxlength="32" aria-label="编辑便签标题" autocomplete="off" />
+    </div>
+    <div class="memo-head-drag" aria-hidden="true"></div>
+    <button type="button" id="btnMemoAdd" class="memo-head-ctrl" aria-label="新建便签" title="新建便签 (⌘N)">+</button>
+    <button type="button" id="btnMemoMenu" class="memo-list-menu memo-head-ctrl" aria-controls="memoList" aria-pressed="false" title="查看已归档便签">归档</button>
+    <button type="button" id="btnMemoMain" class="memo-head-ctrl" title="前往主工作台与个人助手对话">主工作台</button>
+    <button type="button" id="btnMemoSettings" class="memo-list-settings memo-head-ctrl" aria-label="设置" aria-expanded="false" title="更多设置">
       <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
         <path d="M9.6 3.3a2.45 2.45 0 0 1 4.8 0 3 3 0 0 0 3.93 2.27 2.45 2.45 0 0 1 2.4 4.16 3 3 0 0 0 0 4.54 2.45 2.45 0 0 1-2.4 4.16 3 3 0 0 0-3.93 2.27 2.45 2.45 0 0 1-4.8 0 3 3 0 0 0-3.93-2.27 2.45 2.45 0 0 1-2.4-4.16 3 3 0 0 0 0-4.54 2.45 2.45 0 0 1 2.4-4.16A3 3 0 0 0 9.6 3.3Z"/>
         <circle cx="12" cy="12" r="3.3"/>
@@ -15,113 +29,601 @@ export const memoHeader = `
     </button>
   </div>`;
 
-export const memoPopoverStyle = `
-  .memo-popover {
-    position: fixed;
-    z-index: 100;
-    -webkit-app-region: no-drag;
-    max-width: calc(100vw - 12px);
-    max-height: calc(100vh - 12px);
-    overflow: auto;
-    padding: 5px;
-    background: var(--popover);
-    border: 1px solid var(--line-strong);
-    border-radius: 9px;
-    box-shadow: 0 6px 22px rgb(0 0 0 / .24);
-    color: var(--text);
-    font-size: 13px;
-  }
-  .memo-popover[hidden] { display: none; }
-  .memo-popover:has(> .memo-full):not([hidden]) { display: flex; flex-direction: column; width: 296px; }
-  .memo-popover .memo-full {
-    min-height: min(48px, 25vh);
-    max-height: min(70vh, 400px);
-    overflow: auto;
-    overscroll-behavior: contain;
-    padding: 6px 9px 9px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-    line-height: 1.55;
-  }
-  .memo-popover .memo-full:not(:only-child) { border-bottom: 1px solid var(--line-strong); margin-bottom: 4px; }
-  .memo-popover .memo-full-title { font-size: 14px; font-weight: 600; }
-  .memo-popover .memo-full-content:not(:empty) { margin-top: 5px; color: var(--secondary); }
-  .memo-popover .memo-options { display: grid; gap: 2px; flex: none; }
-  .memo-popover .memo-options.colors { grid-template-columns: repeat(2, 1fr); }
-  .memo-popover .memo-caption { padding: 4px 9px 6px; color: var(--muted); font-size: 12px; }
-  .memo-popover button {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 28px;
-    padding: 4px 9px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .memo-popover button:is(:hover, :focus-visible, [aria-pressed="true"]) { background: var(--surface-hover); }
-  .memo-popover button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
-  .memo-popover .memo-swatch { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line-strong); }
-`;
+export const memoDetailMarkup = `
+  <section id="memoDetailSheet" class="memo-detail-sheet" aria-label="便签详情" hidden>
+    <div class="detail-head">
+      <button type="button" id="btnDetailBack" class="detail-back">← 返回</button>
+      <div class="detail-head-actions">
+        <button type="button" id="btnDetailDone" class="detail-head-btn" aria-pressed="false">○ 完成</button>
+        <button type="button" id="btnDetailPin" class="detail-head-btn" aria-pressed="false">↑ 置顶</button>
+        <button type="button" id="btnDetailDelete" class="detail-head-btn danger">删除</button>
+      </div>
+    </div>
+    <div class="detail-body">
+      <div class="detail-title-row">
+        <button type="button" id="btnDetailEmoji" class="detail-emoji-btn" aria-label="选择便签图标" title="点击选择图标"></button>
+        <input type="text" id="detailTitleInput" class="detail-title-input" placeholder="便签标题…" autocomplete="off" />
+      </div>
+      <textarea id="detailContentInput" class="detail-content-input" placeholder="写下详细内容、待办步骤或长笔记…"></textarea>
+      <div class="detail-meta-card">
+        <button type="button" id="btnDetailRemind" class="detail-remind-btn">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.5 5.8a4.5 4.5 0 1 0-9 0c0 4.2-1.5 5.4-1.5 5.4h12s-1.5-1.2-1.5-5.4"/>
+            <path d="M9.3 13.5a1.5 1.5 0 0 1-2.6 0"/>
+          </svg>
+          <span id="detailRemindLabel">添加提醒与重复…</span>
+        </button>
+        <button type="button" id="btnDetailRemindClear" class="detail-remind-clear" aria-label="清除提醒" title="清除提醒" hidden>×</button>
+      </div>
+      <div class="detail-colors-row">
+        <span class="detail-meta-label">颜色标记</span>
+        <div class="detail-colors" id="detailColors"></div>
+      </div>
+    </div>
+    <div class="detail-foot">
+      <span id="detailSaveStatus" class="detail-status"></span>
+      <button type="button" id="btnDetailSave" class="detail-save-btn">保存 <kbd>⌘S</kbd></button>
+    </div>
+  </section>`;
+
+export const memoPopoverStyle = "";
 
 export const memoScript = String.raw`
+    const MEMO_COLORS = [
+      ["default", "无标签", "transparent"],
+      ["amber", "琥珀", "#fbbf24"],
+      ["sky", "天空", "#38bdf8"],
+      ["emerald", "翡翠", "#34d399"],
+      ["rose", "玫瑰", "#fb7185"],
+      ["violet", "紫罗兰", "#a78bfa"],
+    ];
+    const MEMO_COLOR_MAP = new Map(MEMO_COLORS.map(([k, label, hex]) => [k, [label, hex]]));
+
+    const CURATED_EMOJIS = [
+      "📝", "✨", "🎯", "🔥", "💡",
+      "📌", "⚡", "🌿", "☕", "📚",
+      "💻", "🎨", "🏃", "🎵", "🌙",
+      "❤️", "🐱", "🍀", "🚀", "⭐",
+    ];
+
+    const SMILEY_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/></svg>';
+
+    function setEmojiButtonContent(button, emoji) {
+      const clean = (emoji || "").trim();
+      button.classList.toggle("has-emoji", Boolean(clean));
+      if (clean) {
+        button.textContent = clean;
+      } else {
+        button.innerHTML = SMILEY_SVG;
+      }
+    }
+
+    // Shared 20-emoji popover used by Board Header, Compose Box, and Detail Sheet
+    const emojiPicker = (() => {
+      const pop = document.createElement("div");
+      pop.id = "emojiPickerPop";
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "选择图标");
+      pop.hidden = true;
+      const grid = document.createElement("div");
+      grid.className = "emoji-grid";
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "emoji-clear";
+      clearBtn.textContent = "清空图标";
+      pop.append(grid, clearBtn);
+      document.body.append(pop);
+
+      let anchor = null;
+      let onPick = null;
+
+      function positionNear(target) {
+        const rect = target.getBoundingClientRect();
+        const gap = 6;
+        const w = pop.offsetWidth || 204;
+        const h = pop.offsetHeight || 190;
+        const left = Math.max(gap, Math.min(rect.left, innerWidth - w - gap));
+        const below = rect.bottom + gap;
+        const top = below + h + gap <= innerHeight ? below : Math.max(gap, rect.top - h - gap);
+        pop.style.left = left + "px";
+        pop.style.top = top + "px";
+      }
+
+      function close(restoreFocus = false) {
+        if (pop.hidden) return;
+        const target = anchor;
+        anchor = null;
+        onPick = null;
+        pop.hidden = true;
+        if (target) {
+          target.setAttribute("aria-expanded", "false");
+          if (restoreFocus && target.isConnected) target.focus({ preventScroll: true });
+        }
+      }
+
+      function open(target, currentEmoji, cb) {
+        if (anchor === target && !pop.hidden) {
+          close(true);
+          return;
+        }
+        close(false);
+        anchor = target;
+        onPick = cb;
+        target.setAttribute("aria-expanded", "true");
+        grid.replaceChildren();
+        CURATED_EMOJIS.forEach((em) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "emoji-item";
+          btn.textContent = em;
+          btn.setAttribute("aria-pressed", String(em === (currentEmoji || "")));
+          btn.onclick = () => {
+            const fn = onPick;
+            close(true);
+            if (fn) fn(em);
+          };
+          grid.append(btn);
+        });
+        clearBtn.onclick = () => {
+          const fn = onPick;
+          close(true);
+          if (fn) fn("");
+        };
+        pop.hidden = false;
+        positionNear(target);
+      }
+
+      document.addEventListener("pointerdown", (event) => {
+        if (!pop.hidden && !pop.contains(event.target) && (!anchor || !anchor.contains(event.target))) {
+          close(false);
+        }
+      }, true);
+      window.addEventListener("resize", () => close(false));
+      window.addEventListener("blur", () => close(false));
+
+      return { open, close, isOpen: () => !pop.hidden };
+    })();
+
+    // Lightweight client-side Chinese natural-time hint parser for quick compose
+    function parseSmartTimeHint(text) {
+      const s = String(text || "").trim();
+      if (!s) return null;
+      const now = new Date();
+      const nowMs = now.getTime();
+      let target = null;
+
+      let m = s.match(/(\d{1,3})\s*分钟后/);
+      if (m) {
+        const mins = Number(m[1]);
+        if (mins >= 1 && mins <= 720) target = new Date(nowMs + mins * 60_000);
+      }
+      if (!target && /半\s*个?小时后/.test(s)) {
+        target = new Date(nowMs + 30 * 60_000);
+      }
+      if (!target && (m = s.match(/(\d{1,2})\s*个?小时后/))) {
+        const hrs = Number(m[1]);
+        if (hrs >= 1 && hrs <= 48) target = new Date(nowMs + hrs * 3_600_000);
+      }
+      if (!target && (m = s.match(/今晚\s*(\d{1,2})\s*(?:点|时|:|：)(?:(\d{1,2})|(半))?/))) {
+        let h = Number(m[1]);
+        const min = m[3] ? 30 : (m[2] ? Number(m[2]) : 0);
+        if (h >= 1 && h <= 11) h += 12;
+        if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+          const d = new Date(now);
+          d.setHours(h, min, 0, 0);
+          if (d.getTime() > nowMs) target = d;
+        }
+      }
+      if (!target && (m = s.match(/今天\s*(上午|下午|晚上)?\s*(\d{1,2})\s*(?:点|时|:|：)(?:(\d{1,2})|(半))?/))) {
+        let h = Number(m[2]);
+        const min = m[4] ? 30 : (m[3] ? Number(m[3]) : 0);
+        if ((m[1] === "下午" || m[1] === "晚上") && h >= 1 && h <= 11) h += 12;
+        if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+          const d = new Date(now);
+          d.setHours(h, min, 0, 0);
+          if (d.getTime() > nowMs) target = d;
+        }
+      }
+      if (!target && (m = s.match(/明([天早晚])\s*(上午|下午|晚上)?\s*(\d{1,2})\s*(?:点|时|:|：)(?:(\d{1,2})|(半))?/))) {
+        let h = Number(m[3]);
+        const min = m[5] ? 30 : (m[4] ? Number(m[4]) : 0);
+        if ((m[1] === "晚" || m[2] === "下午" || m[2] === "晚上") && h >= 1 && h <= 11) h += 12;
+        if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+          const d = new Date(now);
+          d.setDate(d.getDate() + 1);
+          d.setHours(h, min, 0, 0);
+          target = d;
+        }
+      }
+      if (!target && /明早/.test(s)) {
+        const d = new Date(now);
+        d.setDate(d.getDate() + 1);
+        d.setHours(9, 0, 0, 0);
+        target = d;
+      }
+      if (!target && /今晚/.test(s)) {
+        const d = new Date(now);
+        d.setHours(20, 0, 0, 0);
+        if (d.getTime() > nowMs + 15 * 60_000) target = d;
+      }
+      if (!target && (m = s.match(/下周([一二三四五六日天])(?:\s*(\d{1,2})\s*(?:点|时|:|：)(?:(\d{1,2})|(半))?)?/))) {
+        const map = { "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 0, "天": 0 };
+        const wantDow = map[m[1]];
+        const curDow = now.getDay();
+        const daysToNextMon = curDow === 0 ? 1 : (8 - curDow);
+        const offsetFromMon = wantDow === 0 ? 6 : (wantDow - 1);
+        const d = new Date(now);
+        d.setDate(d.getDate() + daysToNextMon + offsetFromMon);
+        const h = m[2] ? Math.min(23, Number(m[2])) : 9;
+        const min = m[4] ? 30 : (m[3] ? Math.min(59, Number(m[3])) : 0);
+        d.setHours(h, min, 0, 0);
+        target = d;
+      }
+      if (!target || target.getTime() <= nowMs) return null;
+      target.setSeconds(0, 0);
+      return { ts: target.getTime(), label: fmtDue(target.getTime()) };
+    }
+
+    function renderColorDots(container, selectedColor, onSelect) {
+      container.replaceChildren();
+      MEMO_COLORS.forEach(([key, label, hex]) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "color-dot-btn";
+        btn.dataset.color = key;
+        btn.title = label;
+        btn.setAttribute("aria-label", "颜色：" + label);
+        btn.setAttribute("aria-pressed", String(key === (selectedColor || "default")));
+        if (hex !== "transparent") btn.style.backgroundColor = hex;
+        btn.onclick = () => onSelect(key);
+        container.append(btn);
+      });
+    }
+
     function renderMemos() {
       updateMemoList(payload?.memos || [], showDoneMemos);
+      memoDetail.syncFromPayload(payload?.memos || []);
     }
+
+    // Board Header Title & Emoji editing
+    let editingBoardTitle = false;
+    function syncBoardHeader(state) {
+      const emojiBtn = $("btnBoardEmoji");
+      const titleBtn = $("boardTitle");
+      if (emojiBtn) setEmojiButtonContent(emojiBtn, state.boardEmoji || "");
+      if (titleBtn && !editingBoardTitle) {
+        titleBtn.textContent = state.boardTitle || "个人便签";
+      }
+    }
+
+    function startEditBoardTitle() {
+      if (editingBoardTitle) return;
+      editingBoardTitle = true;
+      const titleBtn = $("boardTitle");
+      const input = $("boardTitleInput");
+      input.value = payload?.state?.boardTitle || titleBtn.textContent || "个人便签";
+      titleBtn.classList.add("hidden");
+      input.classList.remove("hidden");
+      input.focus();
+      input.select();
+    }
+
+    function finishEditBoardTitle(save) {
+      if (!editingBoardTitle) return;
+      editingBoardTitle = false;
+      const titleBtn = $("boardTitle");
+      const input = $("boardTitleInput");
+      const next = input.value.trim().slice(0, 32) || "个人便签";
+      input.classList.add("hidden");
+      titleBtn.classList.remove("hidden");
+      if (save) {
+        titleBtn.textContent = next;
+        bridge.setOptions({ boardTitle: next });
+      } else {
+        titleBtn.textContent = payload?.state?.boardTitle || "个人便签";
+      }
+    }
+
+    $("boardTitle").onclick = () => startEditBoardTitle();
+    $("boardTitle").ondblclick = () => startEditBoardTitle();
+    $("boardTitleInput").addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finishEditBoardTitle(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finishEditBoardTitle(false);
+      }
+    });
+    $("boardTitleInput").addEventListener("blur", () => finishEditBoardTitle(true));
+    $("btnBoardEmoji").onclick = () => {
+      emojiPicker.open($("btnBoardEmoji"), payload?.state?.boardEmoji || "", (emoji) => {
+        setEmojiButtonContent($("btnBoardEmoji"), emoji);
+        bridge.setOptions({ boardEmoji: emoji });
+      });
+    };
+    $("btnMemoMain").onclick = () => bridge.openMainAssistant();
+
+    // Detail Sheet controller (full in-pane editor for long memos)
+    const memoDetail = (() => {
+      const sheet = $("memoDetailSheet");
+      const emojiBtn = $("btnDetailEmoji");
+      const titleInput = $("detailTitleInput");
+      const contentInput = $("detailContentInput");
+      const remindBtn = $("btnDetailRemind");
+      const remindLabel = $("detailRemindLabel");
+      const remindClear = $("btnDetailRemindClear");
+      const colorsWrap = $("detailColors");
+      const doneBtn = $("btnDetailDone");
+      const pinBtn = $("btnDetailPin");
+      const deleteBtn = $("btnDetailDelete");
+      const statusEl = $("detailSaveStatus");
+
+      let activeId = null;
+      let draft = null;
+      let dirty = false;
+      let inFlightSaves = 0;
+      let autoSaveTimer = null;
+
+      function paintState() {
+        if (!draft) return;
+        setEmojiButtonContent(emojiBtn, draft.emoji || "");
+        doneBtn.setAttribute("aria-pressed", String(Boolean(draft.done)));
+        doneBtn.textContent = draft.done ? "✓ 已完成" : "○ 完成";
+        pinBtn.setAttribute("aria-pressed", String(Boolean(draft.pinned)));
+        pinBtn.textContent = draft.pinned ? "↑ 已置顶" : "↑ 置顶";
+
+        const hasRemind = Number.isFinite(draft.remindAt);
+        const isOverdue = hasRemind && !draft.done && draft.remindAt <= Date.now();
+        remindBtn.classList.toggle("has-remind", hasRemind);
+        remindBtn.classList.toggle("overdue", isOverdue);
+        remindLabel.textContent = hasRemind
+          ? formatRemindSummary(draft.remindAt, draft.repeat) + (isOverdue ? " · 已过期" : "")
+          : "添加提醒与重复…";
+        remindClear.hidden = !hasRemind;
+
+        renderColorDots(colorsWrap, draft.color || "default", (color) => {
+          draft.color = color;
+          paintState();
+          void save(false);
+        });
+      }
+
+      function scheduleAutoSave() {
+        dirty = true;
+        statusEl.textContent = "编辑中…";
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(() => { void save(false); }, 800);
+      }
+
+      async function save(showSavedFeedback = false) {
+        clearTimeout(autoSaveTimer);
+        if (!activeId || !draft) return;
+        const title = titleInput.value.trim();
+        if (!title) {
+          statusEl.textContent = "标题不能为空";
+          titleInput.focus();
+          return;
+        }
+        draft.title = title;
+        draft.content = contentInput.value;
+        dirty = false;
+        inFlightSaves += 1;
+        statusEl.textContent = "保存中…";
+        try {
+          await bridge.upsertMemo({
+            id: draft.id,
+            title: draft.title,
+            content: draft.content,
+            emoji: draft.emoji || "",
+            pinned: Boolean(draft.pinned),
+            color: draft.color || "default",
+            remindAt: Number.isFinite(draft.remindAt) ? draft.remindAt : null,
+            repeat: draft.repeat || "none",
+            source: draft.source || "pet",
+          });
+          statusEl.textContent = showSavedFeedback ? "已保存" : "已自动保存";
+        } finally {
+          inFlightSaves = Math.max(0, inFlightSaves - 1);
+        }
+      }
+
+      function open(memo) {
+        if (!memo) return;
+        showMenu(false);
+        showNavigation(false);
+        showComposer(false);
+        clearTimeout(autoSaveTimer);
+        activeId = memo.id;
+        draft = {
+          id: memo.id,
+          title: memo.title || "",
+          content: memo.content || "",
+          emoji: memo.emoji || "",
+          done: Boolean(memo.done),
+          pinned: Boolean(memo.pinned),
+          color: memo.color || "default",
+          remindAt: Number.isFinite(memo.remindAt) ? memo.remindAt : null,
+          repeat: memo.repeat || "none",
+          source: memo.source || "pet",
+          createdAt: memo.createdAt,
+        };
+        dirty = false;
+        titleInput.value = draft.title;
+        contentInput.value = draft.content;
+        statusEl.textContent = memo.createdAt ? "创建于 " + fmtDue(memo.createdAt) : "";
+        paintState();
+        sheet.hidden = false;
+        contentInput.focus({ preventScroll: true });
+      }
+
+      async function close() {
+        if (sheet.hidden) return;
+        clearTimeout(autoSaveTimer);
+        emojiPicker.close(false);
+        if (dirty && activeId && titleInput.value.trim()) {
+          await save(false);
+        }
+        activeId = null;
+        draft = null;
+        dirty = false;
+        sheet.hidden = true;
+      }
+
+      function syncFromPayload(memos) {
+        if (sheet.hidden || !activeId) return;
+        const latest = memos.find((m) => m.id === activeId);
+        if (!latest) {
+          sheet.hidden = true;
+          activeId = null;
+          draft = null;
+          return;
+        }
+        if (!draft || inFlightSaves > 0) return;
+        draft.done = Boolean(latest.done);
+        draft.pinned = Boolean(latest.pinned);
+        draft.color = latest.color || "default";
+        draft.emoji = latest.emoji || "";
+        draft.remindAt = Number.isFinite(latest.remindAt) ? latest.remindAt : null;
+        draft.repeat = latest.repeat || "none";
+        if (!dirty) {
+          draft.title = latest.title || "";
+          draft.content = latest.content || "";
+          if (document.activeElement !== titleInput) titleInput.value = draft.title;
+          if (document.activeElement !== contentInput) contentInput.value = draft.content;
+        }
+        paintState();
+      }
+
+      titleInput.addEventListener("input", scheduleAutoSave);
+      contentInput.addEventListener("input", scheduleAutoSave);
+      titleInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          contentInput.focus();
+        }
+      });
+
+      emojiBtn.onclick = () => {
+        if (!draft) return;
+        emojiPicker.open(emojiBtn, draft.emoji || "", (emoji) => {
+          draft.emoji = emoji;
+          paintState();
+          void save(false);
+        });
+      };
+
+      doneBtn.onclick = async () => {
+        if (!draft) return;
+        const nextDone = !draft.done;
+        draft.done = nextDone;
+        paintState();
+        await bridge.toggleMemoDone(draft.id, nextDone);
+      };
+
+      pinBtn.onclick = async () => {
+        if (!draft) return;
+        draft.pinned = !draft.pinned;
+        paintState();
+        await save(false);
+      };
+
+      deleteBtn.onclick = async () => {
+        if (!draft) return;
+        const id = draft.id;
+        clearTimeout(autoSaveTimer);
+        dirty = false;
+        activeId = null;
+        draft = null;
+        sheet.hidden = true;
+        await bridge.deleteMemo(id);
+      };
+
+      remindBtn.onclick = () => {
+        if (!draft) return;
+        reminderPicker.open({
+          remindAt: draft.remindAt,
+          repeat: draft.repeat,
+          allowSnooze: true,
+          returnFocusTo: remindBtn,
+          onSnooze: async (mins) => {
+            await bridge.snoozeMemo(draft.id, mins);
+          },
+          onSave: async ({ remindAt, repeat }) => {
+            draft.remindAt = remindAt;
+            draft.repeat = repeat;
+            paintState();
+            await save(true);
+          },
+        });
+      };
+
+      remindClear.onclick = async () => {
+        if (!draft) return;
+        draft.remindAt = null;
+        draft.repeat = "none";
+        paintState();
+        await save(true);
+      };
+
+      $("btnDetailBack").onclick = () => { void close(); };
+      $("btnDetailSave").onclick = () => { void save(true); };
+
+      return {
+        open,
+        close,
+        save,
+        syncFromPayload,
+        isOpen: () => !sheet.hidden,
+      };
+    })();
 
     const updateMemoList = (() => {
       const list = $("memoList");
       const archive = $("btnMemoMenu");
       const rows = new Map();
       const saving = new Set();
-      const colors = new Map([
-        ["default", ["无标签", "transparent"]], ["amber", ["琥珀", "#fbbf24"]],
-        ["sky", ["天空", "#38bdf8"]], ["emerald", ["翡翠", "#34d399"]],
-        ["rose", ["玫瑰", "#fb7185"]], ["violet", ["紫罗兰", "#a78bfa"]],
-      ]);
 
-      // Only static SVG and markup are parsed. Even memo IDs stay out of HTML and selectors.
-      const marker = document.createElement("template");
-      marker.innerHTML = '<svg width=".75em" height=".7em" viewBox="0 0 12 12" aria-hidden="true"><circle cx="4" cy="6" r="4"/></svg>';
+      const noteIconTpl = document.createElement("template");
+      noteIconTpl.innerHTML =
+        '<svg class="memo-note-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">' +
+          '<path d="M3 4h10M3 8h10M3 12h6"/>' +
+        '</svg>';
+
       const template = document.createElement("template");
       template.innerHTML =
         '<div class="memo-row">' +
           '<button type="button" class="check"></button>' +
           '<div class="memo-copy"><div class="memo-title"></div></div>' +
-          '<div class="memo-actions">' +
-            '<button type="button" class="memo-action pin"><svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2h12M8 14V5m-4 4 4-4 4 4"/></svg></button>' +
-            '<button type="button" class="memo-action tag" aria-label="设置标签" aria-haspopup="dialog"><svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M5 1.5v13M11 1.5v13M1.5 5h13M1.5 11h13"/></svg></button>' +
-            '<button type="button" class="memo-action delete" aria-label="删除待办"><svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="m3 3 10 10M3 13 13 3"/></svg></button>' +
+          '<div class="memo-trailing">' +
+            '<div class="memo-actions">' +
+              '<button type="button" class="memo-action pin"><svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2h12M8 14V5m-4 4 4-4 4 4"/></svg></button>' +
+              '<button type="button" class="memo-action detail" aria-label="便签详情" data-tip="查看与编辑详情"><svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6.5"/></svg></button>' +
+              '<button type="button" class="memo-action delete" aria-label="删除待办" data-tip="删除待办"><svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m3.5 3.5 9 9M3.5 12.5l9-9"/></svg></button>' +
+            '</div>' +
           '</div>' +
         '</div>';
+
       const empty = document.createElement("div");
       empty.className = "empty";
       const tip = document.createElement("div");
       tip.id = "memoTip";
       tip.className = "memo-tip hidden";
-      tip.style.position = "fixed";
       tip.setAttribute("role", "tooltip");
-      const pop = document.createElement("div");
-      pop.className = "memo-popover";
-      pop.setAttribute("role", "dialog");
-      pop.hidden = true;
-      document.body.append(tip, pop);
+      document.body.append(tip);
       let tipTarget = null;
       let tipTimer;
-      let opener = null;
 
-      function position(box, target) {
+      function positionTip(target) {
         const rect = target.getBoundingClientRect();
         const gap = 6;
-        const left = (rect.left + rect.right - box.offsetWidth) / 2;
+        const left = (rect.left + rect.right - tip.offsetWidth) / 2;
         const below = rect.bottom + gap;
-        const top = below + box.offsetHeight + gap <= innerHeight ? below : rect.top - box.offsetHeight - gap;
-        box.style.left = Math.max(gap, Math.min(left, innerWidth - box.offsetWidth - gap)) + "px";
-        box.style.top = Math.max(gap, top) + "px";
+        const top = below + tip.offsetHeight + gap <= innerHeight ? below : rect.top - tip.offsetHeight - gap;
+        tip.style.left = Math.max(gap, Math.min(left, innerWidth - tip.offsetWidth - gap)) + "px";
+        tip.style.top = Math.max(gap, top) + "px";
       }
 
       function hideTip() {
@@ -132,21 +634,21 @@ export const memoScript = String.raw`
 
       function showTip(target, message) {
         hideTip();
-        if (!target.isConnected || opener) return;
+        if (!target.isConnected || !message || reminderPicker.isOpen() || memoDetail.isOpen()) return;
         tipTarget = target;
         tip.textContent = message;
         tip.classList.remove("hidden");
-        position(tip, target);
+        positionTip(target);
       }
 
-      const tipSelector = ".memo-action, .check, .memo-copy[data-tip]";
-      const tipText = target => target.dataset.tip || target.getAttribute("aria-label");
+      const tipSelector = ".memo-action, .check, .memo-due, .memo-copy[data-tip]";
+      const tipText = (target) => target.dataset.tip || target.getAttribute("aria-label") || "";
       list.addEventListener("pointerover", (event) => {
         const target = event.target.closest(tipSelector);
-        if (!target || target.contains(event.relatedTarget) || opener) return;
+        if (!target || target.contains(event.relatedTarget)) return;
         hideTip();
         tipTarget = target;
-        tipTimer = setTimeout(() => showTip(target, tipText(target)), 240);
+        tipTimer = setTimeout(() => showTip(target, tipText(target)), 260);
       });
       list.addEventListener("pointerout", (event) => {
         if (tipTarget && !tipTarget.contains(event.relatedTarget)) hideTip();
@@ -157,37 +659,24 @@ export const memoScript = String.raw`
         }
       });
       list.addEventListener("focusout", hideTip);
+      list.addEventListener("scroll", hideTip);
+      window.addEventListener("blur", hideTip);
 
-      function closePop(restoreFocus = false) {
-        hideTip();
-        if (!opener) return;
-        const target = opener;
-        opener = null;
-        pop.hidden = true;
-        pop.replaceChildren();
-        target.setAttribute("aria-expanded", "false");
-        if (restoreFocus && target.isConnected) target.focus({ preventScroll: true });
-      }
-
-      function dismissOutside(event) {
-        if (opener && !pop.contains(event.target) && !opener.contains(event.target)) closePop();
-      }
-      document.addEventListener("pointerdown", dismissOutside, true);
-      document.addEventListener("focusin", dismissOutside);
-      document.addEventListener("keydown", (event) => {
-        if (event.key !== "Escape" || !opener) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closePop(true);
-      }, true);
-      list.addEventListener("scroll", () => closePop());
-      window.addEventListener("resize", () => closePop());
-      window.addEventListener("blur", () => closePop());
-
-      // Keep the editor fields from the latest sync. Sending done would reset doneAt.
+      // Preserve all memo fields without sending done (which would reset doneAt).
       function patchMemo(memo, patch) {
-        const { id, title, content, pinned, color, remindAt, source } = memo;
-        return bridge.upsertMemo({ id, title, content, pinned, color, remindAt, source, ...patch });
+        const { id, title, content, emoji, pinned, color, remindAt, repeat, source } = memo;
+        return bridge.upsertMemo({
+          id,
+          title,
+          content: content || "",
+          emoji: emoji || "",
+          pinned: Boolean(pinned),
+          color: color || "default",
+          remindAt: Number.isFinite(remindAt) ? remindAt : null,
+          repeat: repeat || "none",
+          source: source || "pet",
+          ...patch,
+        });
       }
 
       async function changeMemo(id, change) {
@@ -208,96 +697,42 @@ export const memoScript = String.raw`
         }
       }
 
-      // Keep the reading area independently scrollable above the reminder controls.
-      const full = document.createElement("div");
-      full.className = "memo-full";
-      full.tabIndex = 0;
-      const fullTitle = document.createElement("div");
-      fullTitle.className = "memo-full-title";
-      const fullContent = document.createElement("div");
-      fullContent.className = "memo-full-content";
-      full.append(fullTitle, fullContent);
-
-      function updateFullText(memo) {
-        if (fullTitle.textContent !== memo.title) fullTitle.textContent = memo.title;
-        if (fullContent.textContent !== (memo.content || "")) fullContent.textContent = memo.content || "";
-      }
-
-      function openPop(target, memo) {
-        const same = opener === target;
-        closePop();
-        if (same) return;
-        opener = target;
-        target.setAttribute("aria-expanded", "true");
-        const isTag = target.classList.contains("tag");
-        const caption = document.createElement("div");
-        caption.className = "memo-caption";
-        caption.textContent = isTag ? "颜色标签" : memo.remindAt ? "提醒 · " + fmtDue(memo.remindAt) : "稍后提醒";
-        pop.setAttribute("aria-label", isTag ? caption.textContent : memo.done ? "归档详情" : "便签详情与提醒");
-        const options = document.createElement("div");
-        options.className = isTag ? "memo-options colors" : "memo-options";
-        function option(label, change) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.textContent = label;
-          button.onclick = () => {
-            closePop(true);
-            void changeMemo(memo.id, change);
-          };
-          options.append(button);
-          return button;
-        }
-        if (isTag) {
-          colors.forEach(([label, hex], color) => {
-            const button = option(label, current => patchMemo(current, { color }));
-            button.dataset.color = color;
-            button.setAttribute("aria-pressed", String(color === (memo.color || "default")));
-            const swatch = document.createElement("span");
-            swatch.className = "memo-swatch";
-            swatch.style.backgroundColor = hex;
-            button.prepend(swatch);
-          });
-        } else if (!memo.done) {
-          for (const minutes of [10, 30, 60]) {
-            option(minutes === 60 ? "1 小时后" : minutes + " 分钟后",
-              current => bridge.snoozeMemo(current.id, minutes)).dataset.snooze = String(minutes);
-          }
-          if (memo.remindAt) option("取消提醒", current => patchMemo(current, { remindAt: null }));
-        }
-        if (!isTag) {
-          updateFullText(memo);
-          pop.append(full);
-        }
-        if (isTag || !memo.done) pop.append(caption, options);
-        pop.hidden = false;
-        position(pop, target);
-        full.scrollTop = 0;
-        const focus = isTag ? options.querySelector('[aria-pressed="true"]') || options.firstElementChild : full;
-        focus.focus({ preventScroll: true });
-      }
-
       list.addEventListener("click", (event) => {
-        const target = event.target.closest("button, .memo-copy, .memo-due");
+        const target = event.target.closest("button, .memo-copy");
         const row = target?.closest(".memo-row");
         if (!row) return;
         const id = row.dataset.memoId;
         const memo = rows.get(id)?.memo;
         if (!memo || saving.has(id)) return;
         hideTip();
-        if (target.matches(".check")) void changeMemo(id, m => bridge.toggleMemoDone(id, !m.done));
-        else if (target.matches(".delete")) void changeMemo(id, () => bridge.deleteMemo(id));
-        else if (target.matches(".pin")) void changeMemo(id, m => patchMemo(m, { pinned: !m.pinned }));
-        else if (target.matches(".tag")) openPop(target, memo);
-        else openPop(row.querySelector(".memo-copy"), memo);
+        if (target.matches(".check")) {
+          void changeMemo(id, (m) => bridge.toggleMemoDone(id, !m.done));
+        } else if (target.matches(".delete")) {
+          void changeMemo(id, () => bridge.deleteMemo(id));
+        } else if (target.matches(".pin")) {
+          void changeMemo(id, (m) => patchMemo(m, { pinned: !m.pinned }));
+        } else if (target.matches(".memo-due")) {
+          reminderPicker.open({
+            remindAt: memo.remindAt,
+            repeat: memo.repeat,
+            allowSnooze: true,
+            returnFocusTo: target,
+            onSnooze: (mins) => void changeMemo(id, () => bridge.snoozeMemo(id, mins)),
+            onSave: ({ remindAt, repeat }) => void changeMemo(id, (m) => patchMemo(m, { remindAt, repeat })),
+          });
+        } else if (target.matches(".detail") || target.matches(".memo-copy")) {
+          memoDetail.open(memo);
+        }
       });
+
       list.addEventListener("keydown", (event) => {
         if (event.target.matches('.memo-copy[role="button"]') && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();
           event.target.click();
         }
       });
+
       archive.onclick = () => {
-        closePop();
         showDoneMemos = !showDoneMemos;
         renderMemos();
         list.scrollTop = 0;
@@ -311,47 +746,64 @@ export const memoScript = String.raw`
         check.classList.toggle("pinned", !!memo.pinned);
         check.setAttribute("aria-label", memo.done ? "恢复待办" : "完成待办");
         check.setAttribute("aria-pressed", String(!!memo.done));
+
         const copy = row.querySelector(".memo-copy");
         copy.tabIndex = 0;
         copy.setAttribute("role", "button");
-        copy.setAttribute("aria-haspopup", "dialog");
-        if (!memo.done) copy.dataset.tip = day ? fmtDue(memo.remindAt) + " · 调整提醒" : "设置提醒";
-        copy.setAttribute("aria-description", memo.done ? "查看全文" : copy.dataset.tip);
-        if (opener === copy) updateFullText(memo);
-        const color = colors.has(memo.color) ? memo.color : "default";
+        copy.dataset.tip = memo.content ? "点击查看与编辑详情" : "点击编辑详情";
+
+        const color = MEMO_COLOR_MAP.has(memo.color) ? memo.color : "default";
         row.dataset.color = color;
-        const title = copy.querySelector(".memo-title");
-        title.textContent = memo.title;
+
+        copy.replaceChildren();
         if (color !== "default") {
-          const dot = marker.content.firstElementChild.cloneNode(true);
-          dot.setAttribute("fill", colors.get(color)[1]);
-          title.prepend(dot);
+          const dot = document.createElement("span");
+          dot.className = "memo-color-dot";
+          dot.style.backgroundColor = MEMO_COLOR_MAP.get(color)[1];
+          copy.append(dot);
         }
-        row.querySelector(".tag").setAttribute("aria-description", colors.get(color)[0]);
-        copy.querySelector(".memo-content")?.remove();
-        if (memo.content) {
-          const content = document.createElement("div");
-          content.className = "memo-content";
-          content.textContent = memo.content;
-          copy.append(content);
+        if (memo.emoji) {
+          const em = document.createElement("span");
+          em.className = "memo-emoji";
+          em.textContent = memo.emoji;
+          copy.append(em);
         }
-        row.querySelector(".memo-due")?.remove();
+        const title = document.createElement("div");
+        title.className = "memo-title";
+        title.textContent = memo.title || "";
+        copy.append(title);
+
+        if (memo.content && memo.content.trim()) {
+          copy.append(noteIconTpl.content.firstElementChild.cloneNode(true));
+          const snippet = document.createElement("div");
+          snippet.className = "memo-content";
+          snippet.textContent = memo.content.replace(/\s+/g, " ").trim();
+          copy.append(snippet);
+        }
+
+        const trailing = row.querySelector(".memo-trailing");
+        trailing.querySelector(".memo-due")?.remove();
         if (day) {
-          const due = document.createElement("span");
+          const due = document.createElement("button");
+          due.type = "button";
           due.className = "memo-due" + (timing ? " " + timing : "");
-          due.textContent = day;
-          copy.after(due);
+          const hasRepeat = Boolean(memo.repeat && memo.repeat !== "none");
+          due.textContent = day + (hasRepeat ? " ↻" : "");
+          due.setAttribute("aria-label", "调整提醒：" + formatRemindSummary(memo.remindAt, memo.repeat));
+          due.dataset.tip = formatRemindSummary(memo.remindAt, memo.repeat) + " · 点击调整提醒";
+          trailing.prepend(due);
         }
+
         const pin = row.querySelector(".pin");
         pin.setAttribute("aria-label", memo.pinned ? "取消置顶" : "置顶待办");
+        pin.dataset.tip = memo.pinned ? "取消置顶" : "置顶待办";
         pin.setAttribute("aria-pressed", String(!!memo.pinned));
       }
 
-      // Sync also runs on timer and chat changes. Keep row identity, focus and open editors.
-      const fields = ["title", "content", "pinned", "color", "done", "remindAt", "source"];
+      const fields = ["title", "content", "emoji", "pinned", "color", "done", "remindAt", "repeat", "source"];
       return (memos, archived) => {
-        const pending = memos.filter(m => !m.done);
-        const visible = archived ? memos.filter(m => m.done) : pending;
+        const pending = memos.filter((m) => !m.done);
+        const visible = archived ? memos.filter((m) => m.done) : pending;
         const count = $("memoCount");
         const countText = pending.length ? " " + pending.length : "";
         if (count && count.textContent !== countText) count.textContent = countText;
@@ -360,33 +812,200 @@ export const memoScript = String.raw`
           archive.textContent = label;
           archive.setAttribute("aria-pressed", String(archived));
         }
-        const ids = new Set(visible.map(m => m.id));
+
+        const ids = new Set(visible.map((m) => m.id));
         for (const [id, entry] of rows) {
           if (ids.has(id)) continue;
           entry.node.remove();
           rows.delete(id);
         }
         if (!visible.length) {
-          const text = archived ? "暂无归档" : memos.length ? "全部已完成" : "暂无便签";
+          const text = archived ? "暂无已归档便签" : memos.length ? "全部已完成，点此新建便签…" : "还没有便签，点此记一条…";
           if (empty.textContent !== text) empty.textContent = text;
           if (!empty.isConnected) list.append(empty);
-        } else empty.remove();
+        } else {
+          empty.remove();
+        }
+
         const now = Date.now();
         visible.forEach((memo, index) => {
           const entry = rows.get(memo.id);
           const node = entry?.node || template.content.firstElementChild.cloneNode(true);
           const day = !memo.done && memo.remindAt ? dayGroup(memo.remindAt) : "";
           const timing = day && memo.remindAt <= now ? "overdue" : day === "今天" ? "today" : "";
-          if (!entry || entry.day !== day || entry.timing !== timing || fields.some(k => entry.memo[k] !== memo[k])) {
+          if (!entry || entry.day !== day || entry.timing !== timing || fields.some((k) => entry.memo[k] !== memo[k])) {
             paintRow(node, memo, day, timing);
             rows.set(memo.id, { node, memo: { ...memo }, day, timing });
           }
           const at = list.children[index];
           if (node !== at) list.insertBefore(node, at || null);
         });
-        if (payload?.state?.activeTab && payload.state.activeTab !== "memos") closePop();
-        else if (opener && !opener.isConnected) closePop();
-        else if (tipTarget && !tipTarget.isConnected) hideTip();
+
+        if (tipTarget && !tipTarget.isConnected) hideTip();
       };
     })();
+
+    // Compose box state & interactions
+    const memoComposer = (() => {
+      const pane = $("paneMemos");
+      const emojiBtn = $("btnComposeEmoji");
+      const titleInput = $("memoTitleInput");
+      const notesInput = $("memoContentInput");
+      const smartHintBtn = $("composeSmartHint");
+      const remindBtn = $("btnComposeRemind");
+      const colorsWrap = $("composeColors");
+      const pinBtn = $("btnComposePin");
+
+      let emoji = "";
+      let color = "default";
+      let pinned = false;
+      let remindAt = null;
+      let repeat = "none";
+      let detectedHint = null;
+
+      function autoGrowNotes() {
+        notesInput.style.height = "auto";
+        notesInput.style.height = Math.min(110, Math.max(28, notesInput.scrollHeight)) + "px";
+      }
+
+      function paintControls() {
+        setEmojiButtonContent(emojiBtn, emoji);
+        pinBtn.setAttribute("aria-pressed", String(pinned));
+        const hasRemind = Number.isFinite(remindAt);
+        remindBtn.classList.toggle("active", hasRemind);
+        remindBtn.textContent = hasRemind ? "🔔 " + formatRemindSummary(remindAt, repeat) : "🔔 提醒";
+        renderColorDots(colorsWrap, color, (next) => {
+          color = next;
+          paintControls();
+        });
+        updateSmartHint();
+      }
+
+      function updateSmartHint() {
+        if (Number.isFinite(remindAt)) {
+          detectedHint = null;
+          smartHintBtn.hidden = true;
+          return;
+        }
+        detectedHint = parseSmartTimeHint(titleInput.value);
+        if (detectedHint) {
+          smartHintBtn.textContent = "⏰ 检测到 " + detectedHint.label + " · 点击设为提醒";
+          smartHintBtn.hidden = false;
+        } else {
+          smartHintBtn.hidden = true;
+        }
+      }
+
+      function reset() {
+        emoji = "";
+        color = "default";
+        pinned = false;
+        remindAt = null;
+        repeat = "none";
+        detectedHint = null;
+        titleInput.value = "";
+        notesInput.value = "";
+        notesInput.style.height = "28px";
+        paintControls();
+      }
+
+      function show(open) {
+        showMenu(false);
+        showNavigation(false);
+        if (open && memoDetail.isOpen()) void memoDetail.close();
+        pane.classList.toggle("composing", open);
+        if (open) {
+          if (showDoneMemos) { showDoneMemos = false; renderMemos(); }
+          paintControls();
+          titleInput.focus();
+        } else {
+          emojiPicker.close(false);
+        }
+      }
+
+      async function submit() {
+        const title = titleInput.value.trim();
+        if (!title) {
+          titleInput.focus();
+          return;
+        }
+        const content = notesInput.value.trimEnd();
+        await bridge.upsertMemo({
+          title,
+          content,
+          emoji: emoji || undefined,
+          pinned,
+          color,
+          remindAt: Number.isFinite(remindAt) ? remindAt : null,
+          repeat: Number.isFinite(remindAt) ? repeat : "none",
+          source: "pet",
+        });
+        reset();
+        show(false);
+      }
+
+      titleInput.addEventListener("input", updateSmartHint);
+      titleInput.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
+        if (event.key === "Enter" && event.shiftKey) {
+          event.preventDefault();
+          notesInput.focus();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          void submit();
+        }
+      });
+
+      notesInput.addEventListener("input", autoGrowNotes);
+      notesInput.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
+        if (event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          void submit();
+        }
+      });
+
+      smartHintBtn.onclick = () => {
+        if (!detectedHint) return;
+        remindAt = detectedHint.ts;
+        repeat = "none";
+        paintControls();
+      };
+
+      emojiBtn.onclick = () => {
+        emojiPicker.open(emojiBtn, emoji, (picked) => {
+          emoji = picked;
+          paintControls();
+        });
+      };
+
+      pinBtn.onclick = () => {
+        pinned = !pinned;
+        paintControls();
+      };
+
+      remindBtn.onclick = () => {
+        reminderPicker.open({
+          remindAt,
+          repeat,
+          allowSnooze: false,
+          returnFocusTo: remindBtn,
+          onSave: ({ remindAt: nextTs, repeat: nextRepeat }) => {
+            remindAt = nextTs;
+            repeat = nextRepeat || "none";
+            paintControls();
+          },
+        });
+      };
+
+      $("btnAddMemo").onclick = () => { void submit(); };
+      $("cancelCompose").onclick = () => show(false);
+      $("btnMemoAdd").onclick = () => show(true);
+      $("btnQuickAdd").onclick = () => show(true);
+      paintControls();
+
+      return { show, submit, reset };
+    })();
+
+    function showComposer(open) { memoComposer.show(open); }
 `;

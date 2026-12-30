@@ -2,14 +2,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, ipcMain, screen } from "electron";
 import { memoStyle } from "./pet-board-memo-style.js";
-import { memoHeader, memoScript, memoPopoverStyle } from "./pet-board-memo.js";
+import { memoDetailMarkup, memoHeader, memoScript } from "./pet-board-memo.js";
+import { reminderMarkup, reminderScript, reminderStyle } from "./pet-board-reminder.js";
 import { calendarMarkup, calendarScript, calendarStyle } from "./pet-board-calendar.js";
 import { clockMarkup, clockScript, clockStyle } from "./pet-board-clock.js";
 import { DEFAULT_PET_BOARD_STATE } from "../shared/types.js";
 import type {
-  AssistantMessage,
   DesktopPetFocusTimerSnapshot,
   MemoNote,
+  PetBoardLayoutMode,
   PetBoardOptions,
   PetBoardState,
   PetBoardTab,
@@ -20,10 +21,44 @@ import type {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PET_BOARD_PRELOAD_PATH = path.resolve(__dirname, "./pet-board-preload.cjs");
 
+const PANEL_SIZES = {
+  compact: { width: 340, height: 280 },
+  standard: { width: 380, height: 440 },
+  wide: { width: 480, height: 580 },
+  overview: { width: 744, height: 620 },
+  timer: { width: 324, height: 388 },
+  schedule: { width: 384, height: 520 },
+} as const;
+
 function normalizeTransparency(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.max(0, Math.min(100, Math.round(value)))
     : fallback;
+}
+
+function normalizeFontScale(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const clamped = Math.max(0.8, Math.min(1.4, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+function normalizeBoardTitle(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim().slice(0, 32);
+  return trimmed || DEFAULT_PET_BOARD_STATE.boardTitle;
+}
+
+function normalizeBoardEmoji(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  return value.trim().slice(0, 8);
+}
+
+function normalizeLayoutMode(value: unknown, fallback: PetBoardLayoutMode): PetBoardLayoutMode {
+  return value === "sticky" || value === "overview" ? value : fallback;
+}
+
+function normalizeTab(value: unknown, fallback: PetBoardTab): PetBoardTab {
+  return value === "schedule" || value === "memos" || value === "timer" ? value : fallback;
 }
 
 export interface PersistedPetBoardLayout {
@@ -31,10 +66,20 @@ export interface PersistedPetBoardLayout {
   y?: number;
   width?: number;
   height?: number;
+  stickyWidth?: number;
+  stickyHeight?: number;
+  overviewWidth?: number;
+  overviewHeight?: number;
+  scheduleWidth?: number;
+  scheduleHeight?: number;
   pinned?: boolean;
   alwaysOnTop?: boolean;
   activeTab?: PetBoardTab;
   backgroundTransparency?: number;
+  fontScale?: number;
+  boardTitle?: string;
+  boardEmoji?: string;
+  layoutMode?: PetBoardLayoutMode;
   weatherCity?: string;
 }
 
@@ -45,8 +90,6 @@ export interface PetBoardSyncPayload {
   petName: string;
   memos: MemoNote[];
   scheduledTasks: ScheduledTask[];
-  assistantMessages: AssistantMessage[];
-  assistantBusy: boolean;
   focusTimer: DesktopPetFocusTimerSnapshot;
 }
 
@@ -58,43 +101,41 @@ const PET_BOARD_HTML = `<!doctype html>
   /* Never apply opacity to the window or its content. Tint exactly one layer. */
   body {
     color-scheme: dark;
-    --paper: 22 22 22;
-    --ink: 245 245 245;
+    --paper: 26 24 21;
+    --ink: 245 242 236;
     --paper-alpha: ${1 - DEFAULT_PET_BOARD_STATE.backgroundTransparency / 100};
     --bg: rgb(var(--paper) / var(--paper-alpha));
-    --line: rgb(var(--ink) / min(.09, calc(.22 * var(--paper-alpha))));
-    --line-strong: rgb(var(--ink) / min(.18, calc(.4 * var(--paper-alpha))));
+    --line: rgb(var(--ink) / min(.1, calc(.24 * var(--paper-alpha))));
+    --line-strong: rgb(var(--ink) / min(.2, calc(.42 * var(--paper-alpha))));
     --surface-hover: rgb(var(--ink) / .1);
-    --input: rgb(var(--paper) / calc(.32 * var(--paper-alpha)));
+    --input: rgb(var(--paper) / calc(.36 * var(--paper-alpha)));
     --popover: rgb(var(--paper) / .96);
-    --text: #f5f5f5;
-    --secondary: #e3e3e3;
-    --muted: #d1d1d1;
-    --faint: #c5c5c5;
+    --text: #f5f2eb;
+    --secondary: #e2ddd4;
+    --muted: #c8c2b7;
+    --faint: #ada79c;
     --accent: #ff9700;
     --check-ink: #241805;
     --warning: #ffd078;
-    --danger: #ff9494;
+    --danger: #ff7a74;
     --danger-soft: rgb(255 110 110 / .16);
     --halo-ink: 0 0 0;
     --halo: 0 1px 3px rgb(var(--halo-ink) / calc(1 - var(--paper-alpha))),
             0 0 1px rgb(var(--halo-ink) / calc(1 - var(--paper-alpha)));
-    --ring-shadow: rgb(0 0 0 / .65);
   }
   body[data-light="true"] {
     color-scheme: light;
-    --paper: 250 250 248;
-    --ink: 30 30 30;
-    --text: #191919;
-    --secondary: #303030;
-    --muted: #424242;
-    --faint: #535353;
-    --accent: #a95700;
+    --paper: 252 249 240;
+    --ink: 28 26 23;
+    --text: #1c1a17;
+    --secondary: #34312c;
+    --muted: #58544c;
+    --faint: #757067;
+    --accent: #b45a00;
     --check-ink: #fff;
-    --warning: #884500;
-    --danger: #b12028;
+    --warning: #8a4700;
+    --danger: #b7222b;
     --halo-ink: 255 255 255;
-    --ring-shadow: rgb(255 255 255 / .85);
   }
 
   * { box-sizing: border-box; }
@@ -109,7 +150,7 @@ const PET_BOARD_HTML = `<!doctype html>
     -webkit-font-smoothing: antialiased;
   }
   button, input, textarea, select { font: inherit; text-shadow: inherit; }
-  .toolbar, .body, .pane, .scroll, .memo-row, .memo-compose, .chat-list, .chat-compose, .timer-pane {
+  .toolbar, .body, .pane, .scroll, .memo-row, .timer-pane {
     background: transparent;
   }
   button { color: inherit; }
@@ -127,7 +168,7 @@ const PET_BOARD_HTML = `<!doctype html>
     overflow: hidden;
     background: var(--bg);
     box-shadow: inset 0 0 0 1px var(--line-strong);
-    border-radius: 8px;
+    border-radius: 10px;
     text-shadow: var(--halo);
   }
   .toolbar {
@@ -135,7 +176,7 @@ const PET_BOARD_HTML = `<!doctype html>
     height: 40px;
     display: flex;
     align-items: center;
-    gap: 15px;
+    gap: 10px;
     padding: 0 10px 0 14px;
     border-bottom: 1px solid var(--line);
     -webkit-app-region: drag;
@@ -145,7 +186,7 @@ const PET_BOARD_HTML = `<!doctype html>
     display: flex;
     align-items: stretch;
     align-self: stretch;
-    gap: 15px;
+    gap: 14px;
     min-width: 0;
     -webkit-app-region: no-drag;
   }
@@ -156,7 +197,7 @@ const PET_BOARD_HTML = `<!doctype html>
     background: transparent;
     color: var(--muted);
     cursor: pointer;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 550;
     white-space: nowrap;
   }
@@ -168,6 +209,7 @@ const PET_BOARD_HTML = `<!doctype html>
     height: 2px;
     content: "";
     background: transparent;
+    border-radius: 2px;
   }
   .tab:hover { color: var(--secondary); }
   .tab.active { color: var(--text); }
@@ -175,16 +217,30 @@ const PET_BOARD_HTML = `<!doctype html>
   .toolbar-actions {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     margin-left: auto;
     -webkit-app-region: no-drag;
   }
+  .toolbar-main-btn {
+    height: 23px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 99px;
+    background: rgb(255 151 0 / .14);
+    color: var(--accent);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 550;
+    white-space: nowrap;
+    text-shadow: none;
+  }
+  .toolbar-main-btn:hover { background: rgb(255 151 0 / .24); }
   .tool-button {
     width: 26px;
     height: 26px;
     padding: 0;
     border: 0;
-    border-radius: 5px;
+    border-radius: 6px;
     background: transparent;
     color: var(--muted);
     cursor: pointer;
@@ -193,27 +249,29 @@ const PET_BOARD_HTML = `<!doctype html>
   }
   .tool-button:hover { background: var(--surface-hover); color: var(--text); }
   .tool-button.close:hover { background: var(--danger-soft); color: var(--danger); }
+
+  /* Polished macOS-style #moreMenu */
   .more-menu {
     position: absolute;
-    z-index: 10;
-    top: 36px;
-    max-height: calc(100% - 52px);
-    overflow: auto;
+    z-index: 30;
+    top: 42px;
     right: 12px;
-    width: 178px;
-    padding: 4px;
+    width: 216px;
+    max-height: calc(100% - 54px);
+    overflow-y: auto;
+    padding: 6px;
     -webkit-app-region: no-drag;
     text-shadow: none;
     border: 1px solid var(--line-strong);
-    border-radius: 7px;
+    border-radius: 10px;
     background: var(--popover);
-    box-shadow: 0 6px 20px rgb(0 0 0 / .16);
+    box-shadow: 0 12px 30px rgb(0 0 0 / .28);
   }
   .hidden { display: none !important; }
   .transparency-control {
     display: grid;
     grid-template-columns: 1fr auto;
-    padding: 4px 9px 3px;
+    padding: 4px 8px 5px;
     gap: 5px;
     font-size: 12px;
     color: var(--text);
@@ -226,13 +284,57 @@ const PET_BOARD_HTML = `<!doctype html>
     accent-color: var(--accent);
     cursor: pointer;
   }
-  .menu-item {
-    display: block;
-    width: 100%;
-    height: 25px;
-    padding: 0 9px;
+  .menu-control-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--secondary);
+  }
+  .menu-segmented {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    overflow: hidden;
+    background: rgb(var(--ink) / .04);
+  }
+  .menu-seg-btn {
+    height: 22px;
+    padding: 0 7px;
     border: 0;
-    border-radius: 4px;
+    border-right: 1px solid var(--line);
+    background: transparent;
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .menu-seg-btn:last-child { border-right: 0; }
+  .menu-seg-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .menu-seg-btn[aria-pressed="true"] {
+    background: rgb(255 151 0 / .18);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .menu-divider {
+    height: 1px;
+    margin: 5px 4px;
+    background: var(--line);
+  }
+  .menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    height: 27px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 5px;
     background: transparent;
     color: var(--secondary);
     cursor: pointer;
@@ -240,6 +342,24 @@ const PET_BOARD_HTML = `<!doctype html>
     text-align: left;
   }
   .menu-item:hover { background: var(--surface-hover); color: var(--text); }
+  .menu-item[hidden] { display: none; }
+  .menu-item-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .menu-check {
+    display: inline-block;
+    width: 12px;
+    text-align: center;
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 11px;
+  }
+  .menu-item kbd {
+    font: 10.5px/1 -apple-system, sans-serif;
+    color: var(--muted);
+    padding: 2px 4px;
+    border-radius: 4px;
+    background: rgb(var(--ink) / .07);
+  }
+  .menu-ext { color: var(--muted); font-size: 11px; }
 
   .body { flex: 1; min-height: 0; overflow: hidden; }
   .pane {
@@ -261,6 +381,7 @@ const PET_BOARD_HTML = `<!doctype html>
   .scroll::-webkit-scrollbar { width: 6px; }
   .scroll::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 99px; }
 
+  /* Schedule pane */
   .filter-bar {
     display: flex;
     align-items: center;
@@ -277,10 +398,10 @@ const PET_BOARD_HTML = `<!doctype html>
     background: transparent;
     color: var(--muted);
     cursor: pointer;
-    font-size: 11px;
+    font-size: 11.5px;
   }
   .filter:hover { color: var(--secondary); }
-  .filter.active { color: var(--text); }
+  .filter.active { color: var(--text); font-weight: 600; }
   .schedule-list { padding: 2px 15px 18px; }
   .schedule-group { margin-top: 12px; }
   .group-title {
@@ -288,7 +409,7 @@ const PET_BOARD_HTML = `<!doctype html>
     display: flex;
     align-items: center;
     color: var(--muted);
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 650;
   }
   .schedule-row {
@@ -318,48 +439,47 @@ const PET_BOARD_HTML = `<!doctype html>
     margin-top: 2px;
     overflow: hidden;
     color: var(--muted);
-    font-size: 10px;
+    font-size: 10.5px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .schedule-source {
     color: var(--muted);
-    font-size: 10px;
+    font-size: 10.5px;
     white-space: nowrap;
   }
   .schedule-source.wechat { color: var(--secondary); }
   .schedule-source.assistant { color: var(--accent); }
 
-  /* In memo mode only the individual panels carry colour. Keep all the
-     chrome out of the flow so that hovering never moves a task. */
+  /* Memo mode: individual glass panels carry the tinted background. */
   .shell[data-tab="memos"] { background: transparent; box-shadow: none; text-shadow: none; }
   .shell[data-tab="memos"] .toolbar {
     display: none;
     position: absolute;
-    z-index: 9;
-    left: 14px;
-    top: 47px;
-    width: min(328px, calc(100% - 28px));
+    z-index: 15;
+    left: 12px;
+    top: 46px;
+    width: min(328px, calc(100% - 24px));
     padding: 0 6px 0 12px;
     background: var(--popover);
-    border-radius: 7px;
-    box-shadow: 0 3px 12px #0003;
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / .28);
     -webkit-app-region: no-drag;
+    text-shadow: none;
   }
   .shell[data-tab="memos"].navigating .toolbar { display: flex; }
-  .shell[data-tab="memos"] .more-menu { top: 47px; }
+  .shell[data-tab="memos"] .more-menu { top: 46px; }
   .glass-panel {
     overflow: hidden;
     min-height: 0;
     min-width: 0;
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--bg);
-    box-shadow: inset 0 0 0 1px rgb(var(--ink) / min(.09, calc(.36 * var(--paper-alpha))));
+    box-shadow: inset 0 0 0 1px rgb(var(--ink) / min(.11, calc(.38 * var(--paper-alpha))));
   }
   #boardClock, #boardCalendar { display: none; }
   #paneMemos { position: relative; }
-  #paneMemos:not(.composing) :is(.memo-compose, .custom-date) { display: none; }
-  #paneMemos.composing .memo-compose { background: var(--popover); }
   #btnCalendar { margin-left: auto; color: var(--accent); }
   .shell[data-tab="schedule"].calendar-open .body { display: flex; flex-direction: column; }
   .shell[data-tab="schedule"].calendar-open #paneSchedule { flex: none; height: auto; }
@@ -367,218 +487,254 @@ const PET_BOARD_HTML = `<!doctype html>
   .shell[data-tab="schedule"].calendar-open #boardCalendar {
     display: block; flex: 1; background: transparent; box-shadow: none; border-radius: 0;
   }
-  @media (min-width: 640px) and (min-height: 470px) {
-    .shell[data-tab="memos"] .body {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-template-rows: 245px minmax(0, 1fr);
-      gap: 2px;
-    }
-    .shell[data-tab="memos"] #boardClock { display: block; }
-    .shell[data-tab="memos"] #boardCalendar { display: block; grid-column: 1 / -1; }
+
+  /* Explicit overview layout controlled ONLY by layoutMode (never forced by window size). */
+  .shell[data-tab="memos"][data-layout="overview"] .body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: 245px minmax(0, 1fr);
+    gap: 5px;
   }
+  .shell[data-tab="memos"][data-layout="overview"] #boardClock { display: flex; }
+  .shell[data-tab="memos"][data-layout="overview"] #boardCalendar { display: block; grid-column: 1 / -1; }
+
   ${memoStyle}
-  ${memoPopoverStyle}
+  ${reminderStyle}
   ${clockStyle}
   ${calendarStyle}
 
-  .memo-compose {
+  /* Apple Watch / macOS Clock Minimal Timer Tab */
+  #paneTimer button, #paneTimer input { text-shadow: none; }
+  .timer-pane {
+    height: 100%;
+    padding: 12px 18px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow-y: auto;
+    -webkit-app-region: no-drag;
+  }
+  .timer-view {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .timer-view[hidden] { display: none !important; }
+
+  .timer-ring-row {
     display: flex;
     align-items: center;
-    gap: 7px;
-    min-height: 42px;
-    padding: 6px 16px 8px;
-    border-top: 1px solid var(--line);
+    justify-content: center;
+    gap: 12px;
+  }
+  .timer-ring-wrap {
+    position: relative;
+    width: 192px;
+    height: 192px;
+    display: grid;
+    place-items: center;
     flex-shrink: 0;
   }
-  .memo-input {
-    min-width: 0;
-    flex: 1;
-    height: 28px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    font-size: 13px;
-  }
-  .memo-input::placeholder { color: var(--muted); }
-  .memo-input:focus { outline: none; }
-  .remind-select {
-    width: 75px;
-    height: 26px;
-    padding: 0 2px;
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    font-size: 10px;
-  }
-  .memo-save {
-    width: 25px;
-    height: 25px;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--secondary);
-    cursor: pointer;
-    font-size: 14px;
-  }
-  .memo-save:hover { background: var(--surface-hover); color: var(--accent); }
-  .custom-date {
-    display: none;
+  .timer-ring-svg {
     position: absolute;
-    right: 45px;
-    bottom: 45px;
-    z-index: 5;
-    height: 28px;
-    padding: 0 5px;
-    border: 1px solid var(--line-strong);
-    border-radius: 5px;
-    background: var(--popover);
-    color: var(--secondary);
-    font-size: 11px;
+    inset: 0;
+    width: 192px;
+    height: 192px;
+    overflow: visible;
   }
-  .custom-date.show { display: block; }
-  .chat-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 14px;
-    scrollbar-width: thin;
-    scrollbar-color: var(--line-strong) transparent;
+  .timer-ring-track {
+    fill: none;
+    stroke: rgb(var(--ink) / .13);
+    stroke-width: 6;
   }
-  .chat-list::-webkit-scrollbar { width: 6px; }
-  .chat-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 99px; }
-  .message {
-    max-width: 88%;
-    margin-bottom: 16px;
-    color: var(--secondary);
-    font-size: 12px;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+  .timer-ring-progress {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 6;
+    stroke-linecap: round;
+    transform: rotate(-90deg);
+    transform-origin: 96px 96px;
+    transition: stroke-dashoffset 260ms linear, stroke 350ms ease, opacity 200ms ease;
   }
-  .message.user {
-    margin-left: auto;
-    padding: 7px 9px;
-    border-left: 2px solid var(--accent);
-    color: var(--text);
+  .timer-ring-progress.urgent { stroke: #ff5a5f; }
+  .timer-ring-progress.paused { opacity: .52; }
+  .timer-ring-idle {
+    fill: none;
+    stroke: rgb(255 151 0 / .42);
+    stroke-width: 6;
+    stroke-linecap: round;
+    transform: rotate(-90deg);
+    transform-origin: 96px 96px;
   }
-  .message.assistant { padding-left: 9px; border-left: 1px solid var(--line-strong); }
-  .message.system {
-    max-width: 100%;
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    color: var(--muted);
-    font-size: 10.5px;
-  }
-  .message-actions { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
-  .message-action { color: var(--muted); font-size: 10px; }
-  .chat-compose {
+  .timer-ring-inner {
+    position: relative;
+    z-index: 1;
     display: flex;
-    align-items: flex-end;
-    gap: 7px;
-    padding: 9px 12px 11px;
-    border-top: 1px solid var(--line);
-    flex-shrink: 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    max-width: 156px;
+    text-align: center;
+    gap: 4px;
   }
-  .chat-input {
-    min-width: 0;
-    min-height: 29px;
-    max-height: 96px;
-    flex: 1;
-    padding: 6px 8px;
-    resize: none;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: var(--input);
+  .timer-digits {
     color: var(--text);
-    font-size: 11.5px;
-    line-height: 1.45;
-  }
-  .chat-input:focus { border-color: var(--accent); outline: none; }
-  .chat-input::placeholder { color: var(--muted); }
-  .send {
-    height: 25px;
-    padding: 0 9px;
-    border: 1px solid var(--line-strong);
-    border-radius: 5px;
-    background: transparent;
-    color: var(--secondary);
-    cursor: pointer;
-    font-size: 10.5px;
-  }
-  .send:hover { border-color: var(--accent); color: var(--accent); }
-  .send.busy { border-color: var(--warning); color: var(--warning); }
-
-  .timer-pane { padding: 24px 15px 15px; overflow-y: auto; }
-  .timer-value {
-    color: var(--text);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 54px;
-    font-weight: 500;
-    letter-spacing: -0.07em;
-    line-height: 1;
+    font-family: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif;
+    font-size: 40px;
+    font-weight: 300;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
     font-variant-numeric: tabular-nums;
   }
+  .timer-digits.long { font-size: 32px; }
   .timer-label {
-    min-height: 18px;
-    margin-top: 8px;
-    color: var(--muted);
-    font-size: 11px;
+    max-width: 146px;
+    color: var(--secondary);
+    font-size: 12px;
+    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .timer-status {
-    margin-top: 4px;
-    color: var(--faint);
-    font-size: 10px;
-  }
-  .timer-rule { height: 1px; margin: 22px 0 15px; background: var(--line); }
-  .timer-caption { color: var(--muted); font-size: 10px; }
-  .timer-presets { display: flex; gap: 6px; margin-top: 8px; }
-  .timer-preset {
-    height: 30px;
-    flex: 1;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: transparent;
-    color: var(--secondary);
-    cursor: pointer;
-    font-size: 10px;
-  }
-  .timer-preset:hover { border-color: var(--accent); color: var(--accent); }
-  .timer-form { display: grid; grid-template-columns: 76px 1fr auto; gap: 6px; margin-top: 8px; }
-  .timer-field {
-    min-width: 0;
-    height: 30px;
-    padding: 0 7px;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: var(--input);
-    color: var(--secondary);
-    font-size: 10.5px;
-  }
-  .timer-field:focus { border-color: var(--accent); outline: none; }
-  .timer-start, .timer-cancel {
-    height: 30px;
-    padding: 0 9px;
-    border: 1px solid var(--line-strong);
-    border-radius: 5px;
-    background: transparent;
-    color: var(--secondary);
-    cursor: pointer;
-    font-size: 10.5px;
+  .timer-label:empty { display: none; }
+  .timer-eta-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 9px;
+    border-radius: 99px;
+    background: rgb(var(--ink) / .08);
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .timer-start:hover { border-color: var(--accent); color: var(--accent); }
-  .timer-cancel:hover { border-color: var(--danger); color: var(--danger); }
+  .timer-eta-pill.paused {
+    background: rgb(255 151 0 / .16);
+    color: var(--accent);
+  }
+  .timer-idle-sub {
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .timer-step-btn {
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: rgb(var(--ink) / .05);
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 550;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .timer-step-btn:hover { border-color: var(--accent); color: var(--accent); background: rgb(255 151 0 / .12); }
+
+  .timer-presets {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .timer-preset {
+    height: 29px;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 99px;
+    background: transparent;
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .timer-preset:hover { border-color: var(--accent); color: var(--text); }
+  .timer-preset[aria-pressed="true"] {
+    background: rgb(255 151 0 / .18);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .timer-title-input {
+    width: 100%;
+    height: 32px;
+    padding: 0 11px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: rgb(var(--ink) / .06);
+    color: var(--text);
+    font-size: 12.5px;
+    text-align: center;
+  }
+  .timer-title-input:focus { border-color: var(--accent); outline: none; }
+  .timer-title-input::placeholder { color: var(--muted); }
+
+  .timer-primary-btn {
+    width: 100%;
+    height: 35px;
+    border: 0;
+    border-radius: 99px;
+    background: var(--accent);
+    color: var(--check-ink);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .timer-primary-btn:hover { filter: brightness(1.07); }
+
+  .timer-run-controls {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1.35fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .timer-ctrl-btn {
+    height: 36px;
+    border-radius: 99px;
+    border: 1px solid var(--line-strong);
+    background: rgb(var(--ink) / .06);
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 550;
+  }
+  .timer-ctrl-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .timer-ctrl-btn.ghost { background: transparent; color: var(--muted); }
+  .timer-ctrl-btn.ghost:hover { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+  .timer-ctrl-btn.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--check-ink);
+    font-weight: 650;
+  }
+  .timer-ctrl-btn.primary:hover { filter: brightness(1.07); color: var(--check-ink); }
+
+  /* Subtle bottom-right resize grip */
+  .resize-grip {
+    position: fixed;
+    right: 4px;
+    bottom: 4px;
+    width: 12px;
+    height: 12px;
+    pointer-events: none;
+    z-index: 40;
+    color: var(--muted);
+    opacity: 0;
+    transition: opacity 160ms ease;
+  }
+  .shell:hover .resize-grip { opacity: .42; }
+
   .empty {
     padding: 20px 10px;
     color: var(--muted);
-    font-size: 11px;
+    font-size: 11.5px;
     text-align: center;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -587,111 +743,170 @@ const PET_BOARD_HTML = `<!doctype html>
 </style>
 </head>
 <body>
-  <div class="shell">
+  <div class="shell" data-tab="memos" data-layout="sticky">
     <header class="toolbar">
       <nav class="tabs" aria-label="桌宠工具">
-        <button class="tab active" data-tab="schedule">日程</button>
-        <button class="tab" data-tab="memos">便签 <span id="memoCount"></span></button>
-        <button class="tab" data-tab="assistant">对话</button>
-        <button class="tab" data-tab="timer">计时</button>
+        <button type="button" class="tab" data-tab="schedule">日程</button>
+        <button type="button" class="tab active" data-tab="memos">便签 <span id="memoCount"></span></button>
+        <button type="button" class="tab" data-tab="timer">计时</button>
       </nav>
       <div class="toolbar-actions">
-        <button class="tool-button" id="btnMore" title="更多" aria-controls="moreMenu" aria-expanded="false">…</button>
-        <button class="tool-button close" id="btnClose" title="收起">×</button>
+        <button type="button" class="toolbar-main-btn" id="btnToolbarMain" title="前往主工作台与个人助手对话">主工作台</button>
+        <button type="button" class="tool-button" id="btnMore" title="更多" aria-controls="moreMenu" aria-expanded="false">…</button>
+        <button type="button" class="tool-button close" id="btnClose" title="收起">×</button>
       </div>
     </header>
+
     <div class="more-menu hidden" id="moreMenu">
       <div class="transparency-control">
         <label for="transparency">背景透明度</label>
         <output id="transparencyValue" for="transparency"></output>
         <input id="transparency" type="range" min="0" max="100" step="1" />
       </div>
-      <button class="menu-item" id="btnCompose">新建便签　⌘N</button>
-      <button class="menu-item" id="btnLayout">展开桌面看板</button>
-      <button class="menu-item" id="btnPin">固定到桌面</button>
-      <button class="menu-item" id="btnTop">保持置顶</button>
-      <button class="menu-item" id="btnMain">打开主窗口</button>
+      <div class="menu-control-row">
+        <span>字号缩放</span>
+        <div class="menu-segmented" role="group" aria-label="字号缩放">
+          <button type="button" class="menu-seg-btn" id="btnZoomOut" title="缩小字号 (⌘-)">A-</button>
+          <button type="button" class="menu-seg-btn" id="btnZoomReset" title="重置字号 (⌘0)">100%</button>
+          <button type="button" class="menu-seg-btn" id="btnZoomIn" title="放大字号 (⌘+)">A+</button>
+        </div>
+      </div>
+      <div class="menu-divider"></div>
+      <div class="menu-control-row" id="sizeControlRow">
+        <span>窗口尺寸</span>
+        <div class="menu-segmented" role="group" aria-label="窗口尺寸">
+          <button type="button" class="menu-seg-btn" data-panel-size="compact">紧凑</button>
+          <button type="button" class="menu-seg-btn" data-panel-size="standard">标准</button>
+          <button type="button" class="menu-seg-btn" data-panel-size="wide">宽大</button>
+        </div>
+      </div>
+      <button type="button" class="menu-item" id="btnCompose"><span>新建便签</span><kbd>⌘N</kbd></button>
+      <button type="button" class="menu-item" id="btnLayout"><span id="btnLayoutLabel">展开桌面看板</span></button>
+      <div class="menu-divider"></div>
+      <button type="button" class="menu-item" id="btnPin">
+        <span class="menu-item-left"><span class="menu-check" id="pinCheck"></span><span>固定到桌面</span></span>
+      </button>
+      <button type="button" class="menu-item" id="btnTop">
+        <span class="menu-item-left"><span class="menu-check" id="topCheck"></span><span>保持置顶</span></span>
+      </button>
+      <div class="menu-divider"></div>
+      <button type="button" class="menu-item" id="btnMain">
+        <span>返回主工作台对话</span><span class="menu-ext">↗</span>
+      </button>
     </div>
 
     <main class="body">
-      <section class="pane active" id="paneSchedule">
+      <section class="pane" id="paneSchedule">
         <div class="filter-bar">
-          <button class="filter active" data-schedule-filter="all">全部</button>
-          <button class="filter" data-schedule-filter="wechat">微信</button>
-          <button class="filter" data-schedule-filter="assistant">个人助手</button>
-          <button class="filter" id="btnCalendar" aria-pressed="false">月历</button>
+          <button type="button" class="filter active" data-schedule-filter="all">全部</button>
+          <button type="button" class="filter" data-schedule-filter="wechat">微信</button>
+          <button type="button" class="filter" data-schedule-filter="assistant">个人助手</button>
+          <button type="button" class="filter" id="btnCalendar" aria-pressed="false">月历</button>
         </div>
         <div class="scroll schedule-list" id="scheduleList"></div>
       </section>
 
-      <section class="pane glass-panel" id="paneMemos">
+      <section class="pane active glass-panel" id="paneMemos">
         ${memoHeader}
         <div class="scroll memo-list" id="memoList"></div>
+        <button type="button" class="memo-quick-add" id="btnQuickAdd">
+          <span>+ 新建便签…</span><kbd>⌘N</kbd>
+        </button>
         <div class="memo-compose">
-          <button class="memo-save" id="cancelCompose" aria-label="取消新建">×</button>
-          <input class="memo-input" id="memoTitleInput" placeholder="写一条便签…" autocomplete="off" />
-          <select class="remind-select" id="remindSelect" aria-label="提醒时间">
-            <option value="none">不提醒</option>
-            <option value="15m">15 分钟</option>
-            <option value="1h">1 小时</option>
-            <option value="tonight">今晚 20:00</option>
-            <option value="tomorrow">明早 09:00</option>
-            <option value="custom">自定义</option>
-          </select>
-          <button class="memo-save" id="btnAddMemo" title="保存">↵</button>
+          <div class="compose-title-row">
+            <button type="button" class="compose-emoji-btn" id="btnComposeEmoji" aria-label="选择便签图标" title="选择图标"></button>
+            <input class="memo-input" id="memoTitleInput" placeholder="写一条便签…" autocomplete="off" />
+            <button type="button" class="compose-close" id="cancelCompose" aria-label="取消新建">×</button>
+          </div>
+          <button type="button" class="compose-smart-hint" id="composeSmartHint" hidden></button>
+          <textarea class="memo-notes-input" id="memoContentInput" rows="1" placeholder="补充详情或长正文…（Shift+Enter 换行，Enter 保存）"></textarea>
+          <div class="compose-bar">
+            <button type="button" class="compose-chip" id="btnComposeRemind">🔔 提醒</button>
+            <div class="color-dots" id="composeColors"></div>
+            <button type="button" class="compose-chip" id="btnComposePin" aria-pressed="false" title="置顶便签">↑ 置顶</button>
+            <button type="button" class="compose-submit" id="btnAddMemo">添加</button>
+          </div>
         </div>
-        <input class="custom-date" type="datetime-local" id="customDtInput" aria-label="自定义提醒时间" />
+        ${memoDetailMarkup}
       </section>
 
       ${clockMarkup}
       <section id="boardCalendar" class="glass-panel" aria-label="日历">${calendarMarkup}</section>
 
-      <section class="pane" id="paneAssistant">
-        <div class="chat-list" id="chatList"></div>
-        <div class="chat-compose">
-          <textarea class="chat-input" id="chatInput" rows="1" placeholder="发消息…" aria-label="给个人助手发消息"></textarea>
-          <button class="send" id="btnSendChat">发送</button>
-        </div>
-      </section>
-
       <section class="pane" id="paneTimer">
         <div class="timer-pane">
-          <div class="timer-value" id="timerTime">00:00</div>
-          <div class="timer-label" id="timerLabel"></div>
-          <div class="timer-status" id="timerStatus">未开始</div>
-          <div class="timer-rule"></div>
-          <div class="timer-caption">快速开始</div>
-          <div class="timer-presets">
-            <button class="timer-preset" data-min="15">15 分钟</button>
-            <button class="timer-preset" data-min="25">25 分钟</button>
-            <button class="timer-preset" data-min="45">45 分钟</button>
-            <button class="timer-preset" data-min="60">60 分钟</button>
+          <div id="timerRunningView" class="timer-view" hidden>
+            <div class="timer-ring-wrap">
+              <svg class="timer-ring-svg" viewBox="0 0 192 192" aria-hidden="true">
+                <circle class="timer-ring-track" cx="96" cy="96" r="84" />
+                <circle class="timer-ring-progress" id="timerRingProgress" cx="96" cy="96" r="84" stroke-dasharray="527.79" stroke-dashoffset="0" />
+              </svg>
+              <div class="timer-ring-inner">
+                <div class="timer-digits" id="timerTime">25:00</div>
+                <div class="timer-label" id="timerLabel"></div>
+                <div class="timer-eta-pill" id="timerEtaPill"></div>
+              </div>
+            </div>
+            <div class="timer-run-controls">
+              <button type="button" class="timer-ctrl-btn ghost" id="btnCancelTimer">取消</button>
+              <button type="button" class="timer-ctrl-btn primary" id="btnPauseTimer">暂停</button>
+              <button type="button" class="timer-ctrl-btn" id="btnExtendTimer">+5m</button>
+            </div>
           </div>
-          <div class="timer-form">
-            <input class="timer-field" type="number" min="1" max="240" value="25" id="customMinInput" aria-label="分钟数" />
-            <input class="timer-field" type="text" id="customTimerLabel" placeholder="名称" aria-label="计时名称" />
-            <button class="timer-start" id="btnStartCustomTimer">开始</button>
+
+          <div id="timerIdleView" class="timer-view">
+            <div class="timer-ring-row">
+              <button type="button" class="timer-step-btn" id="btnTimerMinus" aria-label="减少 5 分钟">−5</button>
+              <div class="timer-ring-wrap">
+                <svg class="timer-ring-svg" viewBox="0 0 192 192" aria-hidden="true">
+                  <circle class="timer-ring-track" cx="96" cy="96" r="84" />
+                  <circle class="timer-ring-idle" id="timerRingIdle" cx="96" cy="96" r="84" stroke-dasharray="527.79" stroke-dashoffset="0" />
+                </svg>
+                <div class="timer-ring-inner">
+                  <div class="timer-digits" id="timerPreviewTime">25:00</div>
+                  <div class="timer-idle-sub">专注时长</div>
+                </div>
+              </div>
+              <button type="button" class="timer-step-btn" id="btnTimerPlus" aria-label="增加 5 分钟">+5</button>
+            </div>
+            <div class="timer-presets" id="timerPresets" role="group" aria-label="快捷时长">
+              <button type="button" class="timer-preset" data-min="5" aria-pressed="false">5m</button>
+              <button type="button" class="timer-preset" data-min="15" aria-pressed="false">15m</button>
+              <button type="button" class="timer-preset" data-min="25" aria-pressed="true">25m</button>
+              <button type="button" class="timer-preset" data-min="45" aria-pressed="false">45m</button>
+              <button type="button" class="timer-preset" data-min="60" aria-pressed="false">60m</button>
+            </div>
+            <input class="timer-title-input" type="text" id="customTimerLabel" maxlength="40" placeholder="专注内容（可选，回车开始）" aria-label="专注内容" autocomplete="off" />
+            <button type="button" class="timer-primary-btn" id="btnStartCustomTimer">开始专注</button>
           </div>
-          <button class="timer-cancel" id="btnCancelTimer" style="display:none; margin-top:8px;">结束计时</button>
         </div>
       </section>
     </main>
+
+    <svg class="resize-grip" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+      <path d="M10.5 3.5 3.5 10.5M10.5 7 7 10.5M10.5 10.5h0"/>
+    </svg>
   </div>
+
+  ${reminderMarkup}
 
   <script>
     const bridge = window.petBoardBridge;
     let payload = null;
-    let selectedRemind = "none";
     let scheduleFilter = "all";
     let showDoneMemos = false;
+    let currentFontScale = 1;
+    let selectedTimerMinutes = 25;
     const $ = (id) => document.getElementById(id);
+    const shell = document.querySelector(".shell");
 
     function escapeHtml(value) {
       return String(value || "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
     function fmtTime(ts) {
@@ -708,9 +923,26 @@ const PET_BOARD_HTML = `<!doctype html>
     function fmtDue(ts) {
       if (!ts) return "";
       const date = new Date(ts);
-      const now = new Date();
-      const sameDay = date.toDateString() === now.toDateString();
-      return sameDay ? "今天 " + fmtTime(ts) : fmtDate(ts) + " " + fmtTime(ts);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const tomorrow = new Date(today);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const dStart = new Date(date);
+      dStart.setHours(0, 0, 0, 0);
+      if (dStart.getTime() === today.getTime()) return "今天 " + fmtTime(ts);
+      if (dStart.getTime() === tomorrow.getTime()) return "明天 " + fmtTime(ts);
+      return fmtDate(ts) + " " + fmtTime(ts);
+    }
+
+    function fmtDurationMs(ms) {
+      const totalSec = Math.max(0, Math.ceil(ms / 1000));
+      const hours = Math.floor(totalSec / 3600);
+      const mins = Math.floor((totalSec % 3600) / 60);
+      const secs = totalSec % 60;
+      if (hours > 0) {
+        return hours + ":" + String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+      }
+      return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
     }
 
     function dayGroup(ts) {
@@ -731,21 +963,47 @@ const PET_BOARD_HTML = `<!doctype html>
       return task.targetThreadId === "__assistant__" ? "assistant" : "wechat";
     }
 
-    const shell = document.querySelector('.shell');
+    function showNavigation(open) {
+      shell.classList.toggle("navigating", open);
+      const navBtn = $("btnMemoNav");
+      if (navBtn) navBtn.setAttribute("aria-expanded", String(open));
+    }
+
+    function showMenu(open) {
+      $("moreMenu").classList.toggle("hidden", !open);
+      $("btnMore").setAttribute("aria-expanded", String(open));
+      const memoSettings = $("btnMemoSettings");
+      if (memoSettings) memoSettings.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      showNavigation(false);
+      const memo = shell.dataset.tab === "memos";
+      const isOverview = shell.dataset.layout === "overview";
+      if (memo && isOverview) {
+        $("moreMenu").style.right = Math.max(12, innerWidth - $("paneMemos").offsetWidth + 10) + "px";
+      } else {
+        $("moreMenu").style.right = "12px";
+      }
+      $("btnCompose").hidden = !memo;
+      $("btnLayout").hidden = !memo;
+      $("sizeControlRow").hidden = !memo;
+      $("btnLayoutLabel").textContent = isOverview ? "收起为便签" : "展开桌面看板";
+    }
+
     function switchTab(tab) {
-      if (tab !== shell.dataset.tab) {
+      const normalized = tab === "schedule" || tab === "memos" || tab === "timer" ? tab : "memos";
+      if (normalized !== shell.dataset.tab) {
         showMenu(false);
         showNavigation(false);
-        shell.dataset.tab = tab;
+        if (typeof memoDetail !== "undefined" && memoDetail.isOpen()) void memoDetail.close();
+        if (typeof reminderPicker !== "undefined" && reminderPicker.isOpen()) reminderPicker.close(false);
+        shell.dataset.tab = normalized;
       }
-      document.querySelectorAll(".tab").forEach((button) => button.classList.toggle("active", button.dataset.tab === tab));
-      $("paneSchedule").classList.toggle("active", tab === "schedule");
-      $("paneMemos").classList.toggle("active", tab === "memos");
-      $("paneAssistant").classList.toggle("active", tab === "assistant");
-      $("paneTimer").classList.toggle("active", tab === "timer");
-      if (tab === "assistant") {
-        requestAnimationFrame(() => { $("chatList").scrollTop = $("chatList").scrollHeight; });
-      }
+      document.querySelectorAll(".tab").forEach((button) => {
+        button.classList.toggle("active", button.dataset.tab === normalized);
+      });
+      $("paneSchedule").classList.toggle("active", normalized === "schedule");
+      $("paneMemos").classList.toggle("active", normalized === "memos");
+      $("paneTimer").classList.toggle("active", normalized === "timer");
     }
 
     function renderSchedule() {
@@ -782,41 +1040,131 @@ const PET_BOARD_HTML = `<!doctype html>
       list.innerHTML = html;
     }
 
+    ${reminderScript}
     ${memoScript}
     ${calendarScript}
     ${clockScript}
 
-    function renderAssistant() {
-      const list = $("chatList");
-      const messages = ((payload && payload.assistantMessages) || []).slice(-40);
-      const busy = Boolean(payload && payload.assistantBusy);
-      const send = $("btnSendChat");
-      send.textContent = busy ? "停止" : "发送";
-      send.classList.toggle("busy", busy);
-      let html = "";
-      messages.forEach((message) => {
-        const actions = (message.actions || []).map((action) => '<span class="message-action">' + escapeHtml(action.label) + '</span>').join(" · ");
-        html += '<div class="message ' + escapeHtml(message.role) + '">' + escapeHtml(message.text) + (actions ? '<div class="message-actions">' + actions + '</div>' : '') + '</div>';
+    // Apple Watch / macOS Clock Timer rendering & controls
+    const RING_CIRCUMFERENCE = 2 * Math.PI * 84;
+    function renderIdleTimerPreview() {
+      const ms = selectedTimerMinutes * 60_000;
+      const digits = $("timerPreviewTime");
+      digits.textContent = fmtDurationMs(ms);
+      digits.classList.toggle("long", selectedTimerMinutes >= 60);
+      const frac = Math.max(0.06, Math.min(1, selectedTimerMinutes / 60));
+      $("timerRingIdle").style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - frac));
+      $("timerPresets").querySelectorAll(".timer-preset").forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(Number(btn.dataset.min) === selectedTimerMinutes));
       });
-      if (busy) html += '<div class="message assistant">处理中…</div>';
-      list.innerHTML = html;
-      list.scrollTop = list.scrollHeight;
     }
 
     function renderTimer() {
+      renderClockTimerPill();
       const timer = payload && payload.focusTimer;
-      const active = Boolean(timer && timer.active && timer.endAt && timer.endAt > Date.now());
-      $("timerTime").textContent = active ? fmtRemain(timer.endAt) : "00:00";
-      $("timerLabel").textContent = active ? (timer.label || "") : "";
-      $("timerStatus").textContent = active ? "正在计时" : "未开始";
-      $("btnCancelTimer").style.display = active ? "block" : "none";
+      const isPaused = Boolean(timer && timer.active && timer.paused);
+      const remMs = timer && timer.active
+        ? (isPaused
+            ? Math.max(0, Number(timer.remainingMs || 0))
+            : (timer.endAt ? Math.max(0, timer.endAt - Date.now()) : Math.max(0, Number(timer.remainingMs || 0))))
+        : 0;
+      const active = Boolean(timer && timer.active && (isPaused || remMs > 0));
+
+      $("timerRunningView").hidden = !active;
+      $("timerIdleView").hidden = active;
+
+      if (!active) {
+        renderIdleTimerPreview();
+        return;
+      }
+
+      const totalMs = Math.max(remMs, (Number(timer.durationMinutes) || 25) * 60_000, 1000);
+      const ratio = Math.max(0, Math.min(1, remMs / totalMs));
+      const ring = $("timerRingProgress");
+      ring.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - ratio));
+      ring.classList.toggle("urgent", !isPaused && remMs <= 60_000);
+      ring.classList.toggle("paused", isPaused);
+
+      const digits = $("timerTime");
+      digits.textContent = fmtDurationMs(remMs);
+      digits.classList.toggle("long", remMs >= 3_600_000);
+      $("timerLabel").textContent = timer.label || "";
+
+      const etaPill = $("timerEtaPill");
+      etaPill.classList.toggle("paused", isPaused);
+      if (isPaused) {
+        etaPill.textContent = "⏸ 已暂停";
+      } else {
+        const endTs = timer.endAt || (Date.now() + remMs);
+        etaPill.textContent = "🔔 预计 " + fmtTime(endTs) + " 结束";
+      }
+      $("btnPauseTimer").textContent = isPaused ? "继续" : "暂停";
     }
 
-    function fmtRemain(endAt) {
-      const seconds = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
-      return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+    function startSelectedTimer() {
+      const mins = Math.max(1, Math.min(240, Math.round(selectedTimerMinutes || 25)));
+      const label = $("customTimerLabel").value.trim() || (mins + " 分钟专注");
+      $("customTimerLabel").value = "";
+      void bridge.setFocusTimer(mins, label);
     }
 
+    $("btnTimerMinus").onclick = (event) => {
+      const step = event.shiftKey ? 1 : 5;
+      selectedTimerMinutes = Math.max(1, selectedTimerMinutes - step);
+      renderIdleTimerPreview();
+    };
+    $("btnTimerPlus").onclick = (event) => {
+      const step = event.shiftKey ? 1 : 5;
+      selectedTimerMinutes = Math.min(240, selectedTimerMinutes + step);
+      renderIdleTimerPreview();
+    };
+    $("timerPresets").addEventListener("click", (event) => {
+      const btn = event.target.closest(".timer-preset");
+      if (!btn) return;
+      selectedTimerMinutes = Number(btn.dataset.min) || 25;
+      renderIdleTimerPreview();
+    });
+    $("customTimerLabel").addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        startSelectedTimer();
+      }
+    });
+    $("btnStartCustomTimer").onclick = () => startSelectedTimer();
+    $("btnCancelTimer").onclick = () => void bridge.setFocusTimer(0);
+    $("btnPauseTimer").onclick = () => void bridge.pauseFocusTimer();
+    $("btnExtendTimer").onclick = () => void bridge.extendFocusTimer(5);
+    renderIdleTimerPreview();
+
+    // Font zoom (0.8 - 1.4, driven by --memo-scale)
+    function paintFontScale(scale) {
+      const clamped = Math.round(Math.max(0.8, Math.min(1.4, Number(scale) || 1)) * 100) / 100;
+      currentFontScale = clamped;
+      $("paneMemos").style.setProperty("--memo-scale", String(clamped));
+      $("btnZoomReset").textContent = Math.round(clamped * 100) + "%";
+    }
+    function setFontScale(scale) {
+      paintFontScale(scale);
+      bridge.setOptions({ fontScale: currentFontScale });
+    }
+    function adjustFontScale(delta) {
+      setFontScale(currentFontScale + delta);
+    }
+    $("btnZoomOut").onclick = () => adjustFontScale(-0.1);
+    $("btnZoomReset").onclick = () => setFontScale(1);
+    $("btnZoomIn").onclick = () => adjustFontScale(0.1);
+
+    let lastWheelZoomAt = 0;
+    document.addEventListener("wheel", (event) => {
+      if (!(event.metaKey || event.ctrlKey)) return;
+      event.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelZoomAt < 110) return;
+      lastWheelZoomAt = now;
+      adjustFontScale(event.deltaY < 0 ? 0.1 : -0.1);
+    }, { passive: false });
+
+    // Background transparency slider (preview without IPC or disk writes)
     const transparency = $("transparency");
     let previewingTransparency = false;
     function paintTransparency(percent) {
@@ -824,7 +1172,6 @@ const PET_BOARD_HTML = `<!doctype html>
       transparency.value = String(percent);
       $("transparencyValue").value = percent + "%";
     }
-    // Preview without IPC or disk writes. A timer or memo sync must not interrupt a drag.
     transparency.oninput = () => {
       previewingTransparency = transparency.valueAsNumber !== payload?.state.backgroundTransparency;
       paintTransparency(transparency.valueAsNumber);
@@ -843,71 +1190,22 @@ const PET_BOARD_HTML = `<!doctype html>
       if (!payload) return;
       document.body.setAttribute("data-light", payload.isLight ? "true" : "false");
       const state = payload.state || {};
-      if (!previewingTransparency) paintTransparency(state.backgroundTransparency);
-      switchTab(state.activeTab || "schedule");
-      $("btnPin").textContent = state.pinned ? "取消固定" : "固定到桌面";
-      $("btnTop").textContent = state.alwaysOnTop ? "取消置顶" : "保持置顶";
+      if (!previewingTransparency) paintTransparency(state.backgroundTransparency ?? 75);
+      paintFontScale(state.fontScale ?? 1);
+      shell.dataset.layout = state.layoutMode === "overview" ? "overview" : "sticky";
+      syncBoardHeader(state);
+      switchTab(state.activeTab || "memos");
+      $("pinCheck").textContent = state.pinned ? "✓" : "";
+      $("topCheck").textContent = state.alwaysOnTop ? "✓" : "";
+      $("btnLayoutLabel").textContent = shell.dataset.layout === "overview" ? "收起为便签" : "展开桌面看板";
       renderSchedule();
       renderMemos();
       renderBoardClock();
       renderCalendar();
-      renderAssistant();
       renderTimer();
     }
 
-    function computeRemindAt() {
-      if (selectedRemind === "none") return null;
-      if (selectedRemind === "15m") return Date.now() + 15 * 60_000;
-      if (selectedRemind === "1h") return Date.now() + 60 * 60_000;
-      const now = new Date();
-      if (selectedRemind === "tonight") {
-        const date = new Date(now);
-        date.setHours(20, 0, 0, 0);
-        if (date.getTime() <= Date.now()) date.setDate(date.getDate() + 1);
-        return date.getTime();
-      }
-      if (selectedRemind === "tomorrow") {
-        const date = new Date(now);
-        date.setDate(date.getDate() + 1);
-        date.setHours(9, 0, 0, 0);
-        return date.getTime();
-      }
-      if (selectedRemind === "custom") {
-        const value = $("customDtInput").value;
-        const ms = Date.parse(value);
-        return Number.isFinite(ms) ? ms : null;
-      }
-      return null;
-    }
-
-    async function submitMemo() {
-      const title = $("memoTitleInput").value.trim();
-      if (!title) return;
-      const remindAt = computeRemindAt();
-      if (selectedRemind === 'custom' && !remindAt) {
-        $('customDtInput').focus();
-        return;
-      }
-      await bridge.upsertMemo({ title, remindAt, color: "default", source: "pet" });
-      $("memoTitleInput").value = "";
-      $("remindSelect").value = selectedRemind = "none";
-      $("customDtInput").value = "";
-      $("customDtInput").classList.remove("show");
-      showComposer(false);
-    }
-
-    async function submitChat() {
-      if (payload && payload.assistantBusy) {
-        await bridge.abortAssistant();
-        return;
-      }
-      const text = $("chatInput").value.trim();
-      if (!text) return;
-      $("chatInput").value = "";
-      await bridge.sendAssistant(text);
-    }
-
-    document.querySelectorAll(".tab").forEach(button => {
+    document.querySelectorAll(".tab").forEach((button) => {
       button.onclick = () => { showNavigation(false); bridge.setOptions({ tab: button.dataset.tab }); };
     });
     document.querySelectorAll("[data-schedule-filter]").forEach((button) => {
@@ -918,88 +1216,96 @@ const PET_BOARD_HTML = `<!doctype html>
         renderCalendar();
       };
     });
-    const overview = matchMedia('(min-width: 640px) and (min-height: 470px)');
-    overview.onchange = () => { showMenu(false); renderBoardClock(); };
-    function showNavigation(open) {
-      shell.classList.toggle('navigating', open);
-      $('btnMemoNav').setAttribute('aria-expanded', String(open));
-    }
-    function showMenu(open) {
-      $('moreMenu').classList.toggle('hidden', !open);
-      $('btnMore').setAttribute('aria-expanded', String(open));
-      $('btnMemoSettings').setAttribute('aria-expanded', String(open));
-      if (!open) return;
-      showNavigation(false);
-      const memo = shell.dataset.tab === 'memos';
-      $('moreMenu').style.right = (memo ? innerWidth - $('paneMemos').offsetWidth + 12 : 12) + 'px';
-      $('btnCompose').hidden = !memo;
-      $('btnLayout').textContent = overview.matches && memo ? '切换到独立便签' : '展开桌面看板';
-    }
-    function showComposer(open) {
-      showMenu(false);
-      showNavigation(false);
-      $('paneMemos').classList.toggle('composing', open);
-      if (open) {
-        if (showDoneMemos) { showDoneMemos = false; renderMemos(); }
-        $('memoTitleInput').focus();
-      }
-    }
-    $('btnCalendar').onclick = () => {
-      const open = shell.classList.toggle('calendar-open');
-      $('btnCalendar').textContent = open ? '清单' : '月历';
-      $('btnCalendar').setAttribute('aria-pressed', String(open));
+    document.querySelectorAll("[data-panel-size]").forEach((button) => {
+      button.onclick = () => {
+        showMenu(false);
+        bridge.setOptions({ tab: "memos", layoutMode: "sticky", panelSize: button.dataset.panelSize });
+      };
+    });
+
+    $("btnCalendar").onclick = () => {
+      const open = shell.classList.toggle("calendar-open");
+      $("btnCalendar").textContent = open ? "清单" : "月历";
+      $("btnCalendar").setAttribute("aria-pressed", String(open));
       if (open) renderCalendar();
     };
-    $('btnMemoNav').onclick = () => showNavigation(!shell.classList.contains('navigating'));
-    $('btnMemoSettings').onclick = $('btnMore').onclick = () => showMenu($('moreMenu').classList.contains('hidden'));
-    $('btnCompose').onclick = () => showComposer(true);
-    $('cancelCompose').onclick = () => showComposer(false);
-    $('paneMemos').addEventListener('click', event => {
-      if (event.target.matches('#memoList, #paneMemos, .empty')) showComposer(true);
+    $("btnMemoNav").onclick = () => showNavigation(!shell.classList.contains("navigating"));
+    $("btnMemoSettings").onclick = $("btnMore").onclick = () => showMenu($("moreMenu").classList.contains("hidden"));
+    $("btnCompose").onclick = () => showComposer(true);
+    $("paneMemos").addEventListener("click", (event) => {
+      if (event.target.matches("#memoList, .empty")) showComposer(true);
     });
-    $('btnLayout').onclick = () => {
+    $("btnLayout").onclick = () => {
       showMenu(false);
-      const compact = overview.matches && shell.dataset.tab === 'memos';
-      bridge.setOptions({ tab:'memos', panelSize: compact ? 'compact' : 'overview' });
+      const nextMode = shell.dataset.layout === "overview" ? "sticky" : "overview";
+      bridge.setOptions({ tab: "memos", layoutMode: nextMode });
     };
-    window.addEventListener('blur', () => { showNavigation(false); showMenu(false); });
-    document.addEventListener('click', event => {
-      if (!event.target.closest('#moreMenu, #btnMore, #btnMemoSettings')) showMenu(false);
-      if (!event.target.closest('#btnMemoNav, .toolbar')) showNavigation(false);
+    window.addEventListener("blur", () => { showNavigation(false); showMenu(false); });
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest("#moreMenu, #btnMore, #btnMemoSettings")) showMenu(false);
+      if (!event.target.closest("#btnMemoNav, .toolbar")) showNavigation(false);
     });
     $("btnPin").onclick = () => bridge.setOptions({ pinned: !(payload && payload.state && payload.state.pinned) });
     $("btnTop").onclick = () => bridge.setOptions({ alwaysOnTop: !(payload && payload.state && payload.state.alwaysOnTop) });
-    $("btnMain").onclick = () => bridge.openMainAssistant();
+    $("btnMain").onclick = $("btnToolbarMain").onclick = () => bridge.openMainAssistant();
     $("btnClose").onclick = () => bridge.hideBoard();
-    $("btnAddMemo").onclick = () => void submitMemo();
-    $("memoTitleInput").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void submitMemo(); } });
-    $("remindSelect").onchange = () => { selectedRemind = $("remindSelect").value; $("customDtInput").classList.toggle("show", selectedRemind === "custom"); };
-    $("btnSendChat").onclick = () => void submitChat();
-    $("chatInput").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); void submitChat(); } });
-    document.querySelectorAll(".timer-preset").forEach((button) => { button.onclick = () => bridge.setFocusTimer(Number(button.dataset.min), button.dataset.min + " 分钟"); });
-    $("btnStartCustomTimer").onclick = () => {
-      const mins = Math.max(1, Math.min(240, Math.round(Number($("customMinInput").value) || 25)));
-      bridge.setFocusTimer(mins, $("customTimerLabel").value.trim() || mins + " 分钟");
-    };
-    $("btnCancelTimer").onclick = () => bridge.setFocusTimer(0);
+
     document.addEventListener("keydown", (event) => {
       if (event.defaultPrevented || event.isComposing) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n' && shell.dataset.tab === 'memos') {
-        event.preventDefault();
-        showComposer(true);
-        return;
+      if (event.metaKey || event.ctrlKey) {
+        const key = event.key;
+        if (key.toLowerCase() === "n" && shell.dataset.tab === "memos") {
+          event.preventDefault();
+          showComposer(true);
+          return;
+        }
+        if (key === "=" || key === "+") {
+          event.preventDefault();
+          adjustFontScale(0.1);
+          return;
+        }
+        if (key === "-" || key === "_") {
+          event.preventDefault();
+          adjustFontScale(-0.1);
+          return;
+        }
+        if (key === "0") {
+          event.preventDefault();
+          setFontScale(1);
+          return;
+        }
+        if (key.toLowerCase() === "s" && memoDetail.isOpen()) {
+          event.preventDefault();
+          void memoDetail.save(true);
+          return;
+        }
       }
-      if (event.key !== 'Escape') return;
-      if (!$('moreMenu').classList.contains('hidden')) {
+      if (event.key !== "Escape") return;
+      if (reminderPicker.isOpen()) {
+        event.preventDefault();
+        reminderPicker.close(true);
+      } else if (emojiPicker.isOpen()) {
+        event.preventDefault();
+        emojiPicker.close(true);
+      } else if (!$("moreMenu").classList.contains("hidden")) {
         showMenu(false);
-        $(shell.dataset.tab === 'memos' ? 'btnMemoSettings' : 'btnMore').focus();
-      } else if (shell.classList.contains('navigating')) showNavigation(false);
-      else if (!$('cityForm').classList.contains('hidden')) $('cityCancel').click();
-      else if ($('paneMemos').classList.contains('composing')) showComposer(false);
-      else if (payload && !payload.state.pinned) bridge.hideBoard();
+        $(shell.dataset.tab === "memos" ? "btnMemoSettings" : "btnMore").focus();
+      } else if (shell.classList.contains("navigating")) {
+        showNavigation(false);
+      } else if (!$("cityForm").classList.contains("hidden")) {
+        $("cityCancel").click();
+      } else if (memoDetail.isOpen()) {
+        void memoDetail.close();
+      } else if ($("paneMemos").classList.contains("composing")) {
+        showComposer(false);
+      } else if (payload && !payload.state.pinned) {
+        bridge.hideBoard();
+      }
     });
+
     bridge.onSync((data) => renderAll(data));
     bridge.getInitialState().then((data) => renderAll(data));
+
     let minute = Math.floor(Date.now() / 60000);
     setInterval(() => {
       renderTimer();
@@ -1023,6 +1329,7 @@ export class PetBoardManager {
   private state: PetBoardState;
   private savedLayout: PersistedPetBoardLayout;
   private uiSkin: UiSkinId = "obsidian";
+  private programmaticResizeUntil = 0;
 
   private readonly loadLayout: () => PersistedPetBoardLayout | null;
   private readonly saveLayout: (layout: PersistedPetBoardLayout) => void;
@@ -1034,9 +1341,9 @@ export class PetBoardManager {
   private readonly onToggleMemoDone: (id: string, done?: boolean) => Promise<unknown> | unknown;
   private readonly onSnoozeMemo: (id: string, minutes: number) => Promise<unknown> | unknown;
   private readonly onDeleteMemo: (id: string) => Promise<unknown> | unknown;
-  private readonly onSendAssistant: (text: string) => Promise<unknown>;
-  private readonly onAbortAssistant: () => Promise<unknown>;
-  private readonly onSetFocusTimer: (minutes: number, label?: string) => Promise<unknown>;
+  private readonly onSetFocusTimer: (minutes: number, label?: string) => Promise<unknown> | unknown;
+  private readonly onPauseFocusTimer?: () => Promise<unknown> | unknown;
+  private readonly onExtendFocusTimer?: (deltaMinutes: number) => Promise<unknown> | unknown;
 
   constructor(opts: {
     initialSkin?: UiSkinId;
@@ -1050,9 +1357,9 @@ export class PetBoardManager {
     onToggleMemoDone: (id: string, done?: boolean) => Promise<unknown> | unknown;
     onSnoozeMemo: (id: string, minutes: number) => Promise<unknown> | unknown;
     onDeleteMemo: (id: string) => Promise<unknown> | unknown;
-    onSendAssistant: (text: string) => Promise<unknown>;
-    onAbortAssistant: () => Promise<unknown>;
-    onSetFocusTimer: (minutes: number, label?: string) => Promise<unknown>;
+    onSetFocusTimer: (minutes: number, label?: string) => Promise<unknown> | unknown;
+    onPauseFocusTimer?: () => Promise<unknown> | unknown;
+    onExtendFocusTimer?: (deltaMinutes: number) => Promise<unknown> | unknown;
   }) {
     this.uiSkin = opts.initialSkin || "obsidian";
     this.loadLayout = opts.loadLayout;
@@ -1065,11 +1372,12 @@ export class PetBoardManager {
     this.onToggleMemoDone = opts.onToggleMemoDone;
     this.onSnoozeMemo = opts.onSnoozeMemo;
     this.onDeleteMemo = opts.onDeleteMemo;
-    this.onSendAssistant = opts.onSendAssistant;
-    this.onAbortAssistant = opts.onAbortAssistant;
     this.onSetFocusTimer = opts.onSetFocusTimer;
+    this.onPauseFocusTimer = opts.onPauseFocusTimer;
+    this.onExtendFocusTimer = opts.onExtendFocusTimer;
 
     this.savedLayout = this.loadLayout() || {};
+    const rawTab = (this.savedLayout as { activeTab?: unknown }).activeTab;
     this.state = {
       visible: false,
       pinned: Boolean(this.savedLayout.pinned),
@@ -1078,13 +1386,23 @@ export class PetBoardManager {
         this.savedLayout.backgroundTransparency,
         DEFAULT_PET_BOARD_STATE.backgroundTransparency,
       ),
-      activeTab:
-        this.savedLayout.activeTab === "schedule" ||
-        this.savedLayout.activeTab === "memos" ||
-        this.savedLayout.activeTab === "assistant" ||
-        this.savedLayout.activeTab === "timer"
-          ? this.savedLayout.activeTab
-          : DEFAULT_PET_BOARD_STATE.activeTab,
+      activeTab: normalizeTab(rawTab, DEFAULT_PET_BOARD_STATE.activeTab),
+      fontScale: normalizeFontScale(
+        this.savedLayout.fontScale,
+        DEFAULT_PET_BOARD_STATE.fontScale,
+      ),
+      boardTitle: normalizeBoardTitle(
+        this.savedLayout.boardTitle,
+        DEFAULT_PET_BOARD_STATE.boardTitle,
+      ),
+      boardEmoji: normalizeBoardEmoji(
+        this.savedLayout.boardEmoji,
+        DEFAULT_PET_BOARD_STATE.boardEmoji,
+      ),
+      layoutMode: normalizeLayoutMode(
+        this.savedLayout.layoutMode,
+        DEFAULT_PET_BOARD_STATE.layoutMode,
+      ),
     };
 
     this.registerIpc();
@@ -1096,36 +1414,42 @@ export class PetBoardManager {
       return this.setOptions(patch || {});
     });
     ipcMain.handle("studio-pet-board:upsertMemo", async (_e, input) => {
-      const res = await this.onUpsertMemo(input || {});
+      const res = await this.onUpsertMemo?.(input || {});
       this.pushSync();
       return res;
     });
     ipcMain.handle("studio-pet-board:toggleMemoDone", async (_e, id: string, done?: boolean) => {
-      const res = await this.onToggleMemoDone(id, done);
+      const res = await this.onToggleMemoDone?.(id, done);
       this.pushSync();
       return res;
     });
     ipcMain.handle("studio-pet-board:snoozeMemo", async (_e, id: string, minutes: number) => {
-      const res = await this.onSnoozeMemo(id, minutes);
+      const res = await this.onSnoozeMemo?.(id, minutes);
       this.pushSync();
       return res;
     });
     ipcMain.handle("studio-pet-board:deleteMemo", async (_e, id: string) => {
-      const res = await this.onDeleteMemo(id);
+      const res = await this.onDeleteMemo?.(id);
       this.pushSync();
       return res;
     });
-    ipcMain.handle("studio-pet-board:sendAssistant", async (_e, text: string) => {
-      return this.onSendAssistant(text);
-    });
-    ipcMain.handle("studio-pet-board:abortAssistant", async () => {
-      return this.onAbortAssistant();
-    });
     ipcMain.handle("studio-pet-board:setFocusTimer", async (_e, minutes: number, label?: string) => {
-      return this.onSetFocusTimer(minutes, label);
+      const res = await this.onSetFocusTimer?.(minutes, label);
+      this.pushSync();
+      return res;
+    });
+    ipcMain.handle("studio-pet-board:pauseFocusTimer", async () => {
+      const res = await this.onPauseFocusTimer?.();
+      this.pushSync();
+      return res ?? { ok: false };
+    });
+    ipcMain.handle("studio-pet-board:extendFocusTimer", async (_e, deltaMinutes: number) => {
+      const res = await this.onExtendFocusTimer?.(deltaMinutes);
+      this.pushSync();
+      return res ?? { ok: false };
     });
     ipcMain.on("studio-pet-board:openMainAssistant", () => {
-      this.onOpenMainAssistant();
+      this.onOpenMainAssistant?.();
     });
     ipcMain.on("studio-pet-board:hide", () => {
       this.hide();
@@ -1155,23 +1479,89 @@ export class PetBoardManager {
     };
   }
 
-  private persistLayoutFromWindow(): void {
-    const { pinned, alwaysOnTop, activeTab, backgroundTransparency } = this.state;
-    this.savedLayout = {
-      ...this.savedLayout,
-      ...(this.win && !this.win.isDestroyed() ? this.win.getBounds() : {}),
+  private persistLayoutFromWindow(includePosition = this.state.pinned): void {
+    const {
       pinned,
       alwaysOnTop,
       activeTab,
       backgroundTransparency,
+      fontScale,
+      boardTitle,
+      boardEmoji,
+      layoutMode,
+    } = this.state;
+    const winBounds = this.win && !this.win.isDestroyed() ? this.win.getBounds() : null;
+    const next: PersistedPetBoardLayout = {
+      ...this.savedLayout,
+      pinned,
+      alwaysOnTop,
+      activeTab,
+      backgroundTransparency,
+      fontScale,
+      boardTitle,
+      boardEmoji,
+      layoutMode,
     };
+    if (winBounds) {
+      if (includePosition) {
+        next.x = winBounds.x;
+        next.y = winBounds.y;
+      }
+      next.width = winBounds.width;
+      next.height = winBounds.height;
+      if (activeTab === "memos") {
+        if (layoutMode === "overview") {
+          next.overviewWidth = winBounds.width;
+          next.overviewHeight = winBounds.height;
+        } else {
+          next.stickyWidth = winBounds.width;
+          next.stickyHeight = winBounds.height;
+        }
+      } else if (activeTab === "schedule") {
+        next.scheduleWidth = winBounds.width;
+        next.scheduleHeight = winBounds.height;
+      }
+    }
+    this.savedLayout = next;
     this.saveLayout(this.savedLayout);
   }
 
+  private desiredSizeFor(tab: PetBoardTab, layoutMode: PetBoardLayoutMode): { width: number; height: number } {
+    if (tab === "timer") {
+      return { width: PANEL_SIZES.timer.width, height: PANEL_SIZES.timer.height };
+    }
+    if (tab === "schedule") {
+      const width = this.savedLayout.scheduleWidth ?? PANEL_SIZES.schedule.width;
+      const height = this.savedLayout.scheduleHeight ?? PANEL_SIZES.schedule.height;
+      return {
+        width: Math.max(320, Math.min(1280, width)),
+        height: Math.max(245, Math.min(1000, height)),
+      };
+    }
+    if (layoutMode === "overview") {
+      const width = Math.max(660, this.savedLayout.overviewWidth ?? PANEL_SIZES.overview.width);
+      const height = Math.max(520, this.savedLayout.overviewHeight ?? PANEL_SIZES.overview.height);
+      return {
+        width: Math.min(1280, width),
+        height: Math.min(1000, height),
+      };
+    }
+    const width = this.savedLayout.stickyWidth ?? this.savedLayout.width ?? PANEL_SIZES.standard.width;
+    const height = this.savedLayout.stickyHeight ?? this.savedLayout.height ?? PANEL_SIZES.standard.height;
+    return {
+      width: Math.max(300, Math.min(1280, width)),
+      height: Math.max(245, Math.min(1000, height)),
+    };
+  }
+
+  private applyProgrammaticBounds(x: number, y: number, width: number, height: number): void {
+    if (!this.win || this.win.isDestroyed()) return;
+    this.programmaticResizeUntil = Date.now() + 150;
+    this.win.setBounds(this.clampBounds(x, y, width, height), false);
+  }
+
   private computeInitialBounds(): { x: number; y: number; width: number; height: number } {
-    const compact = this.state.activeTab === "memos";
-    const width = Math.max(320, Math.min(1280, this.savedLayout.width || (compact ? 366 : 372)));
-    const height = Math.max(245, Math.min(1000, this.savedLayout.height || (compact ? 245 : 536)));
+    const { width, height } = this.desiredSizeFor(this.state.activeTab, this.state.layoutMode);
 
     if (
       this.state.pinned &&
@@ -1185,7 +1575,6 @@ export class PetBoardManager {
     if (anchor) {
       const display = screen.getDisplayMatching(anchor) || screen.getPrimaryDisplay();
       const area = display.workArea;
-      // Place panel cleanly to the left of the pet if there's space, otherwise to the right
       const preferLeftX = anchor.x - width - 10;
       const x =
         preferLeftX >= area.x + 8
@@ -1200,7 +1589,7 @@ export class PetBoardManager {
       area.x + area.width - width - 24,
       area.y + area.height - height - 24,
       width,
-      height
+      height,
     );
   }
 
@@ -1235,7 +1624,7 @@ export class PetBoardManager {
       y: bounds.y,
       width: bounds.width,
       height: bounds.height,
-      minWidth: 320,
+      minWidth: 300,
       minHeight: 245,
       maxWidth: 1280,
       maxHeight: 1000,
@@ -1270,10 +1659,12 @@ export class PetBoardManager {
     win.webContents.on("will-navigate", (e) => e.preventDefault());
 
     win.on("moved", () => {
-      if (this.state.pinned) this.persistLayoutFromWindow();
+      if (this.state.pinned) this.persistLayoutFromWindow(true);
     });
     win.on("resized", () => {
-      if (this.state.pinned) this.persistLayoutFromWindow();
+      if (Date.now() < this.programmaticResizeUntil) return;
+      // Persist width & height regardless of pinned state so user sizing is never lost.
+      this.persistLayoutFromWindow(this.state.pinned);
     });
     win.on("closed", () => {
       if (this.win === win) {
@@ -1300,20 +1691,21 @@ export class PetBoardManager {
   }): Promise<PetBoardState> {
     if (this.destroyed) return this.getState();
 
+    const nextTab = opts?.tab ? normalizeTab(opts.tab, this.state.activeTab) : undefined;
     if (
       opts?.toggle &&
       this.state.visible &&
       this.win &&
       !this.win.isDestroyed() &&
       this.win.isVisible() &&
-      (!opts.tab || opts.tab === this.state.activeTab) &&
+      (!nextTab || nextTab === this.state.activeTab) &&
       opts.pinned === undefined
     ) {
       this.hide();
       return this.getState();
     }
 
-    if (opts?.tab) this.selectTab(opts.tab);
+    if (nextTab) this.selectTab(nextTab);
     if (typeof opts?.pinned === "boolean") this.state.pinned = opts.pinned;
 
     const ok = await this.ensureWindow();
@@ -1321,12 +1713,12 @@ export class PetBoardManager {
 
     if (!this.state.pinned && !this.win.isVisible()) {
       const b = this.computeInitialBounds();
-      this.win.setBounds(b, false);
+      this.applyProgrammaticBounds(b.x, b.y, b.width, b.height);
     }
 
     this.applyWindowFlags();
     this.state.visible = true;
-    this.persistLayoutFromWindow();
+    this.persistLayoutFromWindow(this.state.pinned);
     this.pushSync();
     this.win.show();
     this.win.focus();
@@ -1334,21 +1726,35 @@ export class PetBoardManager {
     return this.getState();
   }
 
-  // Only swap the two default footprints. A manually resized or wide board
-  // keeps its geometry when changing tabs.
+  private snapshotCurrentModeSize(): void {
+    if (!this.win || this.win.isDestroyed()) return;
+    const { width, height } = this.win.getBounds();
+    if (this.state.activeTab === "memos") {
+      if (this.state.layoutMode === "overview") {
+        this.savedLayout.overviewWidth = width;
+        this.savedLayout.overviewHeight = height;
+      } else {
+        this.savedLayout.stickyWidth = width;
+        this.savedLayout.stickyHeight = height;
+      }
+    } else if (this.state.activeTab === "schedule") {
+      this.savedLayout.scheduleWidth = width;
+      this.savedLayout.scheduleHeight = height;
+    }
+  }
+
   private selectTab(tab: PetBoardTab): void {
-    const wasMemo = this.state.activeTab === "memos";
-    this.state.activeTab = tab;
-    const memo = tab === "memos";
-    if (wasMemo === memo) return;
-    const bounds = this.win?.getBounds() ?? this.savedLayout;
-    if (bounds.width !== (memo ? 372 : 366) || bounds.height !== (memo ? 536 : 245)) return;
-    const size = memo ? { width: 366, height: 245 } : { width: 372, height: 536 };
-    if (this.win) {
+    const nextTab = normalizeTab(tab, this.state.activeTab);
+    if (nextTab === this.state.activeTab) return;
+    this.snapshotCurrentModeSize();
+    this.state.activeTab = nextTab;
+    const size = this.desiredSizeFor(nextTab, this.state.layoutMode);
+    if (this.win && !this.win.isDestroyed()) {
       const { x, y } = this.win.getBounds();
-      this.win.setBounds(this.clampBounds(x, y, size.width, size.height), false);
+      this.applyProgrammaticBounds(x, y, size.width, size.height);
     } else {
-      Object.assign(this.savedLayout, size);
+      this.savedLayout.width = size.width;
+      this.savedLayout.height = size.height;
     }
   }
 
@@ -1359,16 +1765,82 @@ export class PetBoardManager {
       patch.backgroundTransparency,
       this.state.backgroundTransparency,
     );
-    if (patch.tab) this.selectTab(patch.tab);
-    if (typeof patch.weatherCity === "string") this.savedLayout.weatherCity = patch.weatherCity.trim().slice(0, 48);
-    if (this.win && !this.win.isDestroyed() && (patch.panelSize === "compact" || patch.panelSize === "overview")) {
-      const { x, y } = this.win.getBounds();
-      const compact = patch.panelSize === "compact";
-      this.win.setBounds(this.clampBounds(x, y, compact ? 366 : 734, compact ? 245 : 612), false);
+    this.state.fontScale = normalizeFontScale(patch.fontScale, this.state.fontScale);
+    if (typeof patch.boardTitle === "string") {
+      this.state.boardTitle = normalizeBoardTitle(patch.boardTitle, this.state.boardTitle);
+    }
+    if (typeof patch.boardEmoji === "string") {
+      this.state.boardEmoji = normalizeBoardEmoji(patch.boardEmoji, this.state.boardEmoji);
+    }
+    if (typeof patch.weatherCity === "string") {
+      this.savedLayout.weatherCity = patch.weatherCity.trim().slice(0, 48);
+    }
+
+    if (patch.tab) {
+      this.selectTab(patch.tab);
+    }
+
+    const prevLayoutMode = this.state.layoutMode;
+    let appliedSizePreset = false;
+
+    if (patch.panelSize) {
+      if (patch.panelSize === "overview") {
+        if (prevLayoutMode !== "overview") this.snapshotCurrentModeSize();
+        this.state.layoutMode = "overview";
+        const size = {
+          width: Math.max(660, this.savedLayout.overviewWidth ?? PANEL_SIZES.overview.width),
+          height: Math.max(520, this.savedLayout.overviewHeight ?? PANEL_SIZES.overview.height),
+        };
+        this.savedLayout.overviewWidth = size.width;
+        this.savedLayout.overviewHeight = size.height;
+        if (this.win && !this.win.isDestroyed()) {
+          const { x, y } = this.win.getBounds();
+          this.applyProgrammaticBounds(x, y, size.width, size.height);
+        } else {
+          this.savedLayout.width = size.width;
+          this.savedLayout.height = size.height;
+        }
+        appliedSizePreset = true;
+      } else if (
+        patch.panelSize === "compact" ||
+        patch.panelSize === "standard" ||
+        patch.panelSize === "wide"
+      ) {
+        if (prevLayoutMode === "overview") this.snapshotCurrentModeSize();
+        this.state.layoutMode = "sticky";
+        const size = PANEL_SIZES[patch.panelSize];
+        this.savedLayout.stickyWidth = size.width;
+        this.savedLayout.stickyHeight = size.height;
+        if (this.win && !this.win.isDestroyed()) {
+          const { x, y } = this.win.getBounds();
+          this.applyProgrammaticBounds(x, y, size.width, size.height);
+        } else {
+          this.savedLayout.width = size.width;
+          this.savedLayout.height = size.height;
+        }
+        appliedSizePreset = true;
+      }
+    }
+
+    if (!appliedSizePreset && (patch.layoutMode === "sticky" || patch.layoutMode === "overview")) {
+      if (patch.layoutMode !== prevLayoutMode) {
+        this.snapshotCurrentModeSize();
+        this.state.layoutMode = patch.layoutMode;
+        if (this.state.activeTab === "memos") {
+          const size = this.desiredSizeFor("memos", this.state.layoutMode);
+          if (this.win && !this.win.isDestroyed()) {
+            const { x, y } = this.win.getBounds();
+            this.applyProgrammaticBounds(x, y, size.width, size.height);
+          } else {
+            this.savedLayout.width = size.width;
+            this.savedLayout.height = size.height;
+          }
+        }
+      }
     }
 
     if (patch.visible === false) {
-      this.persistLayoutFromWindow();
+      this.persistLayoutFromWindow(this.state.pinned);
       this.hide();
       return this.getState();
     }
@@ -1377,7 +1849,7 @@ export class PetBoardManager {
     }
 
     this.applyWindowFlags();
-    this.persistLayoutFromWindow();
+    this.persistLayoutFromWindow(this.state.pinned);
     this.pushSync();
     this.onStateChanged?.(this.getState());
     return this.getState();
@@ -1429,9 +1901,9 @@ export class PetBoardManager {
     ipcMain.removeHandler("studio-pet-board:toggleMemoDone");
     ipcMain.removeHandler("studio-pet-board:snoozeMemo");
     ipcMain.removeHandler("studio-pet-board:deleteMemo");
-    ipcMain.removeHandler("studio-pet-board:sendAssistant");
-    ipcMain.removeHandler("studio-pet-board:abortAssistant");
     ipcMain.removeHandler("studio-pet-board:setFocusTimer");
+    ipcMain.removeHandler("studio-pet-board:pauseFocusTimer");
+    ipcMain.removeHandler("studio-pet-board:extendFocusTimer");
     ipcMain.removeAllListeners("studio-pet-board:openMainAssistant");
     ipcMain.removeAllListeners("studio-pet-board:hide");
     if (this.win && !this.win.isDestroyed()) {

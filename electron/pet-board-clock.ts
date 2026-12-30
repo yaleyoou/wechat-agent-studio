@@ -1,57 +1,217 @@
 // The clock works offline. Weather is opt-in: only a manually entered city is looked up.
 export const clockMarkup = `
   <section id="boardClock" class="glass-panel" aria-label="日期与天气">
-    <div class="clock-pair"><time id="boardTime"></time><span id="boardTemp"></span></div>
-    <div class="clock-pair"><time id="boardDate"></time><span id="tempRange"></span></div>
-    <div class="clock-pair clock-lunar"><span id="boardLunar"></span>
-      <button id="cityButton" aria-label="设置天气城市">设置天气城市</button>
+    <div class="clock-top">
+      <time id="boardTime"></time>
+      <div class="clock-weather">
+        <span id="boardTemp"></span>
+        <button type="button" id="cityButton" aria-label="设置天气城市">设置天气城市</button>
+      </div>
     </div>
-    <div id="daySummary"></div>
-    <div id="dayRows"></div>
+    <div class="clock-meta">
+      <span class="clock-date-line"><time id="boardDate"></time><span class="clock-dot"> · </span><span id="boardLunar"></span></span>
+      <span id="tempRange"></span>
+    </div>
+    <button type="button" id="clockTimerPill" class="clock-timer-pill" hidden aria-label="查看专注计时"></button>
+    <div class="clock-bottom">
+      <div id="daySummary"></div>
+      <div id="dayRows"></div>
+    </div>
     <form id="cityForm" class="hidden">
       <label for="boardCity">天气城市</label>
       <input id="boardCity" maxlength="48" placeholder="输入城市，留空关闭天气" autocomplete="off" />
       <small>仅将填写的城市发送到 Open-Meteo，不获取定位</small>
-      <button type="button" id="cityCancel">取消</button><button>保存</button>
+      <div class="city-actions">
+        <button type="button" id="cityCancel" class="city-btn">取消</button>
+        <button type="submit" id="citySave" class="city-btn primary">保存</button>
+      </div>
     </form>
   </section>`;
 
 export const clockStyle = `
   #boardClock {
     position: relative;
-    padding: 15px 19px 0 17.5px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 18px 14px;
     color: rgb(var(--ink) / .94);
-    font: 14px/21px -apple-system, 'PingFang SC', sans-serif;
+    font: 13px/1.4 -apple-system, "SF Pro Display", "PingFang SC", sans-serif;
     font-variant-numeric: tabular-nums;
   }
-  .clock-pair { display: flex; align-items: center; justify-content: space-between; gap: 6px; white-space: nowrap; }
-  .clock-pair:first-child { height: 52px; -webkit-app-region: drag; }
-  #boardTime { transform: translateY(1.5px); font-size: 46px; font-weight: 400; letter-spacing: -.7px; }
-  #boardTemp { font-size: 37px; padding-right: 4px; transform: translateY(5.5px); }
-  #boardClock:has(#cityForm:not(.hidden)) .clock-pair { -webkit-app-region: no-drag; }
-  #boardTemp small { font-size: 17px; }
-  .clock-lunar { margin-top: 17px; }
-  #boardClock button { padding: 0; border: 0; background: transparent; cursor: pointer; }
-  #boardClock button:hover { color: var(--accent); }
-  #cityButton, #daySummary, .day-row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #daySummary { color: var(--accent); margin: 7px 0 6px; height: 21px; }
-  .day-row { height: 28px; font-size: 12px; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; gap: 4px; }
-  .day-row span:nth-child(2) { text-align: center; }
-  .day-row span:last-child { justify-self: end; text-align: center; width: min(100%, 86px); }
-  #cityButton svg { width: 16px; height: 16px; margin-inline: 5px; vertical-align: -3px; }
-  .day-row.agenda { grid-template-columns: 1fr 2fr; }
-  .day-row.agenda span:last-child { width: 100%; text-align: left; }
-  #cityForm {
-    position: absolute; inset: 16px; padding: 18px; border-radius: 7px; -webkit-app-region: no-drag;
-    background: var(--popover); text-shadow: none; font-size: 13px;
+  .clock-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    -webkit-app-region: drag;
   }
-  #boardCity { width: 100%; background: var(--surface-hover); color: inherit; padding: 6px; border: 0; margin: 10px 0; }
-  #cityForm small { display: block; color: var(--muted); margin-bottom: 16px; }
-  #cityForm button { margin-right: 20px; }
+  #boardClock:has(#cityForm:not(.hidden)) .clock-top { -webkit-app-region: no-drag; }
+  #boardTime {
+    font-size: 42px;
+    font-weight: 300;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+    white-space: nowrap;
+  }
+  .clock-weather {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    -webkit-app-region: no-drag;
+  }
+  #boardTemp {
+    font-size: 22px;
+    font-weight: 400;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  #boardTemp small { font-size: 13px; opacity: .82; }
+  #cityButton {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 130px;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: rgb(var(--ink) / .06);
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 11.5px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #cityButton:hover { background: var(--surface-hover); color: var(--accent); }
+  #cityButton svg { width: 13px; height: 13px; flex-shrink: 0; }
+
+  .clock-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--secondary);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .clock-date-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .clock-dot { opacity: .5; }
+  #tempRange { color: var(--muted); font-size: 11.5px; flex-shrink: 0; }
+
+  .clock-timer-pill {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    height: 22px;
+    padding: 0 9px;
+    border: 1px solid rgb(255 151 0 / .36);
+    border-radius: 99px;
+    background: rgb(255 151 0 / .14);
+    color: var(--accent);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 550;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    -webkit-app-region: no-drag;
+  }
+  .clock-timer-pill:hover { background: rgb(255 151 0 / .22); }
+  .clock-timer-pill[hidden] { display: none; }
+
+  .clock-bottom {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 0;
+  }
+  #daySummary {
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 550;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 2px;
+  }
+  .day-row {
+    height: 24px;
+    font-size: 12px;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    align-items: center;
+    gap: 4px;
+    color: var(--secondary);
+  }
+  .day-row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .day-row span:nth-child(2) { text-align: center; }
+  .day-row span:last-child { justify-self: end; text-align: right; }
+  .day-row.agenda { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  .day-row.agenda span:first-child { color: var(--muted); }
+  .day-row.agenda span:last-child { justify-self: stretch; text-align: left; }
+  .clock-empty { color: var(--muted); font-size: 11.5px; line-height: 24px; }
+
+  #cityForm {
+    position: absolute;
+    inset: 12px;
+    padding: 14px 16px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    -webkit-app-region: no-drag;
+    background: var(--popover);
+    box-shadow: 0 10px 26px rgb(0 0 0 / .28);
+    text-shadow: none;
+    font-size: 12.5px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  #cityForm label { font-weight: 600; color: var(--text); }
+  #boardCity {
+    width: 100%;
+    height: 32px;
+    margin: 8px 0 6px;
+    padding: 0 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: rgb(var(--ink) / .06);
+    color: var(--text);
+    font-size: 12.5px;
+  }
+  #boardCity:focus { border-color: var(--accent); outline: none; }
+  #cityForm small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 12px; }
+  .city-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .city-btn {
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .city-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .city-btn.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--check-ink);
+    font-weight: 600;
+  }
+  .city-btn.primary:hover { filter: brightness(1.07); }
 `;
 
 export const clockScript = `
-    const fullDate = new Intl.DateTimeFormat('zh-CN', {month:'long', day:'numeric', weekday:'long'});
+    function formatCompactDate(now) {
+      return (now.getMonth() + 1) + '月' + now.getDate() + '日 周' + '日一二三四五六'[now.getDay()];
+    }
     function weatherText(code) {
       if (code === 0) return '晴';
       if (code === 1 || code === 2) return '多云';
@@ -96,12 +256,32 @@ export const clockScript = `
       return {name:place.name, degrees: Math.round(current.temperature_2m), code:current.weather_code, days};
     }
     let weather = null;
+    function renderClockTimerPill() {
+      const pill = $('clockTimerPill');
+      if (!pill) return;
+      const timer = payload?.focusTimer;
+      const remMs = timer?.active
+        ? (timer.paused ? Math.max(0, timer.remainingMs || 0) : (timer.endAt ? Math.max(0, timer.endAt - Date.now()) : Math.max(0, timer.remainingMs || 0)))
+        : 0;
+      if (!timer?.active || (!timer.paused && remMs <= 0)) {
+        pill.hidden = true;
+        return;
+      }
+      pill.hidden = false;
+      const prefix = timer.paused ? '⏸ ' : '⏱ ';
+      const suffix = timer.label ? ' · ' + timer.label : (timer.paused ? ' · 已暂停' : '');
+      pill.textContent = prefix + fmtDurationMs(remMs) + suffix;
+    }
     function renderBoardClock() {
+      renderClockTimerPill();
       if (!payload || !$('boardClock').clientWidth) return;
       const now = new Date();
       $('boardTime').textContent = fmtTime(now);
-      $('boardDate').textContent = fullDate.format(now).replace('星期','　星期');
-      $('boardLunar').textContent = lunarDate(now)[1];
+      $('boardDate').textContent = formatCompactDate(now);
+      const lunarLabel = lunarDate(now)[1];
+      $('boardLunar').textContent = lunarLabel;
+      const dot = $('boardClock').querySelector('.clock-dot');
+      if (dot) dot.hidden = !lunarLabel;
       const city = payload.weatherCity || '';
       if (!city) weather = null;
       if (city && !document.hidden && (weather?.city !== city || Date.now() > weather.expires)) {
@@ -114,19 +294,34 @@ export const clockScript = `
       const data = weather?.data;
       const upcoming = (payload.scheduledTasks || []).filter(t => t.enabled && t.status === 'active' && t.nextRunAt)
         .sort((a,b) => a.nextRunAt - b.nextRunAt);
-      $('boardTemp').innerHTML = data ? data.degrees + '<small>°C</small>' : '';
+      $('boardTemp').innerHTML = data ? escapeHtml(String(data.degrees)) + '<small>°C</small>' : '';
       $('tempRange').textContent = data?.days[0][2] || '';
-      if (data) $('cityButton').replaceChildren(data.name, weatherGlyph(data.code), weatherText(data.code));
-      else $('cityButton').textContent = !city ? '设置天气城市' : weather?.failed ? '天气不可用 · 更换城市' : '正在获取天气…';
+      if (data) {
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = data.name + ' ' + weatherText(data.code);
+        $('cityButton').replaceChildren(weatherGlyph(data.code), labelSpan);
+      } else {
+        $('cityButton').textContent = !city ? '设置天气' : weather?.failed ? '天气不可用' : '获取中…';
+      }
       $('cityButton').title = data ? '天气数据 · Open-Meteo，点击更改城市' : '设置天气城市';
-      $('daySummary').textContent = data ? (upcoming.length ? dayGroup(upcoming[0].nextRunAt) + ' ' + fmtTime(upcoming[0].nextRunAt) + '  ' + upcoming[0].title : '未来三天 · Open-Meteo') : '近期日程';
-      const rows = data ? data.days.slice(1) : upcoming.slice(0,3).map(t => [dayGroup(t.nextRunAt) + ' ' + fmtTime(t.nextRunAt), t.title]);
-      $('dayRows').innerHTML = rows.map(row => '<div class="day-row' + (data ? '' : ' agenda') + '">' + row.map(v => '<span>' + escapeHtml(v) + '</span>').join('') + '</div>').join('');
-      if (!rows.length) $('dayRows').textContent = '暂无日程';
+      $('daySummary').textContent = data ? '未来三天天气' : '近期日程';
+      const rows = data
+        ? data.days.slice(1)
+        : upcoming.slice(0, 3).map(t => [dayGroup(t.nextRunAt) + ' ' + fmtTime(t.nextRunAt), t.title]);
+      if (!rows.length) {
+        $('dayRows').innerHTML = '<div class="clock-empty">暂无近期日程</div>';
+      } else {
+        $('dayRows').innerHTML = rows.map(row =>
+          '<div class="day-row' + (data ? '' : ' agenda') + '">' +
+            row.map(v => '<span>' + escapeHtml(v) + '</span>').join('') +
+          '</div>'
+        ).join('');
+      }
     }
     document.addEventListener('visibilitychange', renderBoardClock);
+    $('clockTimerPill').onclick = () => bridge.setOptions({ tab: 'timer' });
     $('cityButton').onclick = () => {
-      $('boardCity').value = payload.weatherCity || '';
+      $('boardCity').value = payload?.weatherCity || '';
       $('cityForm').classList.remove('hidden');
       $('boardCity').focus();
     };

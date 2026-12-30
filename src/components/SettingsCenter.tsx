@@ -16,6 +16,7 @@ import {
   Loader2,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   Palette,
   Pencil,
   Plus,
@@ -314,20 +315,52 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const [petDraft, setPetDraft] = useState<PetCreatorDraft | null>(null);
   const [generatingPet, setGeneratingPet] = useState(false);
   const [savingPet, setSavingPet] = useState(false);
-  const [confirmDeletePetId, setConfirmDeletePetId] = useState<string | null>(null);
+  const [petContextMenu, setPetContextMenu] = useState<{
+    petId: string;
+    name: string;
+    kind: "builtin" | "custom";
+    customPet?: CustomDesktopPetItem;
+    top: number;
+    left: number;
+    confirmDelete?: boolean;
+  } | null>(null);
+
+  const openPetContextMenu = useCallback(
+    (
+      target: {
+        petId: string;
+        name: string;
+        kind: "builtin" | "custom";
+        customPet?: CustomDesktopPetItem;
+      },
+      anchor: { clientX: number; clientY: number },
+    ) => {
+      const menuW = 192;
+      const menuH = target.kind === "custom" ? 216 : 132;
+      const left = Math.max(8, Math.min(anchor.clientX, window.innerWidth - menuW - 8));
+      const top = Math.max(8, Math.min(anchor.clientY, window.innerHeight - menuH - 8));
+      setPetContextMenu({ ...target, top, left, confirmDelete: false });
+    },
+    [],
+  );
 
   useEffect(() => {
-    if (!confirmDeletePetId) return;
-    const t = window.setTimeout(() => setConfirmDeletePetId(null), 3500);
-    return () => window.clearTimeout(t);
-  }, [confirmDeletePetId]);
+    if (!petContextMenu) return;
+    const close = () => setPetContextMenu(null);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [petContextMenu]);
 
-  // Escape to close pet creator modal or return to app (yield during IME composition or when a global modal is on top)
+  // Escape to close pet context menu, pet creator modal, or return to app (yield during IME composition or when a global modal is on top)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.keyCode === 229 || isModalOpenOnTop) return;
-      if (confirmDeletePetId) {
-        setConfirmDeletePetId(null);
+      if (petContextMenu) {
+        setPetContextMenu(null);
         return;
       }
       if (petModalOpen) {
@@ -340,7 +373,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isModalOpenOnTop, confirmDeletePetId, petModalOpen, generatingPet, savingPet, onBack]);
+  }, [isModalOpenOnTop, petContextMenu, petModalOpen, generatingPet, savingPet, onBack]);
 
   // Permissions & DNS diagnostics
   const [perms, setPerms] = useState<MacPermissionsStatus | null>(null);
@@ -776,7 +809,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
 
   const handleDeleteCustomPet = async (petId: string) => {
     if (!window.studio?.deleteCustomDesktopPet) return;
-    setConfirmDeletePetId(null);
+    setPetContextMenu(null);
     try {
       const res = await window.studio.deleteCustomDesktopPet(petId);
       if (!res.ok) {
@@ -1402,80 +1435,113 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                 <div className="grid grid-cols-3 gap-3">
                   {BUILTIN_PETS.map((pet) => {
                     const selected = curPet.character === pet.id;
+                    const menuOpenForCard = petContextMenu?.petId === pet.id;
                     return (
-                      <button
+                      <div
                         key={pet.id}
-                        type="button"
-                        onClick={() => void patchPet({ character: pet.id, enabled: true })}
-                        className={`p-4 rounded-2xl border text-center flex flex-col items-center gap-2.5 transition-all ${
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openPetContextMenu(
+                            { petId: pet.id, name: pet.name, kind: "builtin" },
+                            { clientX: e.clientX, clientY: e.clientY },
+                          );
+                        }}
+                        className={`group relative rounded-2xl border transition-all ${
                           selected
                             ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                             : "border-hairline bg-surface hover:bg-[var(--bg-hover)] hover:border-strong"
                         }`}
                       >
-                        <div className="w-16 h-16 flex items-center justify-center">
-                          {BUILTIN_PET_SVG[pet.id]}
-                        </div>
-                        <div>
-                          <div className="text-[13.5px] font-semibold text-primary flex items-center justify-center gap-1">
-                            <span>{pet.name}</span>
-                            {selected && <Check className="w-3.5 h-3.5 text-accent" />}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openPetContextMenu(
+                              { petId: pet.id, name: pet.name, kind: "builtin" },
+                              { clientX: rect.right - 192, clientY: rect.bottom + 6 },
+                            );
+                          }}
+                          className={`absolute top-2 right-2 p-1 rounded-lg text-muted hover:text-primary hover:bg-surface-2 transition-opacity ${
+                            menuOpenForCard
+                              ? "opacity-100 bg-surface-2 text-primary"
+                              : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                          }`}
+                          title="更多操作"
+                          aria-label={`${pet.name} 更多操作`}
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void patchPet({ character: pet.id })}
+                          className="p-4 w-full text-center flex flex-col items-center gap-2.5"
+                        >
+                          <div className="w-16 h-16 flex items-center justify-center">
+                            {BUILTIN_PET_SVG[pet.id]}
                           </div>
-                          <div className="text-[11.5px] text-muted mt-0.5 line-clamp-2">
-                            {pet.desc}
+                          <div>
+                            <div className="text-[13.5px] font-semibold text-primary flex items-center justify-center gap-1">
+                              <span>{pet.name}</span>
+                              {selected && <Check className="w-3.5 h-3.5 text-accent" />}
+                            </div>
+                            <div className="text-[11.5px] text-muted mt-0.5 line-clamp-2">
+                              {pet.desc}
+                            </div>
                           </div>
-                        </div>
-                      </button>
+                        </button>
+                      </div>
                     );
                   })}
 
                   {customPets.map((cp) => {
                     const selected = curPet.character === cp.id;
                     const imgSrc = assetUrls[cp.idleImageFile];
-                    const confirming = confirmDeletePetId === cp.id;
+                    const menuOpenForCard = petContextMenu?.petId === cp.id;
                     return (
                       <div
                         key={cp.id}
-                        className={`group relative p-4 rounded-2xl border text-center flex flex-col items-center gap-2.5 transition-all ${
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openPetContextMenu(
+                            { petId: cp.id, name: cp.name, kind: "custom", customPet: cp },
+                            { clientX: e.clientX, clientY: e.clientY },
+                          );
+                        }}
+                        className={`group relative rounded-2xl border transition-all ${
                           selected
                             ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                            : "border-hairline bg-surface hover:border-strong"
+                            : "border-hairline bg-surface hover:bg-[var(--bg-hover)] hover:border-strong"
                         }`}
                       >
-                        {/* Top-right Edit / 2-step Delete */}
-                        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                          <button
-                            type="button"
-                            onClick={() => openEditPetModal(cp)}
-                            className="p-1 rounded-md bg-surface-2 hover:bg-surface-3 text-muted hover:text-primary"
-                            title="编辑自定义灵宠"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (confirming) {
-                                void handleDeleteCustomPet(cp.id);
-                              } else {
-                                setConfirmDeletePetId(cp.id);
-                              }
-                            }}
-                            className={`rounded-md text-[10.5px] font-medium ${
-                              confirming
-                                ? "px-1.5 py-0.5 bg-[var(--rose-soft)] text-rose-tone"
-                                : "p-1 bg-surface-2 hover:bg-[var(--rose-soft)] text-muted hover:text-rose-tone"
-                            }`}
-                            title={confirming ? "再次点击确认删除" : "删除"}
-                          >
-                            {confirming ? "确认?" : <Trash2 className="w-3 h-3" />}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openPetContextMenu(
+                              { petId: cp.id, name: cp.name, kind: "custom", customPet: cp },
+                              { clientX: rect.right - 192, clientY: rect.bottom + 6 },
+                            );
+                          }}
+                          className={`absolute top-2 right-2 p-1 rounded-lg text-muted hover:text-primary hover:bg-surface-2 transition-opacity ${
+                            menuOpenForCard
+                              ? "opacity-100 bg-surface-2 text-primary"
+                              : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                          }`}
+                          title="更多操作"
+                          aria-label={`${cp.name} 更多操作`}
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
 
                         <button
                           type="button"
-                          onClick={() => void patchPet({ character: cp.id, enabled: true })}
-                          className="flex flex-col items-center gap-2.5 w-full"
+                          onClick={() => void patchPet({ character: cp.id })}
+                          className="p-4 w-full text-center flex flex-col items-center gap-2.5"
                         >
                           <div className="w-16 h-16 rounded-xl bg-surface-2/60 flex items-center justify-center overflow-hidden p-1">
                             {imgSrc ? (
@@ -1600,10 +1666,11 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
-                      { m: 15, label: "15 分钟小憩" },
-                      { m: 25, label: "25 分钟番茄专注" },
-                      { m: 45, label: "45 分钟深度专注" },
-                      { m: 60, label: "60 分钟喝水提醒" },
+                      { m: 5, label: "5 分钟专注" },
+                      { m: 15, label: "15 分钟专注" },
+                      { m: 25, label: "25 分钟专注" },
+                      { m: 45, label: "45 分钟专注" },
+                      { m: 60, label: "60 分钟专注" },
                     ].map((preset) => (
                       <button
                         key={preset.m}
@@ -1623,7 +1690,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                         }}
                         className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
                       >
-                        {preset.m}m
+                        {preset.m} 分钟
                       </button>
                     ))}
                     <button
@@ -2300,7 +2367,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                     {
                       kind: "screen" as const,
                       title: "录屏与系统录音",
-                      desc: "用于桌面微信聊天风格自动抓屏与 Owner 截屏自检",
+                      desc: "Studio 主进程截取外部窗口；已勾选仍不可用时请检查应用签名",
                       ok: perms?.screenRecording === "granted",
                     },
                     {
@@ -2344,7 +2411,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                         }}
                         className="studio-btn studio-btn-secondary h-7 px-3 text-[12px] shrink-0"
                       >
-                        前往授权
+                        {item.kind === "screen" && item.ok ? "检查状态" : "前往授权"}
                       </button>
                     </div>
                   ))}
@@ -2636,6 +2703,138 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           </div>
         </div>
       )}
+
+      {/* Floating Context Menu for Pet Cards */}
+      {petContextMenu && (() => {
+        const isSelected = curPet.character === petContextMenu.petId;
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setPetContextMenu(null)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setPetContextMenu(null);
+              }}
+            />
+            <div
+              role="menu"
+              className="fixed z-50 w-[192px] rounded-xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
+              style={{
+                top: petContextMenu.top,
+                left: petContextMenu.left,
+                boxShadow: "var(--shadow-modal)",
+              }}
+            >
+              <div className="px-2.5 py-1.5 border-b border-hairline mb-1 flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium text-primary truncate">
+                  {petContextMenu.name}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
+                    isSelected
+                      ? "bg-[var(--accent-soft)] text-accent"
+                      : "bg-surface-2 text-muted"
+                  }`}
+                >
+                  {isSelected
+                    ? "当前使用"
+                    : petContextMenu.kind === "builtin"
+                      ? "内置"
+                      : "自定义"}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetId = petContextMenu.petId;
+                  setPetContextMenu(null);
+                  if (isSelected && curPet.enabled) return;
+                  void patchPet(
+                    curPet.enabled
+                      ? { character: targetId }
+                      : { character: targetId, enabled: true },
+                  );
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <Cat className="w-3.5 h-3.5 text-accent shrink-0" />
+                <span className="flex-1 truncate">设为当前灵宠</span>
+                {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={async () => {
+                  const targetId = petContextMenu.petId;
+                  setPetContextMenu(null);
+                  try {
+                    if (curPet.character !== targetId) {
+                      await patchPet({ character: targetId });
+                    }
+                    await window.studio?.testDesktopPetEffect?.("happy");
+                  } catch (err) {
+                    onNotify(
+                      "error",
+                      `触发桌宠互动失败：${err instanceof Error ? err.message : String(err)}`,
+                    );
+                  }
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-tone shrink-0" />
+                <span>测试摸头互动</span>
+              </button>
+
+              {petContextMenu.kind === "custom" && petContextMenu.customPet && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const cp = petContextMenu.customPet!;
+                      setPetContextMenu(null);
+                      openEditPetModal(cp);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span>编辑形象与台词…</span>
+                  </button>
+
+                  <div className="my-1 border-t border-hairline" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const targetId = petContextMenu.petId;
+                      if (petContextMenu.confirmDelete) {
+                        void handleDeleteCustomPet(targetId);
+                      } else {
+                        setPetContextMenu((prev) =>
+                          prev ? { ...prev, confirmDelete: true } : null,
+                        );
+                      }
+                    }}
+                    className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] transition-colors flex items-center gap-2 ${
+                      petContextMenu.confirmDelete
+                        ? "bg-[var(--rose-soft)] text-rose-tone font-medium"
+                        : "text-rose-tone hover:bg-[var(--rose-soft)]"
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{petContextMenu.confirmDelete ? "确认删除？" : "删除灵宠"}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 };

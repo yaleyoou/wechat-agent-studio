@@ -15,8 +15,10 @@ async function verify() {
     saveLayout: (next) => { layout = next; },
     getAnchorBounds: () => null,
     buildSyncPayload: () => ({
-      memos: [{ id: "one", title: "Alpha", done }], scheduledTasks: [],
-      assistantMessages: [], assistantBusy: false, focusTimer: { active: false },
+      petName: "灵宠",
+      memos: [{ id: "one", title: "Alpha", done }],
+      scheduledTasks: [],
+      focusTimer: { active: false },
     }),
     onToggleMemoDone: () => { done = !done; },
   });
@@ -71,13 +73,22 @@ async function verify() {
   await alpha(255);
   await board.setOptions({ backgroundTransparency: 60.3 });
   await board.setOptions({ backgroundTransparency: NaN });
-  for (const tab of ["schedule", "assistant", "timer", "memos"]) {
+  for (const tab of ["schedule", "timer", "memos"]) {
     await board.setOptions({ tab });
     await alpha(102);
   }
+  await board.setOptions({ fontScale: 1.15, boardTitle: "今日清单", boardEmoji: "✨" });
   board.destroy();
   board = create();
   assert.equal(board.getState().backgroundTransparency, 60);
+  assert.equal(board.getState().activeTab, "memos");
+  assert.equal(board.getState().fontScale, 1.15);
+  assert.equal(board.getState().boardTitle, "今日清单");
+  assert.equal(board.getState().boardEmoji, "✨");
+  board.destroy();
+  // Legacy persisted "assistant" tab safely falls back to "memos"
+  layout = { pinned: true, activeTab: "assistant", width: 340, height: 420 };
+  board = create();
   assert.equal(board.getState().activeTab, "memos");
   board.destroy();
 }

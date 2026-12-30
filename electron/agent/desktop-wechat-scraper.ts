@@ -1,3 +1,5 @@
+import { createInterface } from "node:readline";
+import { CaptureError } from "../screen-capture.js";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -39,20 +41,6 @@ let args = CommandLine.arguments
 let contactName = args.count > 1 ? args[1] : ""
 let pagesCount = max(2, min(25, Int(args.count > 2 ? args[2] : "10") ?? 10))
 let useCurrent = (args.count > 3 ? args[3] : "0") == "1"
-let tmpDir = args.count > 4 ? args[4] : "/tmp"
-
-let capturePreflight = CGPreflightScreenCaptureAccess()
-if !capturePreflight {
-  jsonOut([
-    "ok": false,
-    "missingPermission": "screen",
-    "captureProcess": "/usr/sbin/screencapture",
-    "capturePreflight": false,
-    "captureErrorCode": "screen-recording-preflight",
-    "error": "macOS 屏幕录制权限未授予实际截图进程。CGPreflightScreenCaptureAccess()=false，外部窗口（微信、cmux、其他 App）无法生成窗口图像。请在系统设置的「隐私与安全性 → 屏幕录制」中勾选当前 WeChat Agent Studio 后重启应用。"
-  ])
-  exit(0)
-}
 
 let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat")
 guard let wxApp = running.first else {
@@ -136,30 +124,10 @@ if !useCurrent && !contactName.isEmpty {
   }
 }
 
-struct CaptureResult {
-  let ok: Bool
-  let detail: String
-}
-
-func captureWindow(_ wid: Int, _ outPath: String) -> CaptureResult {
-  let proc = Process()
-  let errPipe = Pipe()
-  proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-  proc.arguments = ["-x", "-o", "-l", String(wid), outPath]
-  proc.standardError = errPipe
-  do {
-    try proc.run()
-    proc.waitUntilExit()
-    let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    let ok = proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: outPath)
-    return CaptureResult(ok: ok, detail: stderr.trimmingCharacters(in: .whitespacesAndNewlines))
-  } catch {
-    return CaptureResult(ok: false, detail: error.localizedDescription)
-  }
-}
-
-func recognizeBoxes(_ imgPath: String) -> [OcrBox] {
-  guard let nsImg = NSImage(contentsOfFile: imgPath),
+// The signed Studio main process supplies the pixels. This helper never
+// requests screen recording; its only jobs are window navigation and OCR.
+func recognizeBoxes(_ png: Data) -> [OcrBox] {
+  guard let nsImg = NSImage(data: png),
         let tiff = nsImg.tiffRepresentation,
         let bitmap = NSBitmapImageRep(data: tiff),
         let cgImg = bitmap.cgImage else {
@@ -271,21 +239,13 @@ var detectedTitle = ""
 var prevSignature = ""
 
 for idx in 0..<pagesCount {
-  let imgPath = (tmpDir as NSString).appendingPathComponent("page_\\(idx).png")
-  let capture = captureWindow(win.wid, imgPath)
-  if !capture.ok {
-    let detail = capture.detail.isEmpty ? "screencapture 未返回附加信息" : capture.detail
-    jsonOut([
-      "ok": false,
-      "missingPermission": "screen",
-      "captureProcess": "/usr/sbin/screencapture",
-      "capturePreflight": capturePreflight,
-      "captureErrorCode": "window-capture-failed",
-      "error": "外部窗口截图失败（窗口 ID \(win.wid)）。实际进程 /usr/sbin/screencapture 返回：\(detail)。请确认当前 WeChat Agent Studio 已在「屏幕录制」中授权，并在授权后重启应用。桌宠和主窗口应使用应用内 capturePage，不走此外部窗口链路。"
-    ])
+  print("capture:", win.wid, separator: "")
+  fflush(stdout)
+  guard let line = readLine(), let png = Data(base64Encoded: line), !png.isEmpty else {
+    jsonOut(["ok": false, "error": "未收到窗口图像，已停止抓取"])
     exit(0)
   }
-  let boxes = recognizeBoxes(imgPath)
+  let boxes = recognizeBoxes(png)
   if idx == 0 {
     detectedTitle = extractHeaderTitle(boxes)
     if !useCurrent && !contactName.isEmpty {
@@ -379,10 +339,6 @@ interface SwiftRawOutput {
   detectedTitle?: string;
   pagesCaptured?: number;
   turns?: Array<{ isSelf: boolean; text: string }>;
-  missingPermission?: "screen" | "accessibility";
-  captureProcess?: string;
-  capturePreflight?: boolean;
-  captureErrorCode?: "screen-recording-preflight" | "window-capture-failed" | "capture-process";
   error?: string;
 }
 
@@ -395,8 +351,39 @@ export function classifyCaptureFailure(
   return "capture-process";
 }
 
+// One frame per request, in order. Keep chat pixels off disk and only accept a
+// numeric CGWindowID, never a path or a command supplied by the child.
+export function runScraperWithFrames(
+  binary: string, args: string[], captureWindow: (id: number) => Promise<Buffer>,
+): Promise<SwiftRawOutput> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(binary, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }, (err, out, stderr) => {
+      if (err) return reject(new Error((stderr || err.message || "执行抓取失败").trim()));
+      try { resolve(JSON.parse(out.trim().split(/\r?\n/).pop() || "")); }
+      catch { reject(new Error("抓取工具未返回有效结果")); }
+    });
+    const stop = (err: unknown) => { reject(err); child.kill(); };
+    child.stdin!.on("error", stop);
+    const lines = createInterface({ input: child.stdout! });
+    let waiting = false;
+    let frames = 0;
+    lines.on("line", async line => {
+      if (!line.startsWith("capture:")) return;
+      const request = /^capture:([1-9]\d{0,9})$/.exec(line);
+      if (!request || waiting || ++frames > 25) return stop(new Error("无效的窗口截图请求"));
+      waiting = true;
+      try {
+        const png = await captureWindow(Number(request[1]));
+        if (!child.killed && child.stdin?.writable) child.stdin.write(png.toString("base64") + "\n");
+        waiting = false;
+      } catch (error) { stop(error); }
+    });
+  });
+}
+
 export async function runDesktopWeChatScrape(
-  req: ScrapeDesktopWeChatRequest
+  req: ScrapeDesktopWeChatRequest,
+  captureWindow: (id: number) => Promise<Buffer>,
 ): Promise<ScrapeDesktopWeChatResult> {
   if (process.platform !== "darwin") {
     return { ok: false, error: "桌面微信窗口自动抓取仅支持 macOS" };
@@ -448,34 +435,11 @@ export async function runDesktopWeChatScrape(
       });
     }
 
-    const stdout = await new Promise<string>((resolve, reject) => {
-      execFile(
-        cachedBin,
-        [contactName, String(pages), useCurrentWindow ? "1" : "0", sessionDir],
-        { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 },
-        (err, out, stderr) => {
-          if (err && !out?.trim()) {
-            reject(new Error((stderr || err.message || "执行抓取失败").trim()));
-            return;
-          }
-          resolve(out.trim());
-        }
-      );
-    });
-
-    const lastLine = stdout.split(/\r?\n/).filter(Boolean).pop() || "";
-    const parsed = JSON.parse(lastLine) as SwiftRawOutput;
+    const parsed = await runScraperWithFrames(
+      cachedBin, [contactName, String(pages), useCurrentWindow ? "1" : "0"], captureWindow,
+    );
     if (!parsed.ok) {
-      return {
-        ok: false,
-        detectedTitle: parsed.detectedTitle,
-        missingPermission: parsed.missingPermission,
-        captureProcess: parsed.captureProcess,
-        capturePreflight: parsed.capturePreflight,
-        captureErrorCode:
-          parsed.captureErrorCode || classifyCaptureFailure(parsed.error || "", parsed.capturePreflight !== false),
-        error: parsed.error || "桌面微信抓取未成功",
-      };
+      return { ok: false, detectedTitle: parsed.detectedTitle, error: parsed.error || "桌面微信抓取未成功" };
     }
 
     const turns = Array.isArray(parsed.turns) ? parsed.turns : [];
@@ -516,6 +480,17 @@ export async function runDesktopWeChatScrape(
       pagesCaptured: parsed.pagesCaptured || 1,
     };
   } catch (err) {
+    if (err instanceof CaptureError) {
+      const denied = err.code === "screen-recording-preflight";
+      return {
+        ok: false,
+        ...(denied ? { missingPermission: "screen" as const } : {}),
+        captureProcess: "electron.desktopCapturer",
+        capturePreflight: !denied,
+        captureErrorCode: err.code,
+        error: err.message,
+      };
+    }
     return {
       ok: false,
       error: `自动抓取异常：${err instanceof Error ? err.message : String(err)}`,

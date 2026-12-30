@@ -1,27 +1,80 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import type { ActivityEvent, MemoColor, MemoNote, UpsertMemoInput } from "../../shared/types.js";
+import type {
+  ActivityEvent,
+  MemoColor,
+  MemoNote,
+  MemoRepeat,
+  UpsertMemoInput,
+} from "../../shared/types.js";
 import { createActivityEvent, loadJsonFile, saveJsonAtomic } from "./memory-manager.js";
 import { parseBeijingDateTime, parseDurationToMs } from "./scheduled-task-manager.js";
 
 const MAX_STORED_MEMOS = 200;
 const VALID_COLORS = new Set<MemoColor>(["default", "amber", "sky", "emerald", "rose", "violet"]);
+const VALID_REPEATS = new Set<MemoRepeat>(["none", "daily", "weekdays", "weekly", "monthly"]);
 
 export function normalizeMemoColor(raw?: string | null): MemoColor {
   const c = (raw || "").trim().toLowerCase() as MemoColor;
   return VALID_COLORS.has(c) ? c : "default";
 }
 
+export function normalizeMemoRepeat(raw?: string | null): MemoRepeat {
+  const r = (raw || "").trim().toLowerCase() as MemoRepeat;
+  return VALID_REPEATS.has(r) ? r : "none";
+}
+
+export function normalizeMemoEmoji(raw?: string | null): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const clean = Array.from(raw.trim()).slice(0, 4).join("");
+  return clean || undefined;
+}
+
+export function computeNextMemoRemindAt(
+  remindAt: number,
+  repeat: MemoRepeat,
+  nowMs = Date.now()
+): number | null {
+  if (!Number.isFinite(remindAt) || remindAt <= 0 || repeat === "none") return null;
+  const base = new Date(remindAt);
+  const next = new Date(base.getTime());
+  const stepOnce = () => {
+    if (repeat === "daily") {
+      next.setDate(next.getDate() + 1);
+    } else if (repeat === "weekdays") {
+      do {
+        next.setDate(next.getDate() + 1);
+      } while (next.getDay() === 0 || next.getDay() === 6);
+    } else if (repeat === "weekly") {
+      next.setDate(next.getDate() + 7);
+    } else if (repeat === "monthly") {
+      const targetDay = base.getDate();
+      next.setDate(1);
+      next.setMonth(next.getMonth() + 1);
+      const maxDay = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
+      next.setDate(Math.min(targetDay, maxDay));
+    }
+  };
+  let guard = 0;
+  do {
+    stepOnce();
+    guard += 1;
+  } while (next.getTime() <= nowMs && guard < 400);
+  return next.getTime();
+}
+
 export interface ParsedMemoDirective {
   title: string;
   content: string;
+  emoji?: string;
   remindAt: number | null;
+  repeat: MemoRepeat;
   color: MemoColor;
   pinned: boolean;
 }
 
 /**
- * Parses `[[MEMO_ADD(title=..., at=+30m|2026-12-31 15:00, color=amber, pinned=true):详情]]`
+ * Parses `[[MEMO_ADD(title=..., at=+30m|2026-12-31 15:00, repeat=daily, emoji=📌, color=amber, pinned=true):详情]]`
  */
 export function parseMemoDirectiveSpec(
   rawSpec: string | undefined,
@@ -33,6 +86,8 @@ export function parseMemoDirectiveSpec(
   let title = "";
   let atRaw = "";
   let color: MemoColor = "default";
+  let repeat: MemoRepeat = "none";
+  let emoji: string | undefined;
   let pinned = false;
 
   if (spec) {
@@ -58,6 +113,10 @@ export function parseMemoDirectiveSpec(
         atRaw = val;
       } else if (key === "color" || key === "c") {
         color = normalizeMemoColor(val);
+      } else if (key === "repeat" || key === "every" || key === "r") {
+        repeat = normalizeMemoRepeat(val);
+      } else if (key === "emoji" || key === "icon" || key === "e") {
+        emoji = normalizeMemoEmoji(val);
       } else if (key === "pinned" || key === "pin") {
         pinned = /^(true|1|yes|y)$/i.test(val);
       }
@@ -92,7 +151,9 @@ export function parseMemoDirectiveSpec(
   return {
     title: finalTitle,
     content: finalContent,
+    ...(emoji ? { emoji } : {}),
     remindAt,
+    repeat,
     color,
     pinned,
   };
@@ -136,6 +197,7 @@ export class MemoManager {
             id: m.id,
             title: m.title.trim().slice(0, 120),
             content: typeof m.content === "string" ? m.content.slice(0, 4000) : "",
+            ...(normalizeMemoEmoji(m.emoji) ? { emoji: normalizeMemoEmoji(m.emoji) } : {}),
             done: Boolean(m.done),
             doneAt: typeof m.doneAt === "number" ? m.doneAt : null,
             pinned: Boolean(m.pinned),
@@ -143,6 +205,7 @@ export class MemoManager {
             remindAt: typeof m.remindAt === "number" && Number.isFinite(m.remindAt) ? m.remindAt : null,
             remindedAt:
               typeof m.remindedAt === "number" && Number.isFinite(m.remindedAt) ? m.remindedAt : null,
+            repeat: normalizeMemoRepeat(m.repeat),
             source: m.source === "assistant" || m.source === "pet" ? m.source : "manual",
             createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now(),
             updatedAt: typeof m.updatedAt === "number" ? m.updatedAt : Date.now(),
@@ -255,6 +318,11 @@ export class MemoManager {
         const remindChanged = existing.remindAt !== remindAt;
         existing.title = title;
         if (input.content !== undefined) existing.content = content;
+        if (input.emoji !== undefined) {
+          const nextEmoji = normalizeMemoEmoji(input.emoji);
+          if (nextEmoji) existing.emoji = nextEmoji;
+          else delete existing.emoji;
+        }
         if (typeof input.done === "boolean") {
           existing.done = input.done;
           existing.doneAt = input.done ? now : null;
@@ -265,22 +333,28 @@ export class MemoManager {
           existing.remindAt = remindAt;
           if (remindChanged) existing.remindedAt = null;
         }
+        if (input.repeat !== undefined) {
+          existing.repeat = normalizeMemoRepeat(input.repeat);
+        }
         existing.updatedAt = now;
         this.persistAndNotify();
         return { ...existing };
       }
     }
 
+    const cleanEmoji = normalizeMemoEmoji(input.emoji);
     const created: MemoNote = {
       id: `memo-${crypto.randomBytes(4).toString("hex")}`,
       title,
       content,
+      ...(cleanEmoji ? { emoji: cleanEmoji } : {}),
       done: Boolean(input.done),
       doneAt: input.done ? now : null,
       pinned: Boolean(input.pinned),
       color: normalizeMemoColor(input.color),
       remindAt,
       remindedAt: null,
+      repeat: normalizeMemoRepeat(input.repeat),
       source: input.source || "manual",
       createdAt: now,
       updatedAt: now,
@@ -295,6 +369,18 @@ export class MemoManager {
     if (!target) return null;
     const now = Date.now();
     const nextDone = typeof done === "boolean" ? done : !target.done;
+    if (nextDone && target.repeat && target.repeat !== "none" && target.remindAt) {
+      const nextRemind = computeNextMemoRemindAt(target.remindAt, target.repeat, now);
+      if (nextRemind) {
+        target.remindAt = nextRemind;
+        target.remindedAt = null;
+        target.done = false;
+        target.doneAt = null;
+        target.updatedAt = now;
+        this.persistAndNotify();
+        return { ...target };
+      }
+    }
     target.done = nextDone;
     target.doneAt = nextDone ? now : null;
     target.updatedAt = now;

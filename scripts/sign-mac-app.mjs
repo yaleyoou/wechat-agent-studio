@@ -1,158 +1,69 @@
 #!/usr/bin/env node
-/**
- * Signs the macOS app bundle using a persistent local Code Signing certificate
- * ("WeChat Agent Studio Local Signer" by default) so macOS TCC permissions
- * (Screen Recording, Accessibility, Full Disk Access, Automation) survive
- * across rebuilds/upgrades instead of resetting every time.
- *
- * Falls back cleanly to ad-hoc signing (`-`) if no persistent identity is available.
- *
- * Usage:
- *   node scripts/sign-mac-app.mjs [--app "/path/to/App.app"] [--install] [--identity "Cert Name"]
- */
-import { execFileSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { assertAppStopped, installSignedApp } from "./install-mac-app.mjs";
+// Both dir and dmg builds enter through afterPack. Never silently change signers:
+// TCC checks a code requirement, not just the name shown in System Settings.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { assertAppStopped, installSignedApp, verifyStudioSignature } from './install-mac-app.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DEFAULT_LOCAL_CERT = "WeChat Agent Studio Local Signer";
-const BUILT_APP = path.join(ROOT, "release", "mac-arm64", "WeChat Agent Studio.app");
-const INSTALLED_APP = "/Applications/WeChat Agent Studio.app";
+const HERE = fileURLToPath(import.meta.url);
+const ROOT = path.resolve(path.dirname(HERE), '..');
+const DEFAULT_IDENTITY = 'WeChat Agent Studio Local Signer';
+const INSTALLED = '/Applications/WeChat Agent Studio.app';
+const BUILT = path.join(ROOT, 'release', process.arch === 'arm64' ? 'mac-arm64' : 'mac', path.basename(INSTALLED));
 
-function parseArgs(argv) {
-  let appPath = "";
-  let install = false;
-  let identity = process.env.STUDIO_CODESIGN_IDENTITY || "";
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--install") {
-      install = true;
-    } else if (a === "--app" && argv[i + 1]) {
-      appPath = argv[++i];
-    } else if (a === "--identity" && argv[i + 1]) {
-      identity = argv[++i];
-    }
+export function selectIdentity(list, explicit = '') {
+  const wanted = explicit.trim() || DEFAULT_IDENTITY;
+  const identities = [...list.matchAll(/^\s*\d+\)\s+([0-9a-f]{40})\s+"([^"]+)"\s*$/gim)];
+  const matches = identities.filter(([, hash, name]) => name === wanted || hash.toUpperCase() === wanted.toUpperCase());
+  if (wanted === '-' || matches.length !== 1) {
+    throw new Error(`Expected exactly one valid code signing identity for "${wanted}". Set STUDIO_CODESIGN_IDENTITY to the original signer fingerprint. Refusing ad-hoc fallback.`);
   }
-  return { appPath, install, identity };
+  return matches[0][1];
 }
 
-function listCodeSignIdentities(validOnly) {
-  try {
-    const args = ["find-identity", ...(validOnly ? ["-v"] : []), "-p", "codesigning"];
-    const out = execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    const items = [];
-    for (const line of out.split(/\r?\n/)) {
-      const m = line.match(/^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"(.*)$/);
-      if (m) {
-        items.push({
-          hash: m[1].toUpperCase(),
-          name: m[2],
-          valid: !m[3].includes("CSSMERR_"),
-        });
+function signApp(bundle, identity = process.env.STUDIO_CODESIGN_IDENTITY) {
+  assertAppStopped(bundle);
+  const signer = selectIdentity(execFileSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' }), identity);
+  const sign = (target) => execFileSync('/usr/bin/codesign', ['--force', '--sign', signer, target], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Sign nested code inside-out. Do not touch third-party executables in Resources.
+  const frameworks = path.join(bundle, 'Contents', 'Frameworks');
+  for (const entry of fs.readdirSync(frameworks, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/\.(framework|app)$/.test(entry.name)) continue;
+    const target = path.join(frameworks, entry.name);
+    if (entry.name === 'Electron Framework.framework') {
+      const dir = path.join(target, 'Versions', 'Current');
+      for (const lib of fs.readdirSync(path.join(dir, 'Libraries'))) {
+        if (lib.endsWith('.dylib')) sign(path.join(dir, 'Libraries', lib));
       }
+      sign(path.join(dir, 'Helpers', 'chrome_crashpad_handler'));
     }
-    return items;
-  } catch {
-    return [];
+    if (entry.name === 'Squirrel.framework') sign(path.join(target, 'Resources', 'ShipIt'));
+    sign(target);
   }
+  sign(bundle);
+  verifyStudioSignature(bundle, INSTALLED);
+  console.log('[sign-mac] Verified Studio bundle and persistent designated requirement.');
 }
 
-function resolveSigningIdentity(explicit) {
-  if (explicit) {
-    return { identity: explicit, persistent: explicit !== "-", label: explicit };
-  }
-  const valid = listCodeSignIdentities(true);
-  const preferredValid = valid.find((i) => i.name === DEFAULT_LOCAL_CERT);
-  if (preferredValid) {
-    return { identity: preferredValid.hash, persistent: true, label: preferredValid.name };
-  }
-  const appleDev = valid.find(
-    (i) => i.name.startsWith("Developer ID Application:") || i.name.startsWith("Apple Development:")
-  );
-  if (appleDev) {
-    return { identity: appleDev.hash, persistent: true, label: appleDev.name };
-  }
-  const anyValid = valid[0];
-  if (anyValid) {
-    return { identity: anyValid.hash, persistent: true, label: anyValid.name };
-  }
-  // Self-signed local cert in login keychain still yields a stable `certificate leaf = H"..."`
-  // designated requirement for macOS TCC persistence even before manual trust override.
-  const all = listCodeSignIdentities(false);
-  const localSelfSigned = all.find((i) => i.name === DEFAULT_LOCAL_CERT);
-  if (localSelfSigned) {
-    return {
-      identity: localSelfSigned.hash,
-      persistent: true,
-      label: `${localSelfSigned.name} (self-signed local)`,
-    };
-  }
-  return { identity: "-", persistent: false, label: "ad-hoc (-)" };
+export function afterPack({ electronPlatformName, appOutDir, packager }) {
+  if (electronPlatformName !== 'darwin') return;
+  if (process.platform !== 'darwin') throw new Error('Signing a macOS Studio release requires macOS');
+  signApp(path.join(appOutDir, `${packager.appInfo.productFilename}.app`));
 }
 
-function main() {
-  if (process.platform !== "darwin") {
-    console.log("[sign-mac] Non-macOS platform; skipping codesign.");
-    return;
-  }
-
-  const { appPath, install, identity: explicitIdentity } = parseArgs(process.argv.slice(2));
-  const targetApp = appPath ? path.resolve(appPath) : BUILT_APP;
-  if (install) assertAppStopped(INSTALLED_APP);
-  assertAppStopped(targetApp);
-
-  if (!fs.existsSync(targetApp)) {
-    throw new Error(`Target app bundle not found: ${targetApp}`);
-  }
-
-  const chosen = resolveSigningIdentity(explicitIdentity);
-  console.log(`[sign-mac] Signing ${targetApp} with: ${chosen.label}`);
-  if (!chosen.persistent && !explicitIdentity) {
-    const all = listCodeSignIdentities(false);
-    const untrusted = all.find((i) => i.name === DEFAULT_LOCAL_CERT);
-    if (untrusted) {
-      console.warn(
-        `[sign-mac] Found "${DEFAULT_LOCAL_CERT}" in keychain, but it is not trusted for Code Signing yet. Falling back to ad-hoc (-).`
-      );
-      console.warn(
-        `[sign-mac] Trust it once in Keychain Access ("代码签名" -> "始终信任") so macOS permissions survive future upgrades.`
-      );
-    } else {
-      console.warn(
-        `[sign-mac] No persistent Code Signing certificate found; using ad-hoc (-) signing.`
-      );
-    }
-  }
-
-  execFileSync("codesign", ["--force", "--deep", "--sign", chosen.identity, targetApp], {
-    stdio: "inherit",
-  });
-
-  try {
-    const dr = execFileSync("codesign", ["-dr", "-", targetApp], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const firstLine = dr
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => l.startsWith("designated"));
-    if (firstLine) {
-      console.log(`[sign-mac] ${firstLine}`);
-    }
-  } catch {
-    // Non-fatal
-  }
-
-  if (install) installSignedApp(targetApp, INSTALLED_APP);
-
-  if (chosen.persistent) {
-    console.log("[sign-mac] OK: Signed with persistent identity — macOS TCC permissions will persist across rebuilds.");
-  } else {
-    console.log("[sign-mac] OK: Signed ad-hoc.");
-  }
+if (process.argv[1] && path.resolve(process.argv[1]) === HERE) {
+  const args = process.argv.slice(2);
+  const value = flag => {
+    if (!args.includes(flag)) return undefined;
+    const val = args[args.indexOf(flag) + 1];
+    if (!val || val.startsWith('--')) throw new Error(`Missing argument for ${flag}`);
+    return val;
+  };
+  const target = path.resolve(value('--app') || BUILT);
+  if (fs.realpathSync(target) === INSTALLED) throw new Error('Sign a separate staged build, not the installed application');
+  if (args.includes('--install')) assertAppStopped(INSTALLED);
+  if (!args.includes('--install-only')) signApp(target, value('--identity'));
+  if (args.includes('--install') || args.includes('--install-only')) installSignedApp(target, INSTALLED);
 }
-
-main();

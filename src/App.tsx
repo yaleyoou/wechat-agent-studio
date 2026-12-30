@@ -558,6 +558,12 @@ export default function App() {
         })
       : () => {};
 
+    const offOpenSettings = window.studio.onOpenSettings
+      ? window.studio.onOpenSettings((section: string) => {
+          openSettingsSection(section);
+        })
+      : () => {};
+
     const offIncomingNotice = window.studio.onIncomingNotification
       ? window.studio.onIncomingNotification((payload: IncomingNotificationPayload) => {
           const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -579,9 +585,10 @@ export default function App() {
       offNavigate();
       offNavigateAssistant();
       offOpenSubagents();
+      offOpenSettings();
       offIncomingNotice();
     };
-  }, [notify]);
+  }, [notify, openSettingsSection]);
 
   // Reload chats when WeChat becomes healthy & authenticated
   const isWeChatAuthenticated = useMemo(

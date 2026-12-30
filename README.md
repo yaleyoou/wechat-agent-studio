@@ -225,12 +225,16 @@ npm start
 
 > 首次执行 `npm start` 或 `npm run pack:mac` 时，`scripts/ensure-wx-binary.mjs` 会自动拉取并校验 MIT 许可的 `wx` / `ffmpeg` / `ffprobe` 二进制文件到 `resources/bin/`。
 
-### 打包安装原生 macOS 应用（持久化本地签名，保留隐私权限）
+### 打包安装原生 macOS 应用（固定签名身份）
 
 请等后台任务完成、正常退出应用后再安装。运行中可用 `npm run pack:mac` 暂存新包，但不要直接替换 `app.asar`：旧进程缓存的资源偏移会让后续加载的面板读到错误的脚本。安装脚本检测到应用仍在运行会停止，不会强退。
 
+`pack:mac` 和 `dist:mac` 均在 `afterPack` 中签名并严格验签，默认只接受钥匙串里唯一有效的 `WeChat Agent Studio Local Signer`。使用其他证书时明确指定 `STUDIO_CODESIGN_IDENTITY`（原证书指纹）。缺失、重名、临时签名或与已安装的证书签名身份不符时停止，不自动改信任或换证书。本机签名不等于公开分发所需的公证。
+
+系统开关仍开着却不能截图时，先核对运行中的路径及 `codesign --verify --deep --strict`、`codesign -dr -` 的结果。升级前后的指定要求应兼容，不能只比较名称和 Bundle ID。不要重置隐私数据库。Studio 主进程检查录屏状态并通过 Electron 截取外部窗口，自有窗口用 `capturePage`。只有明确授予全权的主人会话有临时本地截图通道，任务结束自动关闭。未找到目标不会改截全屏或重新申请权限。
+
 ```bash
-# 一键打包、安装到 /Applications 并使用本机持久开发证书签名（升级不丢失录屏/辅助功能授权）
+# 打包、验证签名并在应用已退出时安装到 /Applications
 npm run install:mac
 open "/Applications/WeChat Agent Studio.app"
 

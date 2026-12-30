@@ -16,7 +16,7 @@
     "start": "npm run ensure:wx && npm run build && electron .",
     "pack:mac": "npm run ensure:wx && npm run build && electron-builder --mac dir",
     "sign:mac": "node scripts/sign-mac-app.mjs",
-    "install:mac": "npm run pack:mac && node scripts/sign-mac-app.mjs --install",
+    "install:mac": "npm run pack:mac && node scripts/sign-mac-app.mjs --install-only",
     "dist:mac": "npm run ensure:wx && npm run build && electron-builder --mac dmg"
   },
   "dependencies": {
@@ -38,6 +38,7 @@
     "vite": "^6.1.0"
   },
   "build": {
+    "afterPack": "./scripts/sign-mac-app.mjs",
     "appId": "io.github.yaleyoou.wechat-agent-studio",
     "productName": "WeChat Agent Studio",
     "directories": {
