@@ -42,64 +42,64 @@ const PET_BOARD_HTML = `<!doctype html>
 <meta name="color-scheme" content="dark light" />
 <style>
   :root {
-    --bg: rgba(19, 20, 20, 0.985);
-    --surface: #1d1f1e;
-    --surface-hover: #252826;
-    --input: #171918;
-    --line: #303432;
-    --line-strong: #454a47;
-    --fg: #f2f4ef;
-    --fg-secondary: #b2b8b1;
-    --fg-muted: #7e877f;
-    --fg-faint: #59615b;
-    --accent: #d7f56a;
-    --accent-ink: #18200d;
-    --accent-soft: rgba(215, 245, 106, 0.12);
-    --danger: #ee8b8b;
-    --danger-soft: rgba(238, 139, 139, 0.12);
-    --warning: #e4bb72;
-    --warning-soft: rgba(228, 187, 114, 0.12);
-    --shadow: 0 18px 50px rgba(0, 0, 0, 0.36);
+    --bg: #1d1d1f;
+    --surface: #252528;
+    --surface-hover: #303034;
+    --input: #171719;
+    --line: #38383c;
+    --line-strong: #515157;
+    --text: #f5f5f7;
+    --secondary: #b8b8be;
+    --muted: #8e8e96;
+    --faint: #66666e;
+    --accent: #65a4ff;
+    --accent-soft: rgba(101, 164, 255, 0.14);
+    --warning: #e6b65d;
+    --warning-soft: rgba(230, 182, 93, 0.14);
+    --danger: #ed8585;
+    --danger-soft: rgba(237, 133, 133, 0.14);
+    --shadow: 0 16px 42px rgba(0, 0, 0, 0.35);
   }
   body[data-light="true"] {
-    --bg: rgba(249, 249, 246, 0.985);
-    --surface: #f1f2ed;
-    --surface-hover: #e8ebe4;
+    --bg: #f7f7f8;
+    --surface: #eeeeef;
+    --surface-hover: #e4e4e7;
     --input: #ffffff;
-    --line: #d9ded5;
-    --line-strong: #c1c9bd;
-    --fg: #20251f;
-    --fg-secondary: #4e584d;
-    --fg-muted: #727c70;
-    --fg-faint: #9aa498;
-    --accent: #536a19;
-    --accent-ink: #f7f9ed;
-    --accent-soft: rgba(83, 106, 25, 0.1);
-    --danger: #b84848;
-    --danger-soft: rgba(184, 72, 72, 0.1);
-    --warning: #946817;
-    --warning-soft: rgba(148, 104, 23, 0.1);
-    --shadow: 0 18px 50px rgba(48, 57, 43, 0.12);
+    --line: #d8d8dc;
+    --line-strong: #c4c4ca;
+    --text: #1d1d1f;
+    --secondary: #5c5c63;
+    --muted: #7e7e86;
+    --faint: #a1a1a8;
+    --accent: #0a84ff;
+    --accent-soft: rgba(10, 132, 255, 0.1);
+    --warning: #9a6b16;
+    --warning-soft: rgba(154, 107, 22, 0.1);
+    --danger: #b84444;
+    --danger-soft: rgba(184, 68, 68, 0.1);
+    --shadow: 0 16px 42px rgba(40, 40, 45, 0.12);
   }
 
   * { box-sizing: border-box; }
   html, body {
     width: 100%;
     height: 100%;
+    margin: 0;
     overflow: hidden;
     background: transparent;
-    color: var(--fg);
-    font-family: "Avenir Next", "PingFang SC", "SF Pro Display", sans-serif;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  button, input, textarea { font: inherit; }
+  button, input, textarea, select { font: inherit; }
   button { color: inherit; }
-  button:focus-visible, input:focus-visible, textarea:focus-visible {
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
     outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    outline-offset: 1px;
   }
 
   .shell {
+    position: relative;
     width: 100%;
     height: 100%;
     display: flex;
@@ -107,143 +107,101 @@ const PET_BOARD_HTML = `<!doctype html>
     overflow: hidden;
     background: var(--bg);
     border: 1px solid var(--line-strong);
-    border-radius: 15px;
+    border-radius: 9px;
     box-shadow: var(--shadow);
   }
-  .topbar {
-    height: 64px;
-    padding: 0 16px;
+  .toolbar {
+    position: relative;
+    height: 46px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 14px;
+    gap: 15px;
+    padding: 0 10px 0 14px;
     border-bottom: 1px solid var(--line);
     -webkit-app-region: drag;
     flex-shrink: 0;
   }
-  .identity {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-  }
-  .identity-mark {
-    width: 28px;
-    height: 28px;
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--accent);
-    border-radius: 8px;
-    color: var(--accent);
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: -0.04em;
-  }
-  .identity-copy { min-width: 0; }
-  .identity-overline {
-    color: var(--fg-muted);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    line-height: 1.1;
-    text-transform: uppercase;
-  }
-  .identity-title {
-    margin-top: 3px;
-    color: var(--fg);
-    font-size: 13px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-  }
-  .top-actions {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    -webkit-app-region: no-drag;
-    flex-shrink: 0;
-  }
-  .top-action {
-    min-height: 28px;
-    padding: 0 8px;
-    border: 1px solid transparent;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--fg-muted);
-    cursor: pointer;
-    font-size: 11px;
-    font-weight: 600;
-    transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
-  }
-  .top-action:hover {
-    color: var(--fg);
-    background: var(--surface-hover);
-    border-color: var(--line);
-  }
-  .top-action.active {
-    color: var(--accent);
-    background: var(--accent-soft);
-    border-color: rgba(215, 245, 106, 0.26);
-  }
-  .top-action.close:hover {
-    color: var(--danger);
-    background: var(--danger-soft);
-    border-color: rgba(238, 139, 139, 0.25);
-  }
-
   .tabs {
-    height: 43px;
-    padding: 0 16px;
     display: flex;
     align-items: stretch;
-    gap: 18px;
-    border-bottom: 1px solid var(--line);
-    flex-shrink: 0;
+    align-self: stretch;
+    gap: 15px;
+    min-width: 0;
+    -webkit-app-region: no-drag;
   }
   .tab {
     position: relative;
-    min-width: 0;
     padding: 0 1px;
     border: 0;
     background: transparent;
-    color: var(--fg-muted);
+    color: var(--muted);
     cursor: pointer;
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 11.5px;
+    font-weight: 550;
     white-space: nowrap;
   }
   .tab::after {
-    content: "";
     position: absolute;
     right: 0;
     bottom: -1px;
     left: 0;
     height: 2px;
+    content: "";
     background: transparent;
   }
-  .tab:hover { color: var(--fg-secondary); }
-  .tab.active { color: var(--fg); }
+  .tab:hover { color: var(--secondary); }
+  .tab.active { color: var(--text); }
   .tab.active::after { background: var(--accent); }
-  .tab-count {
-    display: inline-flex;
-    min-width: 16px;
-    height: 16px;
-    margin-left: 4px;
-    padding: 0 4px;
+  .toolbar-actions {
+    display: flex;
     align-items: center;
-    justify-content: center;
-    border-radius: 4px;
+    gap: 2px;
+    margin-left: auto;
+    -webkit-app-region: no-drag;
+  }
+  .tool-button {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+  }
+  .tool-button:hover { background: var(--surface-hover); color: var(--text); }
+  .tool-button.close:hover { background: var(--danger-soft); color: var(--danger); }
+  .more-menu {
+    position: absolute;
+    z-index: 10;
+    top: 38px;
+    right: 35px;
+    width: 148px;
+    padding: 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: 7px;
     background: var(--surface);
-    color: var(--fg-muted);
-    font-size: 10px;
-    font-variant-numeric: tabular-nums;
+    box-shadow: var(--shadow);
   }
+  .more-menu.hidden { display: none; }
+  .menu-item {
+    display: block;
+    width: 100%;
+    height: 29px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 11px;
+    text-align: left;
+  }
+  .menu-item:hover { background: var(--surface-hover); color: var(--text); }
 
-  .body {
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-  }
+  .body { flex: 1; min-height: 0; overflow: hidden; }
   .pane {
     display: none;
     width: 100%;
@@ -261,187 +219,195 @@ const PET_BOARD_HTML = `<!doctype html>
     scrollbar-color: var(--line-strong) transparent;
   }
   .scroll::-webkit-scrollbar { width: 6px; }
-  .scroll::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
+  .scroll::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 99px; }
 
-  .pane-intro {
-    padding: 18px 17px 12px;
+  .filter-bar {
     display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 12px;
+    align-items: center;
+    gap: 14px;
+    height: 40px;
+    padding: 0 15px;
+    border-bottom: 1px solid var(--line);
     flex-shrink: 0;
   }
-  .pane-kicker {
-    color: var(--accent);
+  .filter {
+    height: 40px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 11px;
+  }
+  .filter:hover { color: var(--secondary); }
+  .filter.active { color: var(--text); }
+  .schedule-list { padding: 2px 15px 18px; }
+  .schedule-group { margin-top: 12px; }
+  .group-title {
+    height: 26px;
+    display: flex;
+    align-items: center;
+    color: var(--muted);
     font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
-  }
-  .pane-title {
-    margin-top: 4px;
-    color: var(--fg);
-    font-size: 20px;
     font-weight: 650;
-    letter-spacing: -0.04em;
   }
-  .pane-note {
-    max-width: 150px;
-    color: var(--fg-muted);
-    font-size: 10.5px;
-    line-height: 1.45;
-    text-align: right;
+  .schedule-row {
+    min-height: 46px;
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 9px;
+    border-top: 1px solid var(--line);
   }
+  .schedule-time {
+    color: var(--secondary);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .schedule-main { min-width: 0; }
+  .schedule-title {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 550;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .schedule-detail {
+    margin-top: 2px;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .schedule-source {
+    color: var(--muted);
+    font-size: 10px;
+    white-space: nowrap;
+  }
+  .schedule-source.wechat { color: var(--secondary); }
+  .schedule-source.assistant { color: var(--accent); }
 
-  .memo-compose {
-    margin: 0 17px 9px;
+  .memo-toolbar {
     display: flex;
     align-items: center;
     gap: 8px;
-    border-bottom: 1px solid var(--line-strong);
+    height: 44px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--line);
     flex-shrink: 0;
-  }
-  .compose-mark {
-    width: 24px;
-    height: 24px;
-    display: grid;
-    place-items: center;
-    color: var(--accent);
-    font-size: 20px;
-    font-weight: 300;
   }
   .memo-input {
     min-width: 0;
     flex: 1;
-    height: 36px;
-    padding: 0;
+    height: 28px;
+    padding: 0 8px;
     border: 0;
-    background: transparent;
-    color: var(--fg);
-    font-size: 13px;
-  }
-  .memo-input::placeholder { color: var(--fg-faint); }
-  .memo-input:focus { outline: none; }
-  .memo-add {
-    height: 27px;
-    padding: 0 9px;
-    border: 1px solid var(--line-strong);
-    border-radius: 6px;
-    background: transparent;
-    color: var(--fg-secondary);
-    cursor: pointer;
-    font-size: 11px;
-    font-weight: 650;
-  }
-  .memo-add:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-  .memo-options {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0 17px 11px 49px;
-    flex-wrap: wrap;
-    flex-shrink: 0;
-  }
-  .option-label {
-    margin-right: 2px;
-    color: var(--fg-faint);
-    font-size: 10px;
-  }
-  .option {
-    height: 23px;
-    padding: 0 7px;
-    border: 1px solid var(--line);
     border-radius: 5px;
     background: transparent;
-    color: var(--fg-muted);
-    cursor: pointer;
-    font-size: 10.5px;
+    color: var(--text);
+    font-size: 12px;
   }
-  .option:hover { color: var(--fg-secondary); border-color: var(--line-strong); }
-  .option.active {
-    border-color: rgba(215, 245, 106, 0.4);
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-  .custom-date {
-    display: none;
-    width: 100%;
-    height: 28px;
-    padding: 0 7px;
+  .memo-input::placeholder { color: var(--muted); }
+  .memo-input:focus { outline: none; background: var(--input); }
+  .remind-select {
+    width: 82px;
+    height: 27px;
+    padding: 0 5px;
     border: 1px solid var(--line);
     border-radius: 5px;
     background: var(--input);
-    color: var(--fg-secondary);
-    font-size: 11px;
-  }
-  .custom-date.show { display: block; }
-
-  .memo-section {
-    padding: 0 17px;
-  }
-  .section-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 28px;
-    color: var(--fg-muted);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  .section-heading button {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--fg-faint);
+    color: var(--muted);
     cursor: pointer;
     font-size: 10px;
   }
-  .section-heading button:hover { color: var(--fg-secondary); }
+  .memo-save {
+    width: 27px;
+    height: 27px;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 5px;
+    background: transparent;
+    color: var(--secondary);
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+  }
+  .memo-save:hover { border-color: var(--accent); color: var(--accent); }
+  .custom-date {
+    display: none;
+    position: absolute;
+    top: 76px;
+    right: 50px;
+    z-index: 5;
+    height: 28px;
+    padding: 0 5px;
+    border: 1px solid var(--line-strong);
+    border-radius: 5px;
+    background: var(--input);
+    color: var(--secondary);
+    font-size: 10px;
+  }
+  .custom-date.show { display: block; }
+  .memo-list { padding: 0 14px 18px; }
+  .memo-section { margin-top: 9px; }
+  .section-title {
+    height: 27px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 650;
+  }
+  .section-title button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 10px;
+  }
   .memo-row {
+    min-height: 44px;
     display: flex;
     align-items: flex-start;
-    gap: 9px;
-    padding: 11px 0;
+    gap: 8px;
+    padding: 9px 0;
     border-top: 1px solid var(--line);
   }
   .memo-row.done { opacity: 0.45; }
   .check {
-    width: 17px;
-    height: 17px;
+    width: 16px;
+    height: 16px;
     margin-top: 1px;
     padding: 0;
-    border: 1px solid var(--fg-muted);
+    border: 1px solid var(--muted);
     border-radius: 50%;
     background: transparent;
-    color: var(--accent-ink);
+    color: var(--bg);
     cursor: pointer;
     flex-shrink: 0;
     font-size: 10px;
-    line-height: 15px;
+    line-height: 14px;
   }
   .check:hover { border-color: var(--accent); }
-  .check.checked {
-    border-color: var(--accent);
-    background: var(--accent);
-  }
+  .check.checked { border-color: var(--accent); background: var(--accent); }
   .memo-copy { min-width: 0; flex: 1; }
   .memo-title {
-    color: var(--fg);
-    font-size: 13px;
-    font-weight: 600;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 550;
     line-height: 1.35;
     overflow-wrap: anywhere;
   }
-  .memo-row.done .memo-title { text-decoration: line-through; color: var(--fg-muted); }
+  .memo-row.done .memo-title { text-decoration: line-through; color: var(--muted); }
   .memo-detail {
-    margin-top: 3px;
-    color: var(--fg-muted);
-    font-size: 11px;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 10.5px;
     line-height: 1.4;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -449,412 +415,238 @@ const PET_BOARD_HTML = `<!doctype html>
   .memo-meta {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 6px;
+    gap: 7px;
+    margin-top: 4px;
   }
-  .due {
-    color: var(--fg-secondary);
-    font-size: 10.5px;
+  .memo-due {
+    color: var(--secondary);
+    font-size: 10px;
     font-variant-numeric: tabular-nums;
   }
-  .due::before {
-    content: "";
-    display: inline-block;
-    width: 5px;
-    height: 5px;
-    margin: 0 5px 1px 0;
-    border-radius: 50%;
-    background: var(--accent);
-  }
-  .due.overdue { color: var(--warning); }
-  .due.overdue::before { background: var(--warning); }
-  .memo-actions {
-    display: flex;
-    gap: 1px;
-    opacity: 0;
-    transition: opacity 140ms ease;
-  }
-  .memo-row:hover .memo-actions, .memo-actions:focus-within { opacity: 1; }
-  .row-action {
+  .memo-due.overdue { color: var(--warning); }
+  .memo-action {
     width: 24px;
-    height: 24px;
+    height: 22px;
     padding: 0;
     border: 0;
-    border-radius: 5px;
+    border-radius: 4px;
     background: transparent;
-    color: var(--fg-faint);
+    color: var(--faint);
     cursor: pointer;
-    font-size: 12px;
+    font-size: 11px;
+    opacity: 0;
   }
-  .row-action:hover { background: var(--surface-hover); color: var(--fg-secondary); }
-  .row-action.danger:hover { color: var(--danger); background: var(--danger-soft); }
-  .reminder-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 0;
-    border-top: 1px solid var(--line);
-  }
-  .reminder-mark {
-    width: 17px;
-    height: 17px;
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--line-strong);
-    border-radius: 5px;
-    color: var(--accent);
-    font-size: 10px;
-    flex-shrink: 0;
-  }
-  .reminder-copy { min-width: 0; flex: 1; }
-  .reminder-title {
-    color: var(--fg-secondary);
-    font-size: 12px;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .reminder-time {
-    margin-top: 2px;
-    color: var(--fg-muted);
-    font-size: 10px;
-    font-variant-numeric: tabular-nums;
-  }
-  .empty {
-    padding: 36px 14px;
-    color: var(--fg-muted);
-    font-size: 12px;
-    line-height: 1.7;
-    text-align: center;
-  }
-  .empty strong {
-    display: block;
-    margin-bottom: 4px;
-    color: var(--fg-secondary);
-    font-size: 13px;
-    font-weight: 600;
-  }
+  .memo-row:hover .memo-action, .memo-action:focus { opacity: 1; }
+  .memo-action:hover { background: var(--surface-hover); color: var(--secondary); }
+  .memo-action.danger:hover { color: var(--danger); background: var(--danger-soft); }
 
-  .assistant-list {
+  .chat-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 17px;
+    padding: 14px;
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
   }
-  .assistant-list::-webkit-scrollbar { width: 6px; }
-  .assistant-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
-  .assistant-empty {
-    padding: 42px 8px 26px;
-  }
-  .assistant-empty strong {
-    font-size: 20px;
-    letter-spacing: -0.04em;
-  }
-  .assistant-empty span { display: block; color: var(--fg-muted); }
-  .suggestions {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    margin-top: 22px;
-  }
-  .suggestion {
-    padding: 0 0 3px;
-    border: 0;
-    border-bottom: 1px solid var(--line);
-    background: transparent;
-    color: var(--fg-secondary);
-    cursor: pointer;
-    font-size: 11.5px;
-    text-align: left;
-  }
-  .suggestion:hover { color: var(--accent); border-color: var(--accent); }
+  .chat-list::-webkit-scrollbar { width: 6px; }
+  .chat-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 99px; }
   .message {
     max-width: 88%;
-    margin-bottom: 18px;
-    color: var(--fg-secondary);
-    font-size: 12.5px;
-    line-height: 1.62;
+    margin-bottom: 16px;
+    color: var(--secondary);
+    font-size: 12px;
+    line-height: 1.6;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .message.user {
     margin-left: auto;
-    padding: 8px 10px;
+    padding: 7px 9px;
     border-left: 2px solid var(--accent);
-    color: var(--fg);
+    color: var(--text);
   }
-  .message.assistant { padding-left: 11px; border-left: 1px solid var(--line-strong); }
+  .message.assistant { padding-left: 9px; border-left: 1px solid var(--line-strong); }
   .message.system {
     max-width: 100%;
-    padding: 7px 10px;
+    padding: 6px 8px;
     border: 1px solid var(--line);
-    color: var(--fg-muted);
-    font-size: 11px;
+    color: var(--muted);
+    font-size: 10.5px;
   }
-  .message-actions {
+  .message-actions { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
+  .message-action { color: var(--muted); font-size: 10px; }
+  .chat-compose {
     display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    margin-top: 6px;
-  }
-  .message-action {
-    padding: 2px 6px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    color: var(--fg-muted);
-    font-size: 10px;
-  }
-  .assistant-compose {
-    padding: 10px 17px 14px;
+    align-items: flex-end;
+    gap: 7px;
+    padding: 9px 12px 11px;
     border-top: 1px solid var(--line);
     flex-shrink: 0;
   }
-  .assistant-input-wrap {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    padding: 8px 8px 8px 11px;
-    border: 1px solid var(--line-strong);
-    border-radius: 8px;
-    background: var(--input);
-  }
-  .assistant-input-wrap:focus-within { border-color: var(--accent); }
-  .assistant-input {
+  .chat-input {
     min-width: 0;
+    min-height: 29px;
+    max-height: 96px;
     flex: 1;
-    min-height: 20px;
-    max-height: 100px;
-    padding: 0;
+    padding: 6px 8px;
     resize: none;
-    border: 0;
-    background: transparent;
-    color: var(--fg);
-    font-size: 12px;
-    line-height: 1.5;
-  }
-  .assistant-input:focus { outline: none; }
-  .assistant-input::placeholder { color: var(--fg-faint); }
-  .send {
-    height: 26px;
-    padding: 0 9px;
-    border: 0;
+    border: 1px solid var(--line);
     border-radius: 5px;
-    background: var(--accent);
-    color: var(--accent-ink);
+    background: var(--input);
+    color: var(--text);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .chat-input:focus { border-color: var(--accent); outline: none; }
+  .chat-input::placeholder { color: var(--muted); }
+  .send {
+    height: 29px;
+    padding: 0 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: 5px;
+    background: transparent;
+    color: var(--secondary);
     cursor: pointer;
-    font-size: 11px;
-    font-weight: 700;
-    flex-shrink: 0;
+    font-size: 10.5px;
   }
-  .send:hover { filter: brightness(1.08); }
-  .send.busy { background: var(--warning); }
-  .assistant-hint {
-    margin-top: 6px;
-    color: var(--fg-faint);
-    font-size: 9.5px;
-  }
+  .send:hover { border-color: var(--accent); color: var(--accent); }
+  .send.busy { border-color: var(--warning); color: var(--warning); }
 
-  .timer-pane {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 20px 17px 17px;
-  }
-  .timer-overline {
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
-  }
-  .timer-display {
-    margin-top: 26px;
-    color: var(--fg);
-    font-family: "Avenir Next", "SF Pro Display", sans-serif;
-    font-size: 64px;
+  .timer-pane { padding: 24px 15px 15px; overflow-y: auto; }
+  .timer-value {
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 54px;
     font-weight: 500;
-    letter-spacing: -0.08em;
-    line-height: 0.9;
+    letter-spacing: -0.07em;
+    line-height: 1;
     font-variant-numeric: tabular-nums;
   }
   .timer-label {
     min-height: 18px;
-    margin-top: 12px;
-    color: var(--fg-muted);
-    font-size: 12px;
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: 11px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .timer-track {
-    height: 3px;
-    margin-top: 20px;
-    overflow: hidden;
-    border-radius: 999px;
-    background: var(--line);
-  }
-  .timer-progress {
-    width: 0;
-    height: 100%;
-    background: var(--accent);
-    transition: width 500ms linear;
-  }
   .timer-status {
-    margin-top: 8px;
-    color: var(--fg-faint);
+    margin-top: 4px;
+    color: var(--faint);
     font-size: 10px;
   }
-  .timer-divider {
-    height: 1px;
-    margin: 26px 0 17px;
-    background: var(--line);
-  }
-  .timer-caption {
-    color: var(--fg-muted);
-    font-size: 11px;
-  }
-  .timer-presets {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-    margin-top: 10px;
-  }
+  .timer-rule { height: 1px; margin: 22px 0 15px; background: var(--line); }
+  .timer-caption { color: var(--muted); font-size: 10px; }
+  .timer-presets { display: flex; gap: 6px; margin-top: 8px; }
   .timer-preset {
-    height: 34px;
+    height: 30px;
+    flex: 1;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 5px;
     background: transparent;
-    color: var(--fg-secondary);
+    color: var(--secondary);
     cursor: pointer;
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
+    font-size: 10px;
   }
   .timer-preset:hover { border-color: var(--accent); color: var(--accent); }
-  .timer-form {
-    display: grid;
-    grid-template-columns: 88px 1fr auto;
-    gap: 6px;
-    margin-top: 8px;
-  }
+  .timer-form { display: grid; grid-template-columns: 76px 1fr auto; gap: 6px; margin-top: 8px; }
   .timer-field {
-    width: 100%;
-    height: 34px;
-    padding: 0 9px;
+    min-width: 0;
+    height: 30px;
+    padding: 0 7px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 5px;
     background: var(--input);
-    color: var(--fg-secondary);
-    font-size: 11px;
+    color: var(--secondary);
+    font-size: 10.5px;
   }
   .timer-field:focus { border-color: var(--accent); outline: none; }
   .timer-start, .timer-cancel {
-    height: 34px;
-    padding: 0 10px;
+    height: 30px;
+    padding: 0 9px;
     border: 1px solid var(--line-strong);
-    border-radius: 6px;
+    border-radius: 5px;
     background: transparent;
-    color: var(--fg-secondary);
+    color: var(--secondary);
     cursor: pointer;
-    font-size: 11px;
-    font-weight: 650;
+    font-size: 10.5px;
     white-space: nowrap;
   }
   .timer-start:hover { border-color: var(--accent); color: var(--accent); }
   .timer-cancel:hover { border-color: var(--danger); color: var(--danger); }
-  .timer-footer {
-    margin-top: 24px;
-    color: var(--fg-faint);
-    font-size: 10px;
-    line-height: 1.5;
+  .empty {
+    padding: 20px 10px;
+    color: var(--muted);
+    font-size: 11px;
+    text-align: center;
   }
-
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      scroll-behavior: auto !important;
-      transition-duration: 0.01ms !important;
-      animation-duration: 0.01ms !important;
-    }
+    *, *::before, *::after { transition-duration: 0.01ms !important; }
   }
 </style>
 </head>
 <body>
   <div class="shell">
-    <header class="topbar">
-      <div class="identity">
-        <div class="identity-mark">Y</div>
-        <div class="identity-copy">
-          <div class="identity-overline">YyX</div>
-          <div class="identity-title">个人工作台</div>
-        </div>
+    <header class="toolbar">
+      <nav class="tabs" aria-label="桌宠工具">
+        <button class="tab active" data-tab="schedule">日程</button>
+        <button class="tab" data-tab="memos">便签 <span id="memoCount"></span></button>
+        <button class="tab" data-tab="assistant">对话</button>
+        <button class="tab" data-tab="timer">计时</button>
+      </nav>
+      <div class="toolbar-actions">
+        <button class="tool-button" id="btnMore" title="更多">…</button>
+        <button class="tool-button close" id="btnClose" title="收起">×</button>
       </div>
-      <div class="top-actions">
-        <button class="top-action" id="btnPin" title="固定到桌面">固定</button>
-        <button class="top-action" id="btnTop" title="保持窗口置顶" style="display:none;">置顶</button>
-        <button class="top-action" id="btnMain" title="打开主窗口的个人助手">主窗口</button>
-        <button class="top-action close" id="btnClose" title="收起面板">收起</button>
+      <div class="more-menu hidden" id="moreMenu">
+        <button class="menu-item" id="btnPin">固定到桌面</button>
+        <button class="menu-item" id="btnTop">保持置顶</button>
+        <button class="menu-item" id="btnMain">打开主窗口</button>
       </div>
     </header>
 
-    <nav class="tabs" aria-label="个人工作台">
-      <button class="tab active" data-tab="memos" id="tabMemos">便签 <span class="tab-count" id="memoCount">0</span></button>
-      <button class="tab" data-tab="assistant" id="tabAssistant">助手</button>
-      <button class="tab" data-tab="timer" id="tabTimer">计时</button>
-    </nav>
-
     <main class="body">
-      <section class="pane active" id="paneMemos">
-        <div class="pane-intro">
-          <div>
-            <div class="pane-kicker">YyX / Today</div>
-            <div class="pane-title">便签</div>
-          </div>
-          <div class="pane-note">只显示你的个人提醒</div>
+      <section class="pane active" id="paneSchedule">
+        <div class="filter-bar">
+          <button class="filter active" data-schedule-filter="all">全部</button>
+          <button class="filter" data-schedule-filter="wechat">微信</button>
+          <button class="filter" data-schedule-filter="assistant">个人助手</button>
         </div>
+        <div class="scroll schedule-list" id="scheduleList"></div>
+      </section>
 
-        <div class="memo-compose">
-          <div class="compose-mark">＋</div>
-          <input class="memo-input" id="memoTitleInput" placeholder="写下要记住的事" autocomplete="off" />
-          <button class="memo-add" id="btnAddMemo">保存</button>
+      <section class="pane" id="paneMemos">
+        <div class="memo-toolbar">
+          <input class="memo-input" id="memoTitleInput" placeholder="添加便签…" autocomplete="off" />
+          <select class="remind-select" id="remindSelect" aria-label="提醒时间">
+            <option value="none">不提醒</option>
+            <option value="15m">15 分钟</option>
+            <option value="1h">1 小时</option>
+            <option value="tonight">今晚 20:00</option>
+            <option value="tomorrow">明早 09:00</option>
+            <option value="custom">自定义</option>
+          </select>
+          <button class="memo-save" id="btnAddMemo" title="保存">＋</button>
         </div>
-        <div class="memo-options">
-          <span class="option-label">提醒</span>
-          <button class="option active" data-remind="none">不提醒</button>
-          <button class="option" data-remind="15m">15 分钟</button>
-          <button class="option" data-remind="1h">1 小时</button>
-          <button class="option" data-remind="tonight">今晚 20:00</button>
-          <button class="option" data-remind="tomorrow">明早 09:00</button>
-          <button class="option" data-remind="custom">自定义</button>
-          <input class="custom-date" type="datetime-local" id="customDtInput" aria-label="自定义提醒时间" />
-        </div>
-
-        <div class="scroll" id="memoList"></div>
+        <input class="custom-date" type="datetime-local" id="customDtInput" aria-label="自定义提醒时间" />
+        <div class="scroll memo-list" id="memoList"></div>
       </section>
 
       <section class="pane" id="paneAssistant">
-        <div class="assistant-list" id="chatList"></div>
-        <div class="assistant-compose">
-          <div class="assistant-input-wrap">
-            <textarea class="assistant-input" id="chatInput" rows="1" placeholder="告诉 YyX 助手你要做什么" aria-label="给个人助手发消息"></textarea>
-            <button class="send" id="btnSendChat">发送</button>
-          </div>
-          <div class="assistant-hint">Enter 发送 · Shift + Enter 换行</div>
+        <div class="chat-list" id="chatList"></div>
+        <div class="chat-compose">
+          <textarea class="chat-input" id="chatInput" rows="1" placeholder="发消息…" aria-label="给个人助手发消息"></textarea>
+          <button class="send" id="btnSendChat">发送</button>
         </div>
       </section>
 
       <section class="pane" id="paneTimer">
         <div class="timer-pane">
-          <div class="timer-overline">YyX / Focus</div>
-          <div class="timer-display" id="timerTime">00:00</div>
-          <div class="timer-label" id="timerLabel">还没有正在运行的计时</div>
-          <div class="timer-track"><div class="timer-progress" id="timerProgress"></div></div>
-          <div class="timer-status" id="timerStatus">完成后桌宠会提醒你</div>
-
-          <div class="timer-divider"></div>
+          <div class="timer-value" id="timerTime">00:00</div>
+          <div class="timer-label" id="timerLabel"></div>
+          <div class="timer-status" id="timerStatus">未开始</div>
+          <div class="timer-rule"></div>
           <div class="timer-caption">快速开始</div>
           <div class="timer-presets">
             <button class="timer-preset" data-min="15">15 分钟</button>
@@ -864,11 +656,10 @@ const PET_BOARD_HTML = `<!doctype html>
           </div>
           <div class="timer-form">
             <input class="timer-field" type="number" min="1" max="240" value="25" id="customMinInput" aria-label="分钟数" />
-            <input class="timer-field" type="text" id="customTimerLabel" placeholder="计时名称（可选）" aria-label="计时名称" />
+            <input class="timer-field" type="text" id="customTimerLabel" placeholder="名称" aria-label="计时名称" />
             <button class="timer-start" id="btnStartCustomTimer">开始</button>
           </div>
-          <button class="timer-cancel" id="btnCancelTimer" style="display:none; margin-top:8px;">结束当前计时</button>
-          <div class="timer-footer">这是 YyX 的专注计时。时长可以随时自定义，最长 240 分钟。</div>
+          <button class="timer-cancel" id="btnCancelTimer" style="display:none; margin-top:8px;">结束计时</button>
         </div>
       </section>
     </main>
@@ -878,8 +669,8 @@ const PET_BOARD_HTML = `<!doctype html>
     const bridge = window.petBoardBridge;
     let payload = null;
     let selectedRemind = "none";
+    let scheduleFilter = "all";
     let showDoneMemos = false;
-    let tickTimer = null;
     const $ = (id) => document.getElementById(id);
 
     function escapeHtml(value) {
@@ -890,121 +681,127 @@ const PET_BOARD_HTML = `<!doctype html>
         .replace(/"/g, "&quot;");
     }
 
+    function fmtTime(ts) {
+      if (!ts) return "";
+      const date = new Date(ts);
+      return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+    }
+
+    function fmtDate(ts) {
+      const date = new Date(ts);
+      return String(date.getMonth() + 1).padStart(2, "0") + "/" + String(date.getDate()).padStart(2, "0");
+    }
+
     function fmtDue(ts) {
       if (!ts) return "";
-      const d = new Date(ts);
+      const date = new Date(ts);
       const now = new Date();
-      const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-      const hh = String(d.getHours()).padStart(2, "0");
-      const mm = String(d.getMinutes()).padStart(2, "0");
-      if (sameDay) return "今天 " + hh + ":" + mm;
-      return String(d.getMonth() + 1).padStart(2, "0") + "/" + String(d.getDate()).padStart(2, "0") + " " + hh + ":" + mm;
+      const sameDay = date.toDateString() === now.toDateString();
+      return sameDay ? "今天 " + fmtTime(ts) : fmtDate(ts) + " " + fmtTime(ts);
     }
 
-    function fmtRemain(endAt) {
-      const seconds = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
-      const minutes = Math.floor(seconds / 60);
-      const rest = seconds % 60;
-      return String(minutes).padStart(2, "0") + ":" + String(rest).padStart(2, "0");
+    function dayGroup(ts) {
+      if (!ts) return "之后";
+      const date = new Date(ts);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const tomorrow = new Date(today);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const dateStart = new Date(date);
+      dateStart.setHours(0, 0, 0, 0);
+      if (dateStart.getTime() === today.getTime()) return "今天";
+      if (dateStart.getTime() === tomorrow.getTime()) return "明天";
+      return fmtDate(ts);
     }
 
-    function switchTabUI(tab) {
-      document.querySelectorAll(".tab").forEach((button) => {
-        button.classList.toggle("active", button.dataset.tab === tab);
-      });
+    function sourceForTask(task) {
+      return task.targetThreadId === "__assistant__" ? "assistant" : "wechat";
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll(".tab").forEach((button) => button.classList.toggle("active", button.dataset.tab === tab));
+      $("paneSchedule").classList.toggle("active", tab === "schedule");
       $("paneMemos").classList.toggle("active", tab === "memos");
       $("paneAssistant").classList.toggle("active", tab === "assistant");
       $("paneTimer").classList.toggle("active", tab === "timer");
       if (tab === "assistant") {
-        requestAnimationFrame(() => {
-          const list = $("chatList");
-          list.scrollTop = list.scrollHeight;
-        });
+        requestAnimationFrame(() => { $("chatList").scrollTop = $("chatList").scrollHeight; });
       }
     }
 
-    function renderTimer() {
-      const timer = payload && payload.focusTimer;
-      const active = Boolean(timer && timer.active && timer.endAt && timer.endAt > Date.now());
-      const time = $("timerTime");
-      const label = $("timerLabel");
-      const progress = $("timerProgress");
-      const status = $("timerStatus");
-      const cancel = $("btnCancelTimer");
-      if (!active) {
-        time.textContent = "00:00";
-        label.textContent = "还没有正在运行的计时";
-        progress.style.width = "0%";
-        status.textContent = "完成后桌宠会提醒你";
-        cancel.style.display = "none";
+    function renderSchedule() {
+      const list = $("scheduleList");
+      const tasks = ((payload && payload.scheduledTasks) || [])
+        .filter((task) => task.enabled && task.status === "active")
+        .filter((task) => scheduleFilter === "all" || sourceForTask(task) === scheduleFilter)
+        .sort((a, b) => (a.nextRunAt || Number.MAX_SAFE_INTEGER) - (b.nextRunAt || Number.MAX_SAFE_INTEGER));
+      if (tasks.length === 0) {
+        list.innerHTML = '<div class="empty">暂无日程</div>';
         return;
       }
-      const total = Math.max(60_000, Number(timer.durationMinutes || 25) * 60_000);
-      const remain = Math.max(0, timer.endAt - Date.now());
-      time.textContent = fmtRemain(timer.endAt);
-      label.textContent = timer.label || "专注计时";
-      progress.style.width = Math.round(Math.min(1, Math.max(0, 1 - remain / total)) * 100) + "%";
-      status.textContent = "进行中";
-      cancel.style.display = "block";
+      const groups = new Map();
+      tasks.forEach((task) => {
+        const key = dayGroup(task.nextRunAt);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(task);
+      });
+      let html = "";
+      groups.forEach((items, group) => {
+        html += '<div class="schedule-group"><div class="group-title">' + escapeHtml(group) + '</div>';
+        items.forEach((task) => {
+          const source = sourceForTask(task);
+          const sourceText = source === "assistant" ? "个人助手" : "微信 · YxY";
+          const detail = task.schedule && task.schedule.kind === "daily" ? "每天" : (task.schedule && task.schedule.kind === "weekly" ? "每周" : "一次");
+          html += '<div class="schedule-row">' +
+            '<div class="schedule-time">' + escapeHtml(task.nextRunAt ? fmtTime(task.nextRunAt) : "—") + '</div>' +
+            '<div class="schedule-main"><div class="schedule-title">' + escapeHtml(task.title) + '</div><div class="schedule-detail">' + escapeHtml(detail) + '</div></div>' +
+            '<div class="schedule-source ' + source + '">' + escapeHtml(sourceText) + '</div>' +
+          '</div>';
+        });
+        html += '</div>';
+      });
+      list.innerHTML = html;
     }
 
     function renderMemos() {
       const list = $("memoList");
       const memos = (payload && payload.memos) || [];
-      const tasks = ((payload && payload.scheduledTasks) || []).filter((task) => task.enabled && task.status === "active" && task.targetThreadId === "__assistant__");
       const pending = memos.filter((memo) => !memo.done);
       const done = memos.filter((memo) => memo.done);
-      $("memoCount").textContent = String(pending.length);
-
+      $("memoCount").textContent = pending.length ? " " + pending.length : "";
       let html = "";
-      if (pending.length === 0 && tasks.length === 0) {
-        html += '<div class="empty"><strong>今天很干净</strong><span>写下一条要记住的事，提醒只会发给 YyX。</span></div>';
+      if (pending.length === 0 && done.length === 0) {
+        list.innerHTML = '<div class="empty">暂无便签</div>';
+        return;
       }
       if (pending.length > 0) {
-        html += '<div class="memo-section"><div class="section-heading"><span>待处理</span><span>' + pending.length + '</span></div>';
-        for (const memo of pending) {
+        html += '<div class="memo-section"><div class="section-title"><span>未完成</span><span>' + pending.length + '</span></div>';
+        pending.forEach((memo) => {
           const overdue = Boolean(memo.remindAt && memo.remindAt <= Date.now());
           html += '<div class="memo-row">' +
-            '<button class="check" data-toggle="' + escapeHtml(memo.id) + '" title="标记完成" aria-label="标记完成"></button>' +
-            '<div class="memo-copy">' +
-              '<div class="memo-title">' + escapeHtml(memo.title) + '</div>' +
-              (memo.content ? '<div class="memo-detail">' + escapeHtml(memo.content) + '</div>' : '') +
-              (memo.remindAt ? '<div class="memo-meta"><span class="due ' + (overdue ? 'overdue' : '') + '">' + escapeHtml(fmtDue(memo.remindAt)) + (overdue ? ' · 到点' : '') + '</span>' + (overdue ? '<button class="option" data-snooze="' + escapeHtml(memo.id) + '">推迟 10 分钟</button>' : '') + '</div>' : '') +
-            '</div>' +
-            '<div class="memo-actions"><button class="row-action" data-pin="' + escapeHtml(memo.id) + '" title="' + (memo.pinned ? '取消置顶' : '置顶') + '">' + (memo.pinned ? '置顶' : '·') + '</button><button class="row-action danger" data-del="' + escapeHtml(memo.id) + '" title="删除">×</button></div>' +
-          '</div>';
-        }
-        html += '</div>';
-      }
-      if (tasks.length > 0) {
-        html += '<div class="memo-section"><div class="section-heading"><span>个人提醒</span><span>' + tasks.length + '</span></div>';
-        for (const task of tasks.slice(0, 6)) {
-          html += '<div class="reminder-row"><div class="reminder-mark">·</div><div class="reminder-copy"><div class="reminder-title">' + escapeHtml(task.title) + '</div><div class="reminder-time">' + (task.nextRunAt ? escapeHtml(fmtDue(task.nextRunAt)) : '等待下一次运行') + '</div></div></div>';
-        }
+            '<button class="check" data-toggle="' + escapeHtml(memo.id) + '" title="完成"> </button>' +
+            '<div class="memo-copy"><div class="memo-title">' + escapeHtml(memo.title) + '</div>' +
+            (memo.content ? '<div class="memo-detail">' + escapeHtml(memo.content) + '</div>' : '') +
+            (memo.remindAt ? '<div class="memo-meta"><span class="memo-due ' + (overdue ? 'overdue' : '') + '">' + escapeHtml(fmtDue(memo.remindAt)) + '</span>' + (overdue ? '<button class="memo-action" data-snooze="' + escapeHtml(memo.id) + '" style="opacity:1;">推迟</button>' : '') + '</div>' : '') +
+            '</div><button class="memo-action" data-pin="' + escapeHtml(memo.id) + '" title="置顶">' + (memo.pinned ? '置顶' : '·') + '</button><button class="memo-action danger" data-del="' + escapeHtml(memo.id) + '" title="删除">×</button></div>';
+        });
         html += '</div>';
       }
       if (done.length > 0) {
-        html += '<div class="memo-section"><div class="section-heading"><button id="toggleDoneRow">已完成 · ' + done.length + ' · ' + (showDoneMemos ? '收起' : '展开') + '</button></div>';
+        html += '<div class="memo-section"><div class="section-title"><button id="toggleDone">已完成 · ' + done.length + ' · ' + (showDoneMemos ? '收起' : '展开') + '</button></div>';
         if (showDoneMemos) {
-          for (const memo of done.slice(0, 20)) {
-            html += '<div class="memo-row done"><button class="check checked" data-toggle="' + escapeHtml(memo.id) + '" title="恢复" aria-label="恢复">✓</button><div class="memo-copy"><div class="memo-title">' + escapeHtml(memo.title) + '</div></div><div class="memo-actions"><button class="row-action danger" data-del="' + escapeHtml(memo.id) + '" title="删除">×</button></div></div>';
-          }
+          done.slice(0, 30).forEach((memo) => {
+            html += '<div class="memo-row done"><button class="check checked" data-toggle="' + escapeHtml(memo.id) + '" title="恢复">✓</button><div class="memo-copy"><div class="memo-title">' + escapeHtml(memo.title) + '</div></div><button class="memo-action danger" data-del="' + escapeHtml(memo.id) + '" title="删除">×</button></div>';
+          });
         }
         html += '</div>';
       }
       list.innerHTML = html;
-
-      const toggleDone = $("toggleDoneRow");
+      const toggleDone = $("toggleDone");
       if (toggleDone) toggleDone.onclick = () => { showDoneMemos = !showDoneMemos; renderMemos(); };
-      list.querySelectorAll("[data-toggle]").forEach((button) => {
-        button.onclick = () => bridge.toggleMemoDone(button.dataset.toggle);
-      });
-      list.querySelectorAll("[data-del]").forEach((button) => {
-        button.onclick = () => bridge.deleteMemo(button.dataset.del);
-      });
-      list.querySelectorAll("[data-snooze]").forEach((button) => {
-        button.onclick = () => bridge.snoozeMemo(button.dataset.snooze, 10);
-      });
+      list.querySelectorAll("[data-toggle]").forEach((button) => { button.onclick = () => bridge.toggleMemoDone(button.dataset.toggle); });
+      list.querySelectorAll("[data-del]").forEach((button) => { button.onclick = () => bridge.deleteMemo(button.dataset.del); });
+      list.querySelectorAll("[data-snooze]").forEach((button) => { button.onclick = () => bridge.snoozeMemo(button.dataset.snooze, 10); });
       list.querySelectorAll("[data-pin]").forEach((button) => {
         button.onclick = () => {
           const memo = memos.find((item) => item.id === button.dataset.pin);
@@ -1020,22 +817,28 @@ const PET_BOARD_HTML = `<!doctype html>
       const send = $("btnSendChat");
       send.textContent = busy ? "停止" : "发送";
       send.classList.toggle("busy", busy);
-
-      if (messages.length === 0 && !busy) {
-        list.innerHTML = '<div class="empty assistant-empty"><strong>早上好，YyX。</strong><span>要记便签、安排提醒或做点什么，直接说。</span><div class="suggestions"><button class="suggestion" data-q="帮我记一条便签：">记一条便签</button><button class="suggestion" data-q="帮我开一个 25 分钟的专注计时">开始 25 分钟专注</button><button class="suggestion" data-q="帮我看看今天要处理什么">看看今天的安排</button></div></div>';
-      } else {
-        let html = "";
-        for (const message of messages) {
-          const actions = (message.actions || []).map((action) => '<span class="message-action">' + escapeHtml(action.label) + '</span>').join("");
-          html += '<div class="message ' + escapeHtml(message.role) + '">' + escapeHtml(message.text) + (actions ? '<div class="message-actions">' + actions + '</div>' : '') + '</div>';
-        }
-        if (busy) html += '<div class="message assistant">正在处理…</div>';
-        list.innerHTML = html;
-      }
-      list.querySelectorAll(".suggestion").forEach((button) => {
-        button.onclick = () => void submitChat(button.dataset.q);
+      let html = "";
+      messages.forEach((message) => {
+        const actions = (message.actions || []).map((action) => '<span class="message-action">' + escapeHtml(action.label) + '</span>').join(" · ");
+        html += '<div class="message ' + escapeHtml(message.role) + '">' + escapeHtml(message.text) + (actions ? '<div class="message-actions">' + actions + '</div>' : '') + '</div>';
       });
+      if (busy) html += '<div class="message assistant">处理中…</div>';
+      list.innerHTML = html;
       list.scrollTop = list.scrollHeight;
+    }
+
+    function renderTimer() {
+      const timer = payload && payload.focusTimer;
+      const active = Boolean(timer && timer.active && timer.endAt && timer.endAt > Date.now());
+      $("timerTime").textContent = active ? fmtRemain(timer.endAt) : "00:00";
+      $("timerLabel").textContent = active ? (timer.label || "") : "";
+      $("timerStatus").textContent = active ? "正在计时" : "未开始";
+      $("btnCancelTimer").style.display = active ? "block" : "none";
+    }
+
+    function fmtRemain(endAt) {
+      const seconds = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
     }
 
     function renderAll(next) {
@@ -1043,36 +846,34 @@ const PET_BOARD_HTML = `<!doctype html>
       if (!payload) return;
       document.body.setAttribute("data-light", payload.isLight ? "true" : "false");
       const state = payload.state || {};
-      $("btnPin").classList.toggle("active", Boolean(state.pinned));
-      $("btnPin").textContent = state.pinned ? "已固定" : "固定";
-      $("btnTop").style.display = state.pinned ? "inline-block" : "none";
-      $("btnTop").classList.toggle("active", Boolean(state.alwaysOnTop));
-      switchTabUI(state.activeTab || "memos");
+      switchTab(state.activeTab || "schedule");
+      $("btnPin").textContent = state.pinned ? "取消固定" : "固定到桌面";
+      $("btnTop").textContent = state.alwaysOnTop ? "取消置顶" : "保持置顶";
+      renderSchedule();
       renderMemos();
       renderAssistant();
       renderTimer();
     }
 
     function computeRemindAt() {
-      const now = new Date();
       if (selectedRemind === "none") return null;
       if (selectedRemind === "15m") return Date.now() + 15 * 60_000;
       if (selectedRemind === "1h") return Date.now() + 60 * 60_000;
+      const now = new Date();
       if (selectedRemind === "tonight") {
-        const d = new Date(now);
-        d.setHours(20, 0, 0, 0);
-        if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
-        return d.getTime();
+        const date = new Date(now);
+        date.setHours(20, 0, 0, 0);
+        if (date.getTime() <= Date.now()) date.setDate(date.getDate() + 1);
+        return date.getTime();
       }
       if (selectedRemind === "tomorrow") {
-        const d = new Date(now);
-        d.setDate(d.getDate() + 1);
-        d.setHours(9, 0, 0, 0);
-        return d.getTime();
+        const date = new Date(now);
+        date.setDate(date.getDate() + 1);
+        date.setHours(9, 0, 0, 0);
+        return date.getTime();
       }
       if (selectedRemind === "custom") {
         const value = $("customDtInput").value;
-        if (!value) return null;
         const ms = Date.parse(value);
         return Number.isFinite(ms) ? ms : null;
       }
@@ -1084,64 +885,49 @@ const PET_BOARD_HTML = `<!doctype html>
       if (!title) return;
       const remindAt = computeRemindAt();
       $("memoTitleInput").value = "";
-      await bridge.upsertMemo({ title, remindAt, source: "pet", color: "default" });
+      await bridge.upsertMemo({ title, remindAt, color: "default", source: "pet" });
     }
 
-    async function submitChat(overrideText) {
-      if (payload && payload.assistantBusy && !overrideText) {
+    async function submitChat() {
+      if (payload && payload.assistantBusy) {
         await bridge.abortAssistant();
         return;
       }
-      const text = (overrideText || $("chatInput").value || "").trim();
+      const text = $("chatInput").value.trim();
       if (!text) return;
-      if (!overrideText) $("chatInput").value = "";
+      $("chatInput").value = "";
       await bridge.sendAssistant(text);
     }
 
-    document.querySelectorAll(".tab").forEach((button) => {
-      button.onclick = () => bridge.setOptions({ tab: button.dataset.tab });
+    document.querySelectorAll(".tab").forEach((button) => { button.onclick = () => bridge.setOptions({ tab: button.dataset.tab }); });
+    document.querySelectorAll("[data-schedule-filter]").forEach((button) => {
+      button.onclick = () => {
+        scheduleFilter = button.dataset.scheduleFilter;
+        document.querySelectorAll("[data-schedule-filter]").forEach((item) => item.classList.toggle("active", item === button));
+        renderSchedule();
+      };
     });
+    $("btnMore").onclick = (event) => { event.stopPropagation(); $("moreMenu").classList.toggle("hidden"); };
+    document.addEventListener("click", (event) => { if (!event.target.closest("#moreMenu") && !event.target.closest("#btnMore")) $("moreMenu").classList.add("hidden"); });
     $("btnPin").onclick = () => bridge.setOptions({ pinned: !(payload && payload.state && payload.state.pinned) });
     $("btnTop").onclick = () => bridge.setOptions({ alwaysOnTop: !(payload && payload.state && payload.state.alwaysOnTop) });
     $("btnMain").onclick = () => bridge.openMainAssistant();
     $("btnClose").onclick = () => bridge.hideBoard();
     $("btnAddMemo").onclick = () => void submitMemo();
-    $("memoTitleInput").addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.isComposing) {
-        event.preventDefault();
-        void submitMemo();
-      }
-    });
-    document.querySelectorAll("[data-remind]").forEach((button) => {
-      button.onclick = () => {
-        selectedRemind = button.dataset.remind;
-        document.querySelectorAll("[data-remind]").forEach((item) => item.classList.toggle("active", item === button));
-        $("customDtInput").classList.toggle("show", selectedRemind === "custom");
-      };
-    });
+    $("memoTitleInput").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void submitMemo(); } });
+    $("remindSelect").onchange = () => { selectedRemind = $("remindSelect").value; $("customDtInput").classList.toggle("show", selectedRemind === "custom"); };
     $("btnSendChat").onclick = () => void submitChat();
-    $("chatInput").addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault();
-        void submitChat();
-      }
-    });
-    document.querySelectorAll(".timer-preset").forEach((button) => {
-      button.onclick = () => bridge.setFocusTimer(Number(button.dataset.min), button.dataset.min + " 分钟专注");
-    });
+    $("chatInput").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); void submitChat(); } });
+    document.querySelectorAll(".timer-preset").forEach((button) => { button.onclick = () => bridge.setFocusTimer(Number(button.dataset.min), button.dataset.min + " 分钟"); });
     $("btnStartCustomTimer").onclick = () => {
       const mins = Math.max(1, Math.min(240, Math.round(Number($("customMinInput").value) || 25)));
-      const label = $("customTimerLabel").value.trim() || mins + " 分钟专注";
-      bridge.setFocusTimer(mins, label);
+      bridge.setFocusTimer(mins, $("customTimerLabel").value.trim() || mins + " 分钟");
     };
     $("btnCancelTimer").onclick = () => bridge.setFocusTimer(0);
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && payload && payload.state && !payload.state.pinned) bridge.hideBoard();
-    });
-
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && payload && payload.state && !payload.state.pinned) bridge.hideBoard(); });
     bridge.onSync((data) => renderAll(data));
     bridge.getInitialState().then((data) => renderAll(data));
-    tickTimer = setInterval(renderTimer, 1000);
+    setInterval(renderTimer, 1000);
   </script>
 </body>
 </html>
@@ -1206,9 +992,12 @@ export class PetBoardManager {
       pinned: Boolean(this.savedLayout.pinned),
       alwaysOnTop: this.savedLayout.alwaysOnTop !== false,
       activeTab:
-        this.savedLayout.activeTab === "assistant" || this.savedLayout.activeTab === "timer"
+        this.savedLayout.activeTab === "schedule" ||
+        this.savedLayout.activeTab === "memos" ||
+        this.savedLayout.activeTab === "assistant" ||
+        this.savedLayout.activeTab === "timer"
           ? this.savedLayout.activeTab
-          : "memos",
+          : "schedule",
     };
 
     this.registerIpc();

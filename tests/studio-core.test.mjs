@@ -39,6 +39,7 @@ import {
 } from "../dist-electron/electron/agent/persona-guard.js";
 import { MemoryManager, randomInRange, resolveThreadRole } from "../dist-electron/electron/agent/memory-manager.js";
 import { MemoManager, parseMemoDirectiveSpec } from "../dist-electron/electron/agent/memo-manager.js";
+import { resolvePetBoardTaskScope } from "../dist-electron/electron/agent/pet-board-scope.js";
 import { ASSISTANT_THREAD_ID } from "../dist-electron/shared/types.js";
 
 function makeTempDir(prefix) {
@@ -1397,4 +1398,49 @@ test("MemoManager reminders, directive parsing, __assistant__ Owner role, and of
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test("PetBoard scope keeps YxY and local assistant schedules, excludes other contacts", () => {
+  const config = {
+    threadRoles: {
+      wxid_yxy: "owner",
+      wxid_other_owner: "owner",
+      "group-owner@chatroom": "owner",
+      filehelper: "owner",
+      wxid_friend: "friend",
+    },
+    threadAliases: {},
+  };
+  const chats = [
+    { id: "wxid_yxy", kind: "direct", displayName: "YxY" },
+    { id: "wxid_other_owner", kind: "direct", displayName: "其他 Owner" },
+    { id: "group-owner@chatroom", kind: "group", displayName: "Owner 群" },
+    { id: "wxid_friend", kind: "direct", displayName: "好友" },
+  ];
+
+  assert.equal(
+    resolvePetBoardTaskScope(config, chats, { targetThreadId: ASSISTANT_THREAD_ID }).visible,
+    true,
+  );
+  assert.equal(
+    resolvePetBoardTaskScope(config, chats, { targetThreadId: "wxid_yxy", targetLabel: "主人" }).visible,
+    true,
+  );
+  assert.equal(
+    resolvePetBoardTaskScope(config, chats, { targetThreadId: "wxid_friend", targetLabel: "好友" }).visible,
+    false,
+  );
+  assert.equal(
+    resolvePetBoardTaskScope(config, chats, { targetThreadId: "wxid_other_owner", targetLabel: "其他 Owner" }).visible,
+    false,
+  );
+  assert.equal(
+    resolvePetBoardTaskScope(config, chats, { targetThreadId: "group-owner@chatroom", targetLabel: "Owner 群" }).visible,
+    false,
+  );
+  assert.equal(
+    resolvePetBoardTaskScope(config, chats, { targetThreadId: "filehelper", targetLabel: "文件传输助手" }).visible,
+    false,
+  );
 });

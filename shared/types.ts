@@ -754,7 +754,7 @@ export interface SendAssistantMessageRequest {
   source?: "studio" | "pet";
 }
 
-export type PetBoardTab = "memos" | "assistant" | "timer";
+export type PetBoardTab = "schedule" | "memos" | "assistant" | "timer";
 
 export interface PetBoardState {
   visible: boolean;

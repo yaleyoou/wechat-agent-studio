@@ -1223,7 +1223,7 @@ const PET_HTML = `<!doctype html>
       } else if (tid) {
         window.petBridge && window.petBridge.action("openThread", { threadId: tid });
       } else {
-        window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
+        window.petBridge && window.petBridge.action("openBoard", { tab: "schedule" });
       }
     });
 
@@ -1251,7 +1251,7 @@ const PET_HTML = `<!doctype html>
       } else if (focusTimer && focusTimer.endAt > Date.now()) {
         window.petBridge && window.petBridge.action("openBoard", { tab: "timer" });
       } else {
-        window.petBridge && window.petBridge.action("openBoard", { tab: "memos" });
+        window.petBridge && window.petBridge.action("openBoard", { tab: "schedule" });
       }
     });
 
@@ -1507,7 +1507,7 @@ export class DesktopPetManager {
     } else if (kind === "openBoard") {
       const obj = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
       const tab =
-        obj.tab === "memos" || obj.tab === "assistant" || obj.tab === "timer"
+        obj.tab === "schedule" || obj.tab === "memos" || obj.tab === "assistant" || obj.tab === "timer"
           ? (obj.tab as PetBoardTab)
           : undefined;
       this.onOpenBoard?.({
@@ -1516,7 +1516,7 @@ export class DesktopPetManager {
         ...(typeof obj.toggle === "boolean" ? { toggle: obj.toggle } : {}),
       });
     } else if (kind === "pinBoard") {
-      this.onOpenBoard?.({ tab: "memos", pinned: true });
+      this.onOpenBoard?.({ tab: "schedule", pinned: true });
     } else if (kind === "completeMemo") {
       const id =
         payload && typeof payload === "object" && "id" in payload
@@ -2001,8 +2001,8 @@ export class DesktopPetManager {
 
     const menu = Menu.buildFromTemplate([
       {
-        label: "📝 展开灵宠便签与助手面板",
-        click: () => this.onOpenBoard?.({ tab: "memos" }),
+        label: "展开桌面日程与便签面板",
+        click: () => this.onOpenBoard?.({ tab: "schedule" }),
       },
       {
         label: "📌 钉出桌面独立便签提醒框",

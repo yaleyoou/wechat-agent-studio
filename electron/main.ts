@@ -46,8 +46,10 @@ import {
   type UpsertMemoInput,
   type UpsertScheduledTaskInput,
   type WeChatAccount,
+  type WeChatChat,
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
+import { resolvePetBoardTaskScope } from "./agent/pet-board-scope.js";
 import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
 import {
   DesktopPetManager,
@@ -87,6 +89,8 @@ let imageGenService: ImageGenService;
 let agentEngine: AgentEngine;
 
 let cachedAccounts: WeChatAccount[] = [];
+let cachedChats: WeChatChat[] = [];
+let resolvedYxyThreadId: string | null = null;
 let cachedHarnesses: HarnessDetection[] = [];
 const recentLogs: ActivityEvent[] = [];
 let rendererReadyForNav = false;
@@ -754,6 +758,17 @@ function syncPetMemoBadges(): void {
   });
 }
 
+function isPersonalPetBoardTask(task: { targetThreadId: string; targetLabel?: string }): boolean {
+  const scope = resolvePetBoardTaskScope(
+    store.getAgentConfig(),
+    cachedChats,
+    task,
+    resolvedYxyThreadId,
+  );
+  resolvedYxyThreadId = scope.yxyThreadId;
+  return scope.visible;
+}
+
 function emitState(patch: Partial<AppSnapshot>): void {
   pushToRenderer("studio:stateChanged", patch);
   if (patch.hubStatus || patch.accounts || patch.agentState || patch.agentConfig) {
@@ -855,7 +870,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
       visible: false,
       pinned: false,
       alwaysOnTop: true,
-      activeTab: "memos",
+      activeTab: "schedule",
     },
     recentLogs: recentLogs.slice(-150),
   };
@@ -1156,7 +1171,8 @@ function registerIpcHandlers(): void {
     const client = hubManager.getClient();
     const accountId = hubManager.getActiveAccountId();
     if (!client || !accountId) return [];
-    return client.listChats(accountId, limit);
+    cachedChats = await client.listChats(accountId, limit);
+    return cachedChats;
   });
 
   ipcMain.handle("studio:listContacts", async (_e, search?: string) => {
@@ -2469,7 +2485,7 @@ function registerIpcHandlers(): void {
     "studio:openPetBoard",
     async (_e, opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => {
       if (!petBoard) {
-        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "memos" as const };
+        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "schedule" as const };
       }
       return petBoard.open(opts);
     }
@@ -2482,7 +2498,7 @@ function registerIpcHandlers(): void {
       patch: { pinned?: boolean; alwaysOnTop?: boolean; visible?: boolean; tab?: PetBoardTab }
     ) => {
       if (!petBoard) {
-        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "memos" as const };
+        return { visible: false, pinned: false, alwaysOnTop: true, activeTab: "schedule" as const };
       }
       return petBoard.setOptions(patch || {});
     }
@@ -3352,8 +3368,9 @@ async function bootstrapServices(): Promise<void> {
     onMessageCommitted: (payload) => pushToRenderer("studio:messageCommitted", payload),
     onIncomingWhitelisted: (info) => maybeNotifyIncoming(info),
     onTaskTriggered: ({ task, summary }) => {
+      if (!isPersonalPetBoardTask(task)) return;
       const cfg = store.getAgentConfig();
-      if (task.targetThreadId === ASSISTANT_THREAD_ID && cfg.notificationSound !== false) {
+      if (cfg.notificationSound !== false) {
         playNotificationSound({ force: true });
       }
       void desktopPet?.notifyReminder({
@@ -3543,10 +3560,8 @@ async function bootstrapServices(): Promise<void> {
     buildSyncPayload: () => ({
       petName: desktopPet?.getDisplayName() ?? "灵宠",
       memos: agentEngine.listMemos(),
-      // The pet board is YyX's personal workspace. Do not surface WeChat contact reminders here.
-      scheduledTasks: agentEngine
-        .listScheduledTasks()
-        .filter((task) => task.targetThreadId === ASSISTANT_THREAD_ID),
+      // The pet board is YxY's personal workspace plus the local assistant's schedule.
+      scheduledTasks: agentEngine.listScheduledTasks().filter(isPersonalPetBoardTask),
       assistantMessages: agentEngine.listAssistantMessages(),
       assistantBusy: agentEngine.getRuntimeState().inFlightThreads.includes(ASSISTANT_THREAD_ID),
       focusTimer: desktopPet?.getFocusTimerSnapshot() ?? { active: false },
