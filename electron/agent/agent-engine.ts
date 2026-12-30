@@ -595,14 +595,14 @@ export class AgentEngine {
           stats: corpus.stats,
           error:
             corpus.stats.sampleCount === 0
-              ? "未识别出你的发言内容。请核对填写的大号微信昵称是否与聊天记录一致，或勾选「以下内容全是我自己说的话」。"
+              ? "未识别出本人发言内容。请核对填写的本人昵称标识是否与聊天记录一致，或勾选「下方每行全是我自己说的话」。"
               : `只解析出 ${corpus.stats.sampleCount} 条发言，样本太少（建议至少提供 10～30 条真实日常聊天记录再提炼）。`,
         };
       }
 
       const cfg = this.getConfig();
       const existingMemory = this.memoryManager.readMemory();
-      const selfLabel = selfNames[0] || "YxY";
+      const selfLabel = selfNames[0] || "本人";
       const prompt = buildStyleDistillPrompt({ selfLabel, corpus, existingMemory });
 
       const result = await this.providerManager.runWithHarness(
@@ -636,7 +636,7 @@ export class AgentEngine {
       this.emitActivity({
         level: "success",
         category: "system",
-        title: `已完成大号说话风格蒸馏（${corpus.stats.sampleCount} 条样本）`,
+        title: `已完成聊天风格蒸馏（${corpus.stats.sampleCount} 条样本）`,
         detail: `匹配 ${corpus.stats.pairCount} 组对话上下文，本地脱敏 ${corpus.stats.redactedItems} 处敏感信息${req.applyToMemory ? "，已写入 memory.md" : ""}`,
       });
 

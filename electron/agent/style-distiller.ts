@@ -177,10 +177,10 @@ function tryParseCsvExport(rawText: string, selfNameSet: Set<string>): ParsedCha
 
 /**
  * Parses pasted WeChat macOS / desktop / mobile text logs:
- * - "YxY 2026-12-30 13:08:19\n消息内容"
- * - "YxY 13:08\n消息内容"
- * - "[2026-12-30 13:08] YxY: 消息内容"
- * - "YxY: 消息内容" / "YxY：消息内容"
+ * - "我 2026-12-30 13:08:19\n消息内容"
+ * - "我 13:08\n消息内容"
+ * - "[2026-12-30 13:08] 我: 消息内容"
+ * - "我: 消息内容" / "我：消息内容"
  * - Plain lines when `allLinesAreSelf` is true or no speaker headers exist
  */
 export function parsePastedChatText(
@@ -419,7 +419,7 @@ export function buildStyleDistillPrompt(params: {
     "=== 输出格式要求（严格遵守） ===",
     "1. 只输出可直接粘贴进 memory.md 的纯 Markdown 段落，不要任何寒暄、解释或代码块围栏（不要 ```markdown）。",
     "2. 必须包含且仅包含以下三个二级/三级小节：",
-    "   ## 真实说话风格蒸馏（来自大号历史聊天）",
+    "   ## 真实聊天风格档案（自动蒸馏）",
     "   ### 语言指纹与表达习惯（4～6 条精炼要点：句长节奏、标点/空格断句、情绪与幽默方式、赞同/拒绝/敷衍时的习惯）",
     "   ### 高频口头禅与语气词（列出真实样本中出现的口癖并标清用法，绝不编造样本里没出现的词）",
     "   ### 真实口语 Few-Shot 示范（精选或轻度脱敏 6～10 组真实对答，格式为 `- 对方：...` 与 `- 你：...`，必须忠实保留原汁原味的口语与标点习惯）",

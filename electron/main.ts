@@ -1680,7 +1680,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle("studio:pickChatExportFile", async () => {
     try {
       const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
-        title: "选择大号微信聊天记录导出文件",
+        title: "选择聊天记录导出文件",
         properties: ["openFile"],
         filters: [
           { name: "聊天记录文件", extensions: ["txt", "json", "csv", "md"] },

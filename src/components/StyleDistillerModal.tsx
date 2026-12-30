@@ -33,7 +33,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
   onApplyMergedMemory,
   onNotify,
 }) => {
-  const [selfNamesInput, setSelfNamesInput] = useState("YxY");
+  const [selfNamesInput, setSelfNamesInput] = useState("");
   const [rawText, setRawText] = useState("");
   const [importedFilename, setImportedFilename] = useState<string | null>(null);
   const [allLinesAreSelf, setAllLinesAreSelf] = useState(false);
@@ -41,7 +41,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
   const [hubDirection, setHubDirection] = useState<"incoming" | "outgoing">("incoming");
 
   // Desktop WeChat automated scraper state
-  const [scrapeContact, setScrapeContact] = useState("李响");
+  const [scrapeContact, setScrapeContact] = useState("");
   const [scrapePages, setScrapePages] = useState(10);
   const [useCurrentWindow, setUseCurrentWindow] = useState(false);
   const [scraping, setScraping] = useState(false);
@@ -67,8 +67,8 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    if (ownerChat?.label && selfNamesInput === "YxY" && ownerChat.label !== "YxY") {
-      setSelfNamesInput(`YxY, ${ownerChat.label}`);
+    if (!selfNamesInput.trim() && ownerChat?.label) {
+      setSelfNamesInput(ownerChat.label);
     }
   }, [open, ownerChat, selfNamesInput]);
 
@@ -99,7 +99,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
     try {
       const res = await window.studio.scrapeDesktopWeChat({
         contactName: scrapeContact.trim(),
-        selfName: selfNamesInput.split(/[,，、;\s]+/)[0]?.trim() || "YxY",
+        selfName: selfNamesInput.split(/[,，、;\s]+/)[0]?.trim() || "我",
         pages: scrapePages,
         useCurrentWindow,
       });
@@ -185,7 +185,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
     setStats(null);
     try {
       const res = await window.studio.distillSpeakingStyle({
-        selfNames: selfNames.length ? selfNames : ["YxY"],
+        selfNames: selfNames.length ? selfNames : ["我"],
         rawText,
         allLinesAreSelf,
         hubThreadIds: selectedHubThreads,
@@ -223,7 +223,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
             : mergedMemory;
         await onApplyMergedMemory(finalMem);
       }
-      onNotify("success", "已将大号说话风格合并写入全局记忆（memory.md），下轮对话立即生效");
+      onNotify("success", "已将提炼出的聊天风格合并写入全局人设（memory.md），下轮对话立即生效");
       onClose();
     } catch (err) {
       onNotify("error", `写入失败：${err instanceof Error ? err.message : String(err)}`);
@@ -245,7 +245,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-accent" />
             <span className="text-[14px] font-semibold text-primary">
-              大号说话风格蒸馏（写入 memory.md）
+              蒸馏聊天风格
             </span>
           </div>
           <button
@@ -266,7 +266,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[13px] font-medium text-primary">
                     <Monitor className="w-4 h-4 text-accent shrink-0" />
-                    <span>一键从电脑版微信大号自动翻页抓取</span>
+                    <span>从桌面版微信自动翻页抓取</span>
                   </div>
                   <label className="flex items-center gap-1.5 text-[12px] text-secondary cursor-pointer">
                     <input
@@ -285,7 +285,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                       type="text"
                       value={scrapeContact}
                       onChange={(e) => setScrapeContact(e.target.value)}
-                      placeholder="输入大号微信好友备注/昵称，如：李响"
+                      placeholder="输入联系人备注或昵称…"
                       className="studio-input flex-1 min-w-[180px] h-9 px-3 text-[13px]"
                     />
                   )}
@@ -354,13 +354,13 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[12.5px] font-medium text-secondary">
-                    大号昵称标识（用于标记你说的话）
+                    本人昵称标识（用于筛出本人发言）
                   </label>
                   <input
                     type="text"
                     value={selfNamesInput}
                     onChange={(e) => setSelfNamesInput(e.target.value)}
-                    placeholder="多个昵称用逗号隔开，如 YxY, 叶星佑"
+                    placeholder="多个昵称用逗号分隔，例如：我, 微信昵称"
                     className="studio-input w-full h-9 px-3 text-[13px]"
                   />
                 </div>
@@ -417,7 +417,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
                   placeholder={
-                    "点上方「自动抓取到下方」会自动填入按左右气泡分好的对话（如 李响: ... / YxY: ...），也可以手动粘贴或导入导出文件"
+                    "点上方「自动抓取到下方」会自动填入按左右气泡分离好的对话，也可以直接粘贴聊天记录或导入导出文件…"
                   }
                   className="studio-input w-full px-3 py-2 text-[12.5px] font-mono leading-relaxed resize-y"
                 />
@@ -444,7 +444,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                             : "text-muted"
                         }`}
                       >
-                        取对方发言（如大号 YxY 发来的）
+                        取对方发言
                       </button>
                       <button
                         type="button"
@@ -531,8 +531,8 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
         <div className="px-5 py-3.5 border-t border-hairline flex items-center justify-between gap-3">
           <span className="text-[12px] text-muted">
             {previewMarkdown
-              ? "将自动更新 memory.md 末尾的「真实说话风格蒸馏」区块，不影响其他记忆"
-              : "已预填「李响」，点「自动抓取到下方」后再点「开始提炼风格」即可"}
+              ? "将自动更新 memory.md 末尾的「真实聊天风格档案」区块，不影响其他记忆"
+              : "建议提供 20～200 条日常聊天语料，提炼还原度最佳"}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button

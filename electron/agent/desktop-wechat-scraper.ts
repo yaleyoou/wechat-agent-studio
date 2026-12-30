@@ -363,7 +363,7 @@ export async function runDesktopWeChatScrape(
     return { ok: false, error: "请填写要抓取的微信联系人备注/昵称，或勾选「直接抓当前已打开窗口」" };
   }
 
-  const selfLabel = (req.selfName || "YxY").split(/[,，、;\s]+/)[0]?.trim() || "YxY";
+  const selfLabel = (req.selfName || "我").split(/[,，、;\s]+/)[0]?.trim() || "我";
   const pages = Math.max(2, Math.min(25, Math.round(Number(req.pages) || 10)));
   const sessionDir = path.join(os.tmpdir(), `was-wx-grab-${randomUUID().slice(0, 8)}`);
   fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });

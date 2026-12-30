@@ -663,10 +663,10 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                 type="button"
                 onClick={() => setDistillerOpen(true)}
                 className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
-                title="从大号历史聊天记录中提炼真实口癖与 Few-Shot 写入全局记忆"
+                title="从历史聊天记录中提炼真实口癖、句式与 Few-Shot 写入全局人设"
               >
                 <Sparkles className="w-3.5 h-3.5 text-accent" />
-                <span>蒸馏大号风格</span>
+                <span>蒸馏聊天风格</span>
               </button>
 
               {/* Insert Template Dropdown */}
