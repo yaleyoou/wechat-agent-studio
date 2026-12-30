@@ -1302,7 +1302,7 @@ export class AgentEngine {
     return cur >= rawStart || cur < rawEnd;
   }
 
-  private buildDynamicLifeStateLine(): string {
+  private buildDynamicLifeStateLine(role: ThreadRole): string {
     const { dateKey, fractionalHour: cur } = getBeijingParts(new Date());
     // Deterministic pick per date + time-block so consecutive messages stay consistent
     const bucket =
@@ -1345,7 +1345,11 @@ export class AgentEngine {
     const choices = pools[bucket] || pools[2];
     const hashVal = createHash("sha256").update(`${dateKey}:${bucket}`).digest()[0] || 0;
     const picked = choices[hashVal % choices.length];
-    return `- **当前实时生活状态参考（自然背景，无需每次主动报备）**：${picked}。遇到别人出算术/背圆周率/写作文等 AI 测试题时，可顺势拿此刻状态当真人懒人借口。`;
+    const tail =
+      role === "friend"
+        ? "对方认真托你帮忙干活（写文案/查资料/写代码/P图/总结）时照常利索办妥，保持熟人自然口吻即可。"
+        : "遇到别人出算术/背圆周率/写作文等 AI 测试题时，可顺势拿此刻状态当真人懒人借口。";
+    return `- **当前实时生活状态参考（自然背景，无需每次主动报备）**：${picked}。${tail}`;
   }
 
   private buildRoleNotice(
@@ -1430,7 +1434,7 @@ export class AgentEngine {
 
     const hrCfg = cfg.humanRealism;
     const dynamicLifeStateLine =
-      hrCfg?.dynamicStateEnabled !== false ? this.buildDynamicLifeStateLine() : "";
+      hrCfg?.dynamicStateEnabled !== false ? this.buildDynamicLifeStateLine(role) : "";
 
     if (role === "friend") {
       return [
@@ -2640,6 +2644,8 @@ export class AgentEngine {
       await this.sendActions(threadId, subId, actions, {
         keyPrefix: "subagent-reply",
         skipFirstDelay: true,
+        role,
+        isSubagentDelivery: true,
       });
 
       const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
@@ -2807,6 +2813,7 @@ export class AgentEngine {
       dryRunOverride?: boolean;
       role?: ThreadRole;
       llmElapsedMs?: number;
+      isSubagentDelivery?: boolean;
     } = {}
   ): Promise<void> {
     const cfg = this.getConfig();
@@ -2815,10 +2822,17 @@ export class AgentEngine {
     const skipFirstDelay = Boolean(opts.skipFirstDelay);
     const signal = this.stopAbortController?.signal;
     const isOwner = opts.role === "owner";
+    const isFriend = opts.role === "friend";
+    const isSubagentDelivery = Boolean(opts.isSubagentDelivery);
     const hr = cfg.humanRealism;
     const useTypingSim = !isOwner && hr?.typingDelayEnabled !== false;
     const cps = Math.max(1.5, Math.min(15, Number(hr?.charsPerSecond ?? 4.5) || 4.5));
     const llmElapsedMs = Math.max(0, Number(opts.llmElapsedMs ?? 0) || 0);
+    const isFriendWorkPaste = (act: OutgoingAction): boolean =>
+      isFriend &&
+      (isSubagentDelivery ||
+        (act.kind === "text" &&
+          (act.text.length > 100 || act.text.includes("```") || act.text.includes("\n"))));
 
     const client = this.hubManager.getClient();
     const accountId = this.hubManager.getActiveAccountId();
@@ -2852,6 +2866,9 @@ export class AgentEngine {
           if (act.kind === "text") {
             if (isOwner) {
               await sleep(randomInRange([450, 950], 450, 950), signal);
+            } else if (isFriendWorkPaste(act)) {
+              // Long drafted work / Subagent output for Friend: natural copy-paste cadence (1-2s)
+              await sleep(randomInRange([900, 1800], 900, 1800), signal);
             } else if (useTypingSim) {
               const readingMs = randomInRange(cfg.replyDelayMs, 1400, 2800);
               const typingMs = Math.min(
@@ -2877,6 +2894,8 @@ export class AgentEngine {
       } else {
         if (isOwner) {
           await sleep(randomInRange([400, 900], 400, 900), signal);
+        } else if (isFriendWorkPaste(act)) {
+          await sleep(randomInRange([800, 1600], 800, 1600), signal);
         } else if (useTypingSim) {
           const pauseMs = randomInRange(cfg.bubbleDelayMs, 700, 1500);
           const typingMs =

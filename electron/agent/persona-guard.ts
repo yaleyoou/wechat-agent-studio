@@ -57,8 +57,10 @@ export const PERSONA_LEAK_PATTERNS: Array<{ name: string; re: RegExp }> = [
 
 const SUPERHUMAN_DIGITS_RE = /(?:3\.1415926535\d{3,}|1415926535\d{3,}|\b\d{1,3}\.\d{14,}|(?<!\d)\d{22,}(?!\d))/;
 const STRUCTURED_JSON_DUMP_RE = /^\s*[\[{][\s\S]*"[\w-]{1,40}"\s*:[\s\S]*[\]}]\s*$/;
-const AI_CORPORATE_TONE_RE =
-  /(?:总而言之|综上所述|希望这能帮到[你您]|希望对[你您]有所帮助|如果[你您]还有(?:其他|任何)(?:问题|需要)|有(?:任何|其他)问题随时告诉我|随时向我提问|很(?:高兴|荣幸)为[你您](?:服务|解答)|乐意为[你您]效劳|以下(?:是|为)[你您]?整理的|可以?从以下几个方面(?:来看|来说|分析)|需要注意以下几点)/;
+const AI_SERVICE_SIGNOFF_RE =
+  /(?:希望这能帮到[你您]|希望对[你您]有所帮助|如果[你您]还有(?:其他|任何)(?:问题|需要)|有(?:任何|其他)问题随时告诉我|随时向我提问|很(?:高兴|荣幸)为[你您](?:服务|解答)|乐意为[你您]效劳|以下(?:是|为)[你您]?整理的)/;
+const AI_ESSAY_CONNECTOR_RE =
+  /(?:总而言之|综上所述|可以?从以下几个方面(?:来看|来说|分析)|需要注意以下几点)/;
 
 const TURING_MATH_PROMPT_RE =
   /(?:\d{3,}\s*[*×x/÷^]\s*\d{2,}|\d{2,}\s*[*×x/÷^]\s*\d{3,}|开根号|平方根|立方根|阶乘|质因数|素数|圆周率|π.*?(?:后|位|小数)|算一下.{0,20}\d{3,})/;
@@ -98,8 +100,15 @@ export function detectPersonaLeak(
       return "superhuman_digits_or_pi";
     }
 
-    if (antiTuring && visible && AI_CORPORATE_TONE_RE.test(visible)) {
-      return "ai_corporate_tone";
+    if (antiTuring && visible) {
+      if (AI_SERVICE_SIGNOFF_RE.test(visible)) {
+        return "ai_corporate_tone";
+      }
+      // Formal essay connectors ("综上所述"/"总而言之") are only flagged for Guest casual chat,
+      // so Friend work outputs (reports/summaries) are never false-positived.
+      if (role === "guest" && AI_ESSAY_CONNECTOR_RE.test(visible)) {
+        return "ai_corporate_tone";
+      }
     }
 
     // Structural-only checks for Guest (never a blind raw character cap on natural conversation!)
