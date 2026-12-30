@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
+  Cat,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -13,8 +14,10 @@ import {
   Heart,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MessageCircle,
   Monitor,
+  Palette,
   Play,
   Plus,
   RefreshCw,
@@ -29,17 +32,72 @@ import {
 } from "lucide-react";
 import type {
   AgentConfig,
+  DesktopPetCharacterId,
+  DesktopPetConfig,
+  DesktopPetSize,
   HumanRealismConfig,
   MacPermissionsStatus,
   ScheduledTask,
   ScheduledTasksConfig,
   SubagentLimitsConfig,
   ThreadRole,
+  UiSkinId,
   WeChatChat,
   WeChatMoment,
 } from "@shared/types";
+import { UI_SKINS, resolveUiSkin } from "../themes";
 import { RBAC_META, RBAC_OPTIONS, type RbacRoleState } from "./ChatWorkbench";
 import { ScheduledTasksSection } from "./ScheduledTasksSection";
+
+const DEFAULT_DESKTOP_PET: DesktopPetConfig = {
+  enabled: true,
+  character: "cyber-cat",
+  size: "md",
+  opacity: 1,
+  locked: false,
+  notifyIncoming: true,
+  notifyReminders: true,
+  showTaskStatus: true,
+};
+
+function pickAutomationFields(cfg: AgentConfig): Partial<AgentConfig> {
+  return {
+    autoReplyEnabled: cfg.autoReplyEnabled,
+    dryRun: cfg.dryRun,
+    sandboxMode: cfg.sandboxMode,
+    networkAccess: cfg.networkAccess,
+    allowAllDirect: cfg.allowAllDirect,
+    allowDirectThreads: cfg.allowDirectThreads,
+    allowGroupThreads: cfg.allowGroupThreads,
+    threadRoles: cfg.threadRoles,
+    manualSendPauseMinutes: cfg.manualSendPauseMinutes,
+    subagentEnabled: cfg.subagentEnabled,
+    subagentLimits: cfg.subagentLimits,
+    slowAckDelayMs: cfg.slowAckDelayMs,
+    groupRequireMention: cfg.groupRequireMention,
+    directTriggerPrefix: cfg.directTriggerPrefix,
+    selfTriggerThreads: cfg.selfTriggerThreads,
+    selfTriggerPrefix: cfg.selfTriggerPrefix,
+    resetCommand: cfg.resetCommand,
+    debounceMs: cfg.debounceMs,
+    maxDebounceWaitMs: cfg.maxDebounceWaitMs,
+    maxBubbles: cfg.maxBubbles,
+    bubbleDelayMs: cfg.bubbleDelayMs,
+    replyDelayMs: cfg.replyDelayMs,
+    maxMessageAgeSeconds: cfg.maxMessageAgeSeconds,
+    maxRepliesPerMinute: cfg.maxRepliesPerMinute,
+    maxReplyChars: cfg.maxReplyChars,
+    turnTimeoutMs: cfg.turnTimeoutMs,
+    keepSessionMemory: cfg.keepSessionMemory,
+    markChatRead: cfg.markChatRead,
+    proactive: cfg.proactive,
+    moments: cfg.moments,
+    stickers: cfg.stickers,
+    imageGen: cfg.imageGen,
+    humanRealism: cfg.humanRealism,
+    scheduledTasks: cfg.scheduledTasks,
+  };
+}
 
 interface AutomationPanelProps {
   agentConfig: AgentConfig;
@@ -412,42 +470,104 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   }, [chats, rbacEntries]);
 
   const isDirty = useMemo(
-    () => JSON.stringify(draft) !== JSON.stringify(agentConfig),
+    () =>
+      JSON.stringify(pickAutomationFields(draft)) !==
+      JSON.stringify(pickAutomationFields(agentConfig)),
     [draft, agentConfig],
   );
 
-  const prevAgentConfigRef = useRef<AgentConfig>(agentConfig);
+  const lastServerAutomationJsonRef = useRef<string>(
+    JSON.stringify(pickAutomationFields(agentConfig)),
+  );
 
   useEffect(() => {
-    const prevCfg = prevAgentConfigRef.current;
-    prevAgentConfigRef.current = agentConfig;
-    if (prevCfg === agentConfig) return;
-    const prevRest = {
-      ...prevCfg,
-      openAtLogin: undefined,
-      desktopNotifications: undefined,
-      notificationSound: undefined,
-      ownerFullAccess: undefined,
+    const incomingAutomationJson = JSON.stringify(pickAutomationFields(agentConfig));
+    const prevServerJson = lastServerAutomationJsonRef.current;
+    const automationUnchanged = incomingAutomationJson === prevServerJson;
+    lastServerAutomationJsonRef.current = incomingAutomationJson;
+
+    setDraft((cur) => {
+      const wasLocallyEdited =
+        JSON.stringify(pickAutomationFields(cur)) !== prevServerJson;
+      if (automationUnchanged || wasLocallyEdited) {
+        return {
+          ...cur,
+          openAtLogin: agentConfig.openAtLogin,
+          desktopNotifications: agentConfig.desktopNotifications,
+          notificationSound: agentConfig.notificationSound,
+          ownerFullAccess: agentConfig.ownerFullAccess,
+          uiSkin: agentConfig.uiSkin,
+          desktopPet: agentConfig.desktopPet,
+          pausedThreads: agentConfig.pausedThreads,
+          hiddenThreads: agentConfig.hiddenThreads,
+          threadAliases: agentConfig.threadAliases,
+          accountAliases: agentConfig.accountAliases,
+        };
+      }
+      return agentConfig;
+    });
+  }, [agentConfig]);
+
+  const activePet: DesktopPetConfig = useMemo(
+    () => ({ ...DEFAULT_DESKTOP_PET, ...(draft.desktopPet || agentConfig.desktopPet || {}) }),
+    [draft.desktopPet, agentConfig.desktopPet],
+  );
+
+  const handleUpdateDesktopPet = async (patch: Partial<DesktopPetConfig>) => {
+    const nextPet: DesktopPetConfig = {
+      ...activePet,
+      ...patch,
     };
-    const nextRest = {
-      ...agentConfig,
-      openAtLogin: undefined,
-      desktopNotifications: undefined,
-      notificationSound: undefined,
-      ownerFullAccess: undefined,
-    };
-    if (JSON.stringify(prevRest) === JSON.stringify(nextRest)) {
-      setDraft((cur) => ({
-        ...cur,
-        openAtLogin: agentConfig.openAtLogin,
-        desktopNotifications: agentConfig.desktopNotifications,
-        notificationSound: agentConfig.notificationSound,
-        ownerFullAccess: agentConfig.ownerFullAccess,
-      }));
+    setDraft((prev) => ({ ...prev, desktopPet: nextPet }));
+    await onUpdateAgentConfig({ desktopPet: nextPet });
+  };
+
+  const handleSelectSkinInPanel = async (nextSkin: UiSkinId) => {
+    setDraft((prev) => ({ ...prev, uiSkin: nextSkin }));
+    await onUpdateAgentConfig({ uiSkin: nextSkin });
+  };
+
+  const handlePreviewPetEffect = async (
+    effect: "reminder" | "message" | "happy" | "working",
+  ) => {
+    if (!activePet.enabled) {
+      await handleUpdateDesktopPet({ enabled: true });
+    }
+    if (!window.studio?.testDesktopPetEffect) {
+      onNotify("info", "预览模式：桌面灵宠将触发对应动效与提醒气泡");
       return;
     }
-    setDraft(agentConfig);
-  }, [agentConfig]);
+    try {
+      await window.studio.testDesktopPetEffect(effect);
+      onNotify(
+        "success",
+        effect === "reminder"
+          ? "已在桌宠触发到点提醒摇铃动效"
+          : "已在桌宠触发新消息气泡动效",
+      );
+    } catch (err) {
+      onNotify(
+        "error",
+        `触发桌宠动效失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleResetPetPosition = async () => {
+    if (!window.studio?.resetDesktopPetPosition) {
+      onNotify("info", "预览模式：已将桌面灵宠重置回屏幕右下角");
+      return;
+    }
+    try {
+      await window.studio.resetDesktopPetPosition();
+      onNotify("success", "已将桌面灵宠归位到当前屏幕右下角");
+    } catch (err) {
+      onNotify(
+        "error",
+        `归位失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
 
   const handleToggleDesktopSwitch = async (
     field: "desktopNotifications" | "notificationSound" | "ownerFullAccess",
@@ -578,7 +698,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
     if (saving || !isDirty) return;
     setSaving(true);
     try {
-      const { threadOverrides: _t, subagentDefaults: _s, ...automationPatch } = draft;
+      const automationPatch = pickAutomationFields(draft);
       await onUpdateAgentConfig(automationPatch);
       onNotify("success", "自动化与朋友圈配置已保存");
     } finally {
@@ -2625,6 +2745,240 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                 </div>
               </section>
 
+              {/* UI Skin Switcher & Interactive Desktop Pet Card */}
+              <section className="studio-card overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Palette className="w-4 h-4 text-accent shrink-0" />
+                    <span className="text-[13.5px] font-medium text-primary truncate">
+                      界面主题皮肤（即时生效）
+                    </span>
+                  </div>
+                  <span className="text-[12px] text-faint">也可在左下角快捷切换</span>
+                </div>
+
+                <div className="p-5 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {UI_SKINS.map((item) => {
+                    const currentSkin = resolveUiSkin(draft.uiSkin || agentConfig.uiSkin);
+                    const selected = item.id === currentSkin;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => void handleSelectSkinInPanel(item.id)}
+                        className={`text-left p-3 rounded-xl border transition-all ${
+                          selected
+                            ? "border-accent bg-[var(--accent-soft)]"
+                            : "border-hairline bg-surface-2/45 hover:bg-[var(--bg-hover)] hover:border-strong"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <div className="flex items-center -space-x-1">
+                            {item.swatches.map((hex, i) => (
+                              <span
+                                key={i}
+                                className="w-4 h-4 rounded-full ring-1 ring-black/15"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                          {selected && <Check className="w-4 h-4 text-accent shrink-0" />}
+                        </div>
+                        <div className="text-[13px] font-semibold text-primary">{item.name}</div>
+                        <div className="text-[11.5px] text-muted mt-0.5 truncate">
+                          {item.subtitle}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="studio-card overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Cat className="w-4 h-4 text-accent shrink-0" />
+                    <span className="text-[13.5px] font-medium text-primary truncate">
+                      桌面灵宠与提醒动效（可拖拽置顶桌宠）
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activePet.enabled}
+                    onClick={() => void handleUpdateDesktopPet({ enabled: !activePet.enabled })}
+                    className={`w-9 h-5 rounded-full p-[2.5px] transition-colors shrink-0 ${
+                      activePet.enabled ? "bg-emerald-500" : "bg-surface-3"
+                    }`}
+                  >
+                    <span
+                      className={`block w-[15px] h-[15px] rounded-full bg-white shadow transform transition-transform ${
+                        activePet.enabled ? "translate-x-[16px]" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4">
+                  <p className="text-[12.5px] text-muted leading-relaxed">
+                    常驻在 macOS 桌面的灵动伙伴：平时呼吸眨眼、夜间打盹；AI 推理或跑后台任务时浮现工作光环；收到微信新消息或定时提醒到点时会有跃起摇铃特效，点击气泡直达对应聊天，空白区域完全鼠标穿透不挡操作。
+                  </p>
+
+                  {/* Character Selector */}
+                  <div className="space-y-1.5">
+                    <label className="text-[12.5px] font-medium text-secondary">灵宠形象</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          {
+                            id: "cyber-cat" as DesktopPetCharacterId,
+                            name: "赛博黑猫",
+                            desc: "霓虹折耳 · 灵动眨眼摇尾",
+                          },
+                          {
+                            id: "mochi-spirit" as DesktopPetCharacterId,
+                            name: "糯米团子",
+                            desc: "Q 弹软萌 · 腮红跳跃冒泡",
+                          },
+                          {
+                            id: "aurora-fox" as DesktopPetCharacterId,
+                            name: "极光小狐",
+                            desc: "星云蓬尾 · 警觉竖耳提醒",
+                          },
+                        ] as const
+                      ).map((c) => {
+                        const selected = activePet.character === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => void handleUpdateDesktopPet({ character: c.id })}
+                            className={`p-3 rounded-xl border text-left transition-all ${
+                              selected
+                                ? "border-accent bg-[var(--accent-soft)]"
+                                : "border-hairline bg-surface-2/45 hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[13px] font-semibold text-primary">
+                                {c.name}
+                              </span>
+                              {selected && <Check className="w-3.5 h-3.5 text-accent" />}
+                            </div>
+                            <div className="text-[11.5px] text-muted mt-0.5">{c.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Size & Position Controls */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-[12.5px] font-medium text-secondary">体型尺寸</label>
+                      <div className="studio-segment w-full grid grid-cols-3">
+                        {(
+                          [
+                            { id: "sm" as DesktopPetSize, label: "小巧" },
+                            { id: "md" as DesktopPetSize, label: "标准" },
+                            { id: "lg" as DesktopPetSize, label: "醒目" },
+                          ] as const
+                        ).map((sz) => (
+                          <button
+                            key={sz.id}
+                            type="button"
+                            data-active={activePet.size === sz.id}
+                            onClick={() => void handleUpdateDesktopPet({ size: sz.id })}
+                            className="studio-segment-item !py-1.5 !text-[12.5px]"
+                          >
+                            {sz.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[12.5px] font-medium text-secondary">
+                        不透明度 ({Math.round((activePet.opacity ?? 1) * 100)}%)
+                      </label>
+                      <div className="h-9 px-3 rounded-xl bg-surface-2/60 border border-hairline flex items-center gap-3">
+                        <input
+                          type="range"
+                          min={50}
+                          max={100}
+                          step={5}
+                          value={Math.round((activePet.opacity ?? 1) * 100)}
+                          onChange={(e) =>
+                            void handleUpdateDesktopPet({
+                              opacity: Math.max(0.5, Math.min(1, Number(e.target.value) / 100)),
+                            })
+                          }
+                          className="w-full accent-[var(--accent)] cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[var(--border-hairline)] border-t border-b border-hairline">
+                    <SwitchRow
+                      title="定时与贴心提醒摇铃动效"
+                      desc="当定时任务或主动捕捉的日程到点触发时，灵宠跃起摇响金铃并悬停提醒卡片"
+                      checked={activePet.notifyReminders !== false}
+                      onChange={(v) => void handleUpdateDesktopPet({ notifyReminders: v })}
+                    />
+                    <SwitchRow
+                      title="微信新消息气泡动效"
+                      desc="收到微信新消息时灵宠开心弹跳并冒出对话预览气泡，点击气泡直接打开该聊天"
+                      checked={activePet.notifyIncoming !== false}
+                      onChange={(v) => void handleUpdateDesktopPet({ notifyIncoming: v })}
+                    />
+                    <SwitchRow
+                      title="后台任务与思考状态光环"
+                      desc="AI 正在回复或运行后台 Subagent 时，灵宠实时显示运转光环与任务计数"
+                      checked={activePet.showTaskStatus !== false}
+                      onChange={(v) => void handleUpdateDesktopPet({ showTaskStatus: v })}
+                    />
+                    <SwitchRow
+                      title="锁定桌面位置"
+                      desc="开启后防止误拖拽移动灵宠位置（仍可点击抚摸、右键呼出菜单与点开提醒气泡）"
+                      checked={Boolean(activePet.locked)}
+                      onChange={(v) => void handleUpdateDesktopPet({ locked: v })}
+                    />
+                  </div>
+
+                  {/* Quick Effect Preview Buttons */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handlePreviewPetEffect("reminder")}
+                        className="studio-btn studio-btn-secondary h-8 px-3 text-[12px]"
+                      >
+                        <Bell className="w-3.5 h-3.5 text-amber-tone" />
+                        <span>预览到点提醒动效</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePreviewPetEffect("message")}
+                        className="studio-btn studio-btn-secondary h-8 px-3 text-[12px]"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-tone" />
+                        <span>预览新消息冒泡</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleResetPetPosition()}
+                      className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12px]"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>归位到右下角</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
               {/* macOS Desktop Integration Card */}
               <section className="studio-card px-5 py-2 divide-y divide-[var(--border-hairline)]">
                 <div className="flex flex-wrap items-center justify-between gap-4 py-3">
@@ -2889,7 +3243,9 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         return (
           <div
             className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-6 animate-fade-up"
-            onClick={() => setLightboxPhoto(null)}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setLightboxPhoto(null);
+            }}
           >
             <div
               className="w-full max-w-4xl flex items-center justify-between gap-4 pb-3 text-white/90"

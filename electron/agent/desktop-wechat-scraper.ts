@@ -365,20 +365,23 @@ export async function runDesktopWeChatScrape(
 
   const selfLabel = (req.selfName || "我").split(/[,，、;\s]+/)[0]?.trim() || "我";
   const pages = Math.max(2, Math.min(25, Math.round(Number(req.pages) || 10)));
-  const sessionDir = path.join(os.tmpdir(), `was-wx-grab-${randomUUID().slice(0, 8)}`);
+  const privateCacheDir = path.join(os.homedir(), ".cache", "wechat-agent-studio", "scraper");
+  fs.mkdirSync(privateCacheDir, { recursive: true, mode: 0o700 });
+  const sessionDir = path.join(privateCacheDir, `grab-${randomUUID().slice(0, 8)}`);
   fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
 
   const binHash = createHash("sha1").update(SWIFT_SCRAPER_SOURCE).digest("hex").slice(0, 10);
-  const cachedBin = path.join(os.tmpdir(), `was-wx-scraper-${binHash}`);
+  const cachedBin = path.join(privateCacheDir, `was-wx-scraper-${binHash}`);
 
   try {
     if (!fs.existsSync(cachedBin)) {
       const scriptPath = path.join(sessionDir, "scraper.swift");
+      const tmpOutBin = path.join(sessionDir, `was-wx-scraper-${binHash}.tmp`);
       fs.writeFileSync(scriptPath, SWIFT_SCRAPER_SOURCE, { encoding: "utf8", mode: 0o600 });
       await new Promise<void>((resolve, reject) => {
         execFile(
           "/usr/bin/swiftc",
-          ["-O", scriptPath, "-o", cachedBin],
+          ["-O", scriptPath, "-o", tmpOutBin],
           { timeout: 60_000 },
           (err, _out, stderr) => {
             if (err) {
@@ -386,9 +389,13 @@ export async function runDesktopWeChatScrape(
               return;
             }
             try {
-              fs.chmodSync(cachedBin, 0o700);
-            } catch {
-              // ignore
+              fs.chmodSync(tmpOutBin, 0o700);
+              fs.renameSync(tmpOutBin, cachedBin);
+            } catch (moveErr) {
+              if (!fs.existsSync(cachedBin)) {
+                reject(moveErr instanceof Error ? moveErr : new Error(String(moveErr)));
+                return;
+              }
             }
             resolve();
           }

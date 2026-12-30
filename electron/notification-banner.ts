@@ -259,6 +259,7 @@ const BANNER_HTML = `<!doctype html>
       card.classList.remove("hiding", "visible");
       void card.offsetWidth;
       card.classList.add("visible");
+      return true;
     };
 
     window.__beginHide = () => {
@@ -278,10 +279,11 @@ function pickInitial(name: string): string {
 
 export class NotificationBanner {
   private win: BrowserWindow | null = null;
-  private readyPromise: Promise<void> | null = null;
+  private readyPromise: Promise<boolean> | null = null;
   private hideTimer: NodeJS.Timeout | null = null;
   private finishHideTimer: NodeJS.Timeout | null = null;
   private currentPayload: IncomingNotificationPayload | null = null;
+  private showSeq = 0;
   private destroyed = false;
   private readonly onOpen: (payload: IncomingNotificationPayload) => void;
 
@@ -289,8 +291,8 @@ export class NotificationBanner {
     this.onOpen = opts.onOpen;
   }
 
-  private ensureWindow(): Promise<void> {
-    if (this.destroyed) return Promise.resolve();
+  private ensureWindow(): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false);
     if (this.win && !this.win.isDestroyed() && this.readyPromise) {
       return this.readyPromise;
     }
@@ -348,7 +350,15 @@ export class NotificationBanner {
 
     this.win = win;
     const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(BANNER_HTML)}`;
-    this.readyPromise = win.loadURL(dataUrl).catch(() => {});
+    this.readyPromise = win
+      .loadURL(dataUrl)
+      .then(() => true)
+      .catch(() => {
+        if (this.win === win) {
+          this.readyPromise = null;
+        }
+        return false;
+      });
     return this.readyPromise;
   }
 
@@ -358,16 +368,22 @@ export class NotificationBanner {
       const cursor = screen.getCursorScreenPoint();
       const display = screen.getDisplayNearestPoint(cursor) || screen.getPrimaryDisplay();
       const area = display.workArea;
-      const x = Math.round(area.x + area.width - BANNER_WIDTH - 10);
-      const y = Math.round(area.y + 8);
+      const x = Math.max(area.x + 6, Math.round(area.x + area.width - BANNER_WIDTH - 10));
+      const y = Math.max(area.y + 4, Math.round(area.y + 8));
       this.win.setPosition(x, y, false);
     } catch {
       const area = screen.getPrimaryDisplay().workArea;
       this.win.setPosition(
-        Math.round(area.x + area.width - BANNER_WIDTH - 10),
-        Math.round(area.y + 8),
+        Math.max(area.x + 6, Math.round(area.x + area.width - BANNER_WIDTH - 10)),
+        Math.max(area.y + 4, Math.round(area.y + 8)),
         false
       );
+    }
+  }
+
+  repositionIfVisible(): void {
+    if (this.win && !this.win.isDestroyed() && this.win.isVisible()) {
+      this.positionOnActiveDisplay();
     }
   }
 
@@ -384,12 +400,14 @@ export class NotificationBanner {
 
   async show(payload: IncomingNotificationPayload): Promise<boolean> {
     if (this.destroyed) return false;
-    this.currentPayload = payload;
+    const seq = ++this.showSeq;
     this.clearTimers();
 
     try {
-      await this.ensureWindow();
-      if (this.destroyed || !this.win || this.win.isDestroyed()) return false;
+      const loaded = await this.ensureWindow();
+      if (!loaded || seq !== this.showSeq || this.destroyed || !this.win || this.win.isDestroyed()) {
+        return false;
+      }
 
       this.positionOnActiveDisplay();
 
@@ -402,19 +420,25 @@ export class NotificationBanner {
         tag: payload.isGroup ? "群聊" : "微信",
       };
 
-      await this.win.webContents.executeJavaScript(
-        `window.__updateBanner && window.__updateBanner(${JSON.stringify(updateData)});`,
+      const rendered = await this.win.webContents.executeJavaScript(
+        `Boolean(window.__updateBanner && window.__updateBanner(${JSON.stringify(updateData)}));`,
         true
       );
+      if (!rendered || seq !== this.showSeq || this.destroyed || !this.win || this.win.isDestroyed()) {
+        return false;
+      }
 
-      if (this.destroyed || !this.win || this.win.isDestroyed()) return false;
+      this.currentPayload = payload;
+      this.clearTimers();
       this.win.showInactive();
       if (process.platform === "darwin") {
         this.win.setAlwaysOnTop(true, "pop-up-menu", 1);
       }
 
       this.hideTimer = setTimeout(() => {
-        this.hideGraceful();
+        if (seq === this.showSeq) {
+          this.hideGraceful();
+        }
       }, AUTO_HIDE_MS);
 
       return true;

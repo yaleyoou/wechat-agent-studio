@@ -1,22 +1,40 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, MessageSquare, X } from "lucide-react";
 import type {
   ActivityEvent,
   AgentConfig,
   AppSnapshot,
   IncomingNotificationPayload,
+  UiSkinId,
   WeChatChat,
 } from "@shared/types";
+import { UI_SKIN_MAP, resolveUiSkin } from "./themes";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { ChatWorkbench } from "./components/ChatWorkbench";
-import { WeChatAuthModal } from "./components/WeChatAuthModal";
-import { HarnessPanel } from "./components/HarnessPanel";
-import { MemoryPersonaPanel } from "./components/MemoryPersonaPanel";
-import { AutomationPanel } from "./components/AutomationPanel";
-import { StickerGallery } from "./components/StickerGallery";
-import { ActivityConsole } from "./components/ActivityConsole";
 import { ContactAvatar } from "./components/ContactAvatar";
-import { SubagentDrawer } from "./components/SubagentDrawer";
+import { CommandPalette } from "./components/CommandPalette";
+
+const WeChatAuthModal = lazy(() =>
+  import("./components/WeChatAuthModal").then((m) => ({ default: m.WeChatAuthModal })),
+);
+const HarnessPanel = lazy(() =>
+  import("./components/HarnessPanel").then((m) => ({ default: m.HarnessPanel })),
+);
+const MemoryPersonaPanel = lazy(() =>
+  import("./components/MemoryPersonaPanel").then((m) => ({ default: m.MemoryPersonaPanel })),
+);
+const AutomationPanel = lazy(() =>
+  import("./components/AutomationPanel").then((m) => ({ default: m.AutomationPanel })),
+);
+const StickerGallery = lazy(() =>
+  import("./components/StickerGallery").then((m) => ({ default: m.StickerGallery })),
+);
+const ActivityConsole = lazy(() =>
+  import("./components/ActivityConsole").then((m) => ({ default: m.ActivityConsole })),
+);
+const SubagentDrawer = lazy(() =>
+  import("./components/SubagentDrawer").then((m) => ({ default: m.SubagentDrawer })),
+);
 
 type ToastLevel = "info" | "success" | "warn" | "error";
 
@@ -165,6 +183,16 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       maxFriendRemindersPerThread: 5,
       missedGraceMinutes: 15,
     },
+    desktopPet: {
+      enabled: true,
+      character: "cyber-cat",
+      size: "md",
+      opacity: 1,
+      locked: false,
+      notifyIncoming: true,
+      notifyReminders: true,
+      showTaskStatus: true,
+    },
   },
   agentState: {
     running: false,
@@ -236,11 +264,13 @@ function parseEventTs(ts?: string): number {
 export default function App() {
   const hasStudioApi = typeof window !== "undefined" && Boolean(window.studio);
 
-  const [theme, setTheme] = useState<"dark" | "light">(() => {
+  const [skin, setSkin] = useState<UiSkinId>(() => {
     try {
-      return localStorage.getItem("was-theme") === "light" ? "light" : "dark";
+      return resolveUiSkin(
+        localStorage.getItem("was-skin") || localStorage.getItem("was-theme"),
+      );
     } catch {
-      return "dark";
+      return "obsidian";
     }
   });
 
@@ -248,6 +278,7 @@ export default function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [pendingMemoryThreadId, setPendingMemoryThreadId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [subagentDrawer, setSubagentDrawer] = useState<{
     open: boolean;
     threadId?: string | null;
@@ -291,15 +322,26 @@ export default function App() {
     }, 3800);
   }, []);
 
-  // Apply theme to <html>
+  // Apply skin & dark/light class to <html>
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
+    const meta = UI_SKIN_MAP[skin] || UI_SKIN_MAP.obsidian;
+    document.documentElement.setAttribute("data-skin", meta.id);
+    document.documentElement.classList.toggle("dark", meta.isDark);
     try {
-      localStorage.setItem("was-theme", theme);
+      localStorage.setItem("was-skin", meta.id);
+      localStorage.setItem("was-theme", meta.isDark ? "dark" : "light");
     } catch {
       // ignore storage errors
     }
-  }, [theme]);
+  }, [skin]);
+
+  // Sync skin from persisted AgentConfig once initial snapshot has loaded (prevents default-snapshot flash)
+  useEffect(() => {
+    if (!booting && snapshot.agentConfig.uiSkin) {
+      const next = resolveUiSkin(snapshot.agentConfig.uiSkin);
+      setSkin((cur) => (cur === next ? cur : next));
+    }
+  }, [booting, snapshot.agentConfig.uiSkin]);
 
   const refreshSnapshot = useCallback(async () => {
     if (!window.studio) return;
@@ -437,6 +479,12 @@ export default function App() {
         })
       : () => {};
 
+    const offOpenSubagents = window.studio.onOpenSubagentDrawer
+      ? window.studio.onOpenSubagentDrawer(() => {
+          setSubagentDrawer({ open: true, threadId: null });
+        })
+      : () => {};
+
     const offIncomingNotice = window.studio.onIncomingNotification
       ? window.studio.onIncomingNotification((payload: IncomingNotificationPayload) => {
           const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -456,6 +504,7 @@ export default function App() {
       offState();
       offMsg();
       offNavigate();
+      offOpenSubagents();
       offIncomingNotice();
     };
   }, [notify]);
@@ -552,6 +601,35 @@ export default function App() {
     },
     [notify],
   );
+
+  const handleSelectSkin = useCallback(
+    (nextSkin: UiSkinId) => {
+      setSkin(nextSkin);
+      void handleUpdateAgentConfig({ uiSkin: nextSkin });
+    },
+    [handleUpdateAgentConfig],
+  );
+
+  const handleToggleDesktopPet = useCallback(() => {
+    const curPet = snapshot.agentConfig.desktopPet || {
+      enabled: true,
+      character: "cyber-cat" as const,
+      size: "md" as const,
+      opacity: 1,
+      locked: false,
+      notifyIncoming: true,
+      notifyReminders: true,
+      showTaskStatus: true,
+    };
+    const nextEnabled = !curPet.enabled;
+    void handleUpdateAgentConfig({
+      desktopPet: {
+        ...curPet,
+        enabled: nextEnabled,
+      },
+    });
+    notify("info", nextEnabled ? "已召唤桌面灵宠" : "已隐藏桌面灵宠");
+  }, [handleUpdateAgentConfig, notify, snapshot.agentConfig.desktopPet]);
 
   const handleSaveMemory = useCallback(
     async (content: string) => {
@@ -731,6 +809,45 @@ export default function App() {
     [notify],
   );
 
+  // Global keyboard shortcuts: ⌘K Command Palette & ⌘1..⌘6 Tab Navigation
+  useEffect(() => {
+    const TAB_ORDER: NavTab[] = ["chat", "harness", "memory", "automation", "stickers", "logs"];
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      if (key >= "1" && key <= "6") {
+        const idx = Number(key) - 1;
+        const target = TAB_ORDER[idx];
+        if (target) {
+          e.preventDefault();
+          setCommandPaletteOpen(false);
+          setActiveTab(target);
+          setExternalSelect(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handlePreviewPetReminder = useCallback(async () => {
+    if (!window.studio?.testDesktopPetEffect) {
+      notify("info", "预览模式：将在桌宠触发到点提醒摇铃动效");
+      return;
+    }
+    try {
+      await window.studio.testDesktopPetEffect("reminder");
+      notify("success", "已在桌面灵宠触发到点提醒摇铃动效");
+    } catch (err) {
+      notify("error", `触发桌宠动效失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [notify]);
+
   const handleClearLogView = useCallback(() => {
     let maxTs = Date.now();
     for (const l of snapshot.recentLogs) {
@@ -777,11 +894,13 @@ export default function App() {
           errorLogCount={errorLogCount}
           memoryDirty={memoryDirty}
           togglingAgent={togglingAgent}
-          theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          skin={skin}
+          onSelectSkin={handleSelectSkin}
+          onToggleDesktopPet={handleToggleDesktopPet}
           onToggleAgentRunning={handleToggleAgentRunning}
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onOpenSubagentDrawer={() => handleOpenSubagentDrawer()}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onRenameAccount={handleRenameAccount}
         />
 
@@ -823,89 +942,132 @@ export default function App() {
                 />
               </div>
 
-              {activeTab === "harness" && (
-                <HarnessPanel
-                  agentConfig={snapshot.agentConfig}
-                  providers={snapshot.providers}
-                  harnesses={snapshot.harnesses}
-                  onAfterChange={refreshSnapshot}
-                  onUpdateAgentConfig={handleUpdateAgentConfig}
-                  onNotify={notify}
-                />
-              )}
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-muted gap-2 text-[13px]">
+                    <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                    <span>加载面板…</span>
+                  </div>
+                }
+              >
+                {activeTab === "harness" && (
+                  <HarnessPanel
+                    agentConfig={snapshot.agentConfig}
+                    providers={snapshot.providers}
+                    harnesses={snapshot.harnesses}
+                    onAfterChange={refreshSnapshot}
+                    onUpdateAgentConfig={handleUpdateAgentConfig}
+                    onNotify={notify}
+                  />
+                )}
 
-              {activeTab === "memory" && (
-                <MemoryPersonaPanel
-                  memoryText={snapshot.memoryText}
-                  agentConfig={snapshot.agentConfig}
-                  chats={chats}
-                  initialPersonThreadId={pendingMemoryThreadId}
-                  onClearInitialPersonThread={() => setPendingMemoryThreadId(null)}
-                  onDirtyChange={setMemoryDirty}
-                  onSaveMemory={handleSaveMemory}
-                  onUpdateAgentConfig={handleUpdateAgentConfig}
-                  onNotify={notify}
-                />
-              )}
+                {activeTab === "memory" && (
+                  <MemoryPersonaPanel
+                    memoryText={snapshot.memoryText}
+                    agentConfig={snapshot.agentConfig}
+                    chats={chats}
+                    initialPersonThreadId={pendingMemoryThreadId}
+                    onClearInitialPersonThread={() => setPendingMemoryThreadId(null)}
+                    onDirtyChange={setMemoryDirty}
+                    onSaveMemory={handleSaveMemory}
+                    onUpdateAgentConfig={handleUpdateAgentConfig}
+                    onNotify={notify}
+                  />
+                )}
 
-              {activeTab === "automation" && (
-                <AutomationPanel
-                  agentConfig={snapshot.agentConfig}
-                  chats={chats}
-                  scheduledTasks={snapshot.scheduledTasks || []}
-                  onUpdateAgentConfig={handleUpdateAgentConfig}
-                  onNotify={notify}
-                />
-              )}
+                {activeTab === "automation" && (
+                  <AutomationPanel
+                    agentConfig={snapshot.agentConfig}
+                    chats={chats}
+                    scheduledTasks={snapshot.scheduledTasks || []}
+                    onUpdateAgentConfig={handleUpdateAgentConfig}
+                    onNotify={notify}
+                  />
+                )}
 
-              {activeTab === "stickers" && (
-                <StickerGallery
-                  stickers={snapshot.stickers}
-                  chats={chats}
-                  agentConfig={snapshot.agentConfig}
-                  onSyncStickers={handleSyncStickers}
-                  onUpdateAgentConfig={handleUpdateAgentConfig}
-                  onNotify={notify}
-                />
-              )}
+                {activeTab === "stickers" && (
+                  <StickerGallery
+                    stickers={snapshot.stickers}
+                    chats={chats}
+                    agentConfig={snapshot.agentConfig}
+                    onSyncStickers={handleSyncStickers}
+                    onUpdateAgentConfig={handleUpdateAgentConfig}
+                    onNotify={notify}
+                  />
+                )}
 
-              {activeTab === "logs" && (
-                <ActivityConsole
-                  logs={snapshot.recentLogs}
-                  agentConfig={snapshot.agentConfig}
-                  onNotify={notify}
-                  onClearView={handleClearLogView}
-                />
-              )}
+                {activeTab === "logs" && (
+                  <ActivityConsole
+                    logs={snapshot.recentLogs}
+                    agentConfig={snapshot.agentConfig}
+                    onNotify={notify}
+                    onClearView={handleClearLogView}
+                  />
+                )}
+              </Suspense>
             </>
           )}
         </main>
       </div>
 
-      {/* WeChat QR Login & Hub Switcher Modal */}
-      <WeChatAuthModal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        hubConfig={snapshot.hubConfig}
-        hubStatus={snapshot.hubStatus}
-        accounts={snapshot.accounts}
-        onAfterChange={handleAfterAuthChange}
-        onNotify={notify}
+      {/* Global ⌘K Quick Switcher & Command Palette */}
+      <CommandPalette
+        open={commandPaletteOpen}
+        chats={chats}
+        agentConfig={snapshot.agentConfig}
+        agentRunning={snapshot.agentState.running}
+        skin={skin}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          setExternalSelect(null);
+        }}
+        onJumpToThread={(tid) => {
+          navigateSeqRef.current += 1;
+          setActiveTab("chat");
+          setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
+        }}
+        onOpenAuthModal={() => setAuthModalOpen(true)}
+        onOpenSubagentDrawer={() => handleOpenSubagentDrawer()}
+        onToggleAgentRunning={handleToggleAgentRunning}
+        onToggleDesktopPet={handleToggleDesktopPet}
+        onPreviewPetReminder={() => void handlePreviewPetReminder()}
+        onSelectSkin={handleSelectSkin}
       />
 
+      {/* WeChat QR Login & Hub Switcher Modal */}
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <WeChatAuthModal
+            open={authModalOpen}
+            onClose={() => setAuthModalOpen(false)}
+            hubConfig={snapshot.hubConfig}
+            hubStatus={snapshot.hubStatus}
+            accounts={snapshot.accounts}
+            onAfterChange={handleAfterAuthChange}
+            onNotify={notify}
+          />
+        </Suspense>
+      )}
+
       {/* Codex-style Clickable Background Tasks Monitor Drawer */}
-      <SubagentDrawer
-        open={subagentDrawer.open}
-        initialThreadId={subagentDrawer.threadId}
-        activeSubagents={snapshot.agentState.activeSubagents || []}
-        recentSubagents={snapshot.agentState.recentSubagents || []}
-        onClose={() => setSubagentDrawer({ open: false, threadId: null })}
-        onJumpToThread={(tid) => {
-          setActiveTab("chat");
-          setExternalSelect({ threadId: tid, seq: Date.now() });
-        }}
-        onAbortSubagent={handleAbortSubagent}
-      />
+      {subagentDrawer.open && (
+        <Suspense fallback={null}>
+          <SubagentDrawer
+            open={subagentDrawer.open}
+            initialThreadId={subagentDrawer.threadId}
+            activeSubagents={snapshot.agentState.activeSubagents || []}
+            recentSubagents={snapshot.agentState.recentSubagents || []}
+            onClose={() => setSubagentDrawer({ open: false, threadId: null })}
+            onJumpToThread={(tid) => {
+              navigateSeqRef.current += 1;
+              setActiveTab("chat");
+              setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
+            }}
+            onAbortSubagent={handleAbortSubagent}
+          />
+        </Suspense>
+      )}
 
       {/* In-App Clickable Incoming Message Banner (when viewing another tab/chat) */}
       {incomingPopups.length > 0 && (

@@ -485,6 +485,7 @@ export interface ScheduledTaskManagerOptions {
     onDone: (outcome: { ok: boolean; summary: string }) => void
   ) => Promise<{ ok: boolean; summary?: string; error?: string }>;
   onTasksChanged?: (tasks: ScheduledTask[]) => void;
+  onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   onActivity?: (event: ActivityEvent) => void;
 }
 
@@ -515,6 +516,7 @@ export class ScheduledTaskManager {
     onDone: (outcome: { ok: boolean; summary: string }) => void
   ) => Promise<{ ok: boolean; summary?: string; error?: string }>;
   private readonly onTasksChanged?: (tasks: ScheduledTask[]) => void;
+  private readonly onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   private readonly onActivity?: (event: ActivityEvent) => void;
 
   private tasks: ScheduledTask[] = [];
@@ -531,6 +533,7 @@ export class ScheduledTaskManager {
     this.sendActions = opts.sendActions;
     this.dispatchSubagent = opts.dispatchSubagent;
     this.onTasksChanged = opts.onTasksChanged;
+    this.onTaskTriggered = opts.onTaskTriggered;
     this.onActivity = opts.onActivity;
 
     this.reload();
@@ -740,9 +743,17 @@ export class ScheduledTaskManager {
     let nextRunAt: number | null = null;
     if (enabled) {
       if (cur.schedule.kind === "once") {
-        // Only re-enable one-shot task if its runAt is still in the future
+        const graceMs =
+          Math.max(1, Number(this.getConfig().scheduledTasks?.missedGraceMinutes ?? 15)) * 60_000;
         if (cur.schedule.runAt && cur.schedule.runAt > now + 1_000) {
           nextRunAt = cur.schedule.runAt;
+        } else if (
+          cur.schedule.runAt &&
+          now - cur.schedule.runAt <= graceMs &&
+          cur.status !== "completed"
+        ) {
+          // Allow immediate recovery re-run within grace window if a one-shot task failed/paused
+          nextRunAt = now + 3_000;
         } else {
           throw new Error("该一次性任务的触发时间已过，请编辑修改时间后再启用");
         }
@@ -846,7 +857,11 @@ export class ScheduledTaskManager {
       if (this.runningTaskIds.has(task.id)) continue;
       if (task.nextRunAt > now) continue;
 
-      const delayMs = now - task.nextRunAt;
+      const plannedAt =
+        task.schedule.kind === "once" && typeof task.schedule.runAt === "number"
+          ? task.schedule.runAt
+          : task.nextRunAt;
+      const delayMs = Math.max(0, now - plannedAt);
       if (delayMs > graceMs) {
         // Missed beyond grace window (e.g. Mac slept overnight)
         if (task.schedule.kind === "once") {
@@ -873,16 +888,13 @@ export class ScheduledTaskManager {
         continue;
       }
 
-      // Advance schedule immediately BEFORE executing to guarantee no double-fire!
-      if (task.schedule.kind === "once") {
-        task.enabled = false;
-        task.status = "completed";
-        task.nextRunAt = null;
-      } else {
+      // For recurring tasks, advance nextRunAt immediately; for one-shot tasks, runningTaskIds prevents double-fire
+      // and we only mark completed once execution actually succeeds (so transient errors can auto-retry).
+      if (task.schedule.kind !== "once") {
         task.nextRunAt = computeNextRunAt(task.schedule, now);
+        task.updatedAt = now;
+        mutated = true;
       }
-      task.updatedAt = now;
-      mutated = true;
       dueQueue.push({ task, lateMinutes: Math.floor(delayMs / 60_000) });
     }
 
@@ -935,9 +947,21 @@ export class ScheduledTaskManager {
           live.lastRunSummary = outcome.summary.slice(0, 180);
           live.updatedAt = Date.now();
           this.persistAndNotify();
+          if (outcome.ok) {
+            try {
+              this.onTaskTriggered?.({ task: { ...live }, summary: live.lastRunSummary });
+            } catch {
+              // non-fatal UI hook
+            }
+          }
         });
         if (!dispatchRes.ok) {
           throw new Error(dispatchRes.error || "派发后台 Subagent 失败");
+        }
+        if (!opts.manual && task.schedule.kind === "once") {
+          task.enabled = false;
+          task.status = "completed";
+          task.nextRunAt = null;
         }
         task.runCount += 1;
         task.lastRunAt = runAt;
@@ -1035,12 +1059,23 @@ export class ScheduledTaskManager {
         return formatActionsPreview(actions, 140);
       });
 
+      if (!opts.manual && task.schedule.kind === "once") {
+        task.enabled = false;
+        task.status = "completed";
+        task.nextRunAt = null;
+      }
       task.runCount += 1;
       task.lastRunAt = runAt;
       task.lastRunStatus = "ok";
       task.lastRunSummary = `${cfg.dryRun ? "[演练] " : ""}${summary}`;
       task.updatedAt = Date.now();
       this.persistAndNotify();
+
+      try {
+        this.onTaskTriggered?.({ task: { ...task }, summary });
+      } catch {
+        // non-fatal UI hook
+      }
 
       this.emitActivity({
         level: "success",
@@ -1052,10 +1087,25 @@ export class ScheduledTaskManager {
       return { ok: true, summary };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      const failNow = Date.now();
+      if (!opts.manual && task.schedule.kind === "once") {
+        const graceMs =
+          Math.max(1, Number(this.getConfig().scheduledTasks?.missedGraceMinutes ?? 15)) * 60_000;
+        const origTarget = task.schedule.runAt ?? runAt;
+        if (failNow - origTarget < graceMs) {
+          task.nextRunAt = failNow + 60_000;
+          task.status = "active";
+          task.enabled = true;
+        } else {
+          task.enabled = false;
+          task.status = "missed";
+          task.nextRunAt = null;
+        }
+      }
       task.lastRunAt = runAt;
       task.lastRunStatus = "error";
       task.lastRunSummary = errMsg.slice(0, 180);
-      task.updatedAt = Date.now();
+      task.updatedAt = failNow;
       this.persistAndNotify();
       this.emitActivity({
         level: "error",

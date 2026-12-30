@@ -1,0 +1,368 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { AppStore } from "../dist-electron/electron/store/app-store.js";
+import { ScheduledTaskManager } from "../dist-electron/electron/agent/scheduled-task-manager.js";
+import { ProactiveScheduler } from "../dist-electron/electron/agent/proactive-scheduler.js";
+import { AgentEngine } from "../dist-electron/electron/agent/agent-engine.js";
+import {
+  detectPersonaLeak,
+  humanizeWeChatBubble,
+} from "../dist-electron/electron/agent/persona-guard.js";
+import { randomInRange } from "../dist-electron/electron/agent/memory-manager.js";
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `was-test-${prefix}-`));
+}
+
+test("AppStore normalizes uiSkin, desktopPet, overnight hours, delay tuples, and subagentLimits", () => {
+  const dir = makeTempDir("store");
+  try {
+    const store = new AppStore(dir);
+    const initial = store.getAgentConfig();
+    assert.equal(initial.uiSkin, "obsidian");
+    assert.equal(initial.desktopPet?.enabled, true);
+    assert.equal(initial.desktopPet?.character, "cyber-cat");
+
+    // Legacy "light" -> "mist", overnight activeHours [23, 7] preserved, reversed delay [3000, 900] sorted
+    const updated = store.updateAgentConfig({
+      uiSkin: "light",
+      bubbleDelayMs: [3000, 900],
+      proactive: {
+        ...initial.proactive,
+        activeHoursBeijing: [23, 7],
+      },
+      subagentLimits: {
+        ...initial.subagentLimits,
+        globalMaxTotal: 3,
+      },
+      desktopPet: {
+        ...initial.desktopPet,
+        character: "aurora-fox",
+        size: "lg",
+        opacity: 0.2,
+      },
+    });
+
+    assert.equal(updated.uiSkin, "mist");
+    assert.deepEqual(updated.bubbleDelayMs, [900, 3000]);
+    assert.deepEqual(updated.proactive.activeHoursBeijing, [23, 7]);
+    // ownerMaxPerThread (default 6) must be clamped down to globalMaxTotal (3)
+    assert.equal(updated.subagentLimits?.globalMaxTotal, 3);
+    assert.equal(updated.subagentLimits?.ownerMaxPerThread, 3);
+    assert.equal(updated.desktopPet?.character, "aurora-fox");
+    assert.equal(updated.desktopPet?.size, "lg");
+    assert.equal(updated.desktopPet?.opacity, 0.5);
+
+    // External providers.json edit keeps built-in *-system defaults
+    const customProv = [
+      {
+        id: "custom-codex",
+        name: "Custom Codex",
+        harness: "codex",
+        useSystemDefault: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    fs.writeFileSync(path.join(dir, "providers.json"), JSON.stringify(customProv, null, 2));
+    const changes = store.syncExternalChanges(false);
+    assert.equal(changes.providersChanged, true);
+    const ids = store.listProviders().map((p) => p.id);
+    assert.ok(ids.includes("custom-codex"));
+    assert.ok(ids.includes("codex-system"));
+    assert.ok(ids.includes("claude-system"));
+    assert.ok(ids.includes("agy-system"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AppStore.importLegacyBot preserves existing Studio threadRoles", async () => {
+  const dir = makeTempDir("legacy");
+  const legacyDir = makeTempDir("legacy-src");
+  try {
+    const store = new AppStore(dir);
+    store.updateAgentConfig({
+      threadRoles: {
+        wxid_existing_friend: "friend",
+      },
+    });
+    fs.writeFileSync(
+      path.join(legacyDir, "config.json"),
+      JSON.stringify({
+        threadRoles: {
+          wxid_legacy_owner: "owner",
+        },
+      })
+    );
+    const res = await store.importLegacyBot(legacyDir);
+    assert.equal(res.imported, true);
+    const roles = store.getAgentConfig().threadRoles;
+    assert.equal(roles.wxid_existing_friend, "friend");
+    assert.equal(roles.wxid_legacy_owner, "owner");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
+});
+
+test("randomInRange respects explicit [0, 0] zero delay instead of falling back", () => {
+  assert.equal(randomInRange([0, 0], 1000, 2000), 0);
+});
+
+test("ScheduledTaskManager retries failed one-shot tasks within grace window and fires onTaskTriggered on success", async () => {
+  const dir = makeTempDir("sched");
+  try {
+    let shouldFail = true;
+    const triggered = [];
+    const mockHub = {
+      getClient: () => ({}),
+      getActiveAccountId: () => "acc-1",
+    };
+
+    const mgr = new ScheduledTaskManager({
+      storeDir: dir,
+      hubManager: mockHub,
+      getConfig: () => ({
+        dryRun: false,
+        scheduledTasks: {
+          enabled: true,
+          allowFriendReminders: true,
+          maxFriendRemindersPerThread: 5,
+          missedGraceMinutes: 15,
+        },
+      }),
+      getChatLabel: async (tid) => tid,
+      enqueueThread: async (_tid, fn) => fn(),
+      callHarnessForThread: async () => "到点提醒测试",
+      parseOutgoingActions: (text) => [{ kind: "text", text }],
+      sendActions: async () => {
+        if (shouldFail) throw new Error("transient network error");
+      },
+      dispatchSubagent: async () => ({ ok: true, summary: "done" }),
+      onTaskTriggered: (info) => triggered.push(info),
+    });
+
+    const task = await mgr.upsertTask({
+      title: "取快递",
+      content: "记得去南门拿快递",
+      mode: "remind",
+      polishWithAi: false,
+      targetThreadId: "wxid_owner",
+      createdByRole: "owner",
+      schedule: {
+        kind: "once",
+        runAt: Date.now() + 20_000,
+      },
+    });
+
+    // Force task due right now
+    const internalTask = mgr.getTask(task.id);
+    internalTask.nextRunAt = Date.now() - 500;
+    internalTask.schedule.runAt = Date.now() - 500;
+
+    // First tick fails transiently: task must remain active with a 60s retry, NOT completed!
+    await mgr.tick();
+    await new Promise((r) => setTimeout(r, 40));
+    const afterFail = mgr.getTask(task.id);
+    assert.equal(afterFail.lastRunStatus, "error");
+    assert.equal(afterFail.status, "active");
+    assert.equal(afterFail.enabled, true);
+    assert.ok(afterFail.nextRunAt > Date.now());
+    assert.equal(triggered.length, 0);
+
+    // Second tick succeeds: task transitions to completed and triggers Desktop Pet hook!
+    shouldFail = false;
+    afterFail.nextRunAt = Date.now() - 100;
+    await mgr.tick();
+    await new Promise((r) => setTimeout(r, 40));
+    const afterOk = mgr.getTask(task.id);
+    assert.equal(afterOk.status, "completed");
+    assert.equal(afterOk.enabled, false);
+    assert.equal(afterOk.lastRunStatus, "ok");
+    assert.equal(triggered.length, 1);
+    assert.equal(triggered[0].task.title, "取快递");
+
+    // One-shot subagent scheduled task MUST also mark completed after dispatch (no infinite re-trigger)
+    const subTask = await mgr.upsertTask({
+      title: "查天气发早报",
+      content: "查合肥今日天气发给我",
+      mode: "subagent",
+      targetThreadId: "wxid_owner",
+      createdByRole: "owner",
+      schedule: {
+        kind: "once",
+        runAt: Date.now() + 20_000,
+      },
+    });
+    const internalSub = mgr.getTask(subTask.id);
+    internalSub.nextRunAt = Date.now() - 200;
+    internalSub.schedule.runAt = Date.now() - 200;
+    await mgr.tick();
+    await new Promise((r) => setTimeout(r, 40));
+    const afterSub = mgr.getTask(subTask.id);
+    assert.equal(afterSub.status, "completed");
+    assert.equal(afterSub.enabled, false);
+    assert.equal(afterSub.nextRunAt, null);
+    assert.equal(afterSub.runCount, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ProactiveScheduler advances nextDueAt when LLM returns [[NO_REPLY]] and respects 0 quota", async () => {
+  const dir = makeTempDir("proactive");
+  try {
+    let llmCalls = 0;
+    let maxPerDay = 2;
+    // Seed an already-due state entry BEFORE constructing ProactiveScheduler
+    fs.mkdirSync(path.join(dir, "state"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "state", "proactive.json"),
+      JSON.stringify({
+        wxid_friend_1: {
+          lastActivityAt: Date.now() - 30 * 60_000,
+          lastProactiveAt: 0,
+          nextDueAt: Date.now() - 1000,
+          unansweredCount: 0,
+          dailyCounts: {},
+        },
+      })
+    );
+
+    const scheduler = new ProactiveScheduler({
+      storeDir: dir,
+      hubManager: {
+        getClient: () => ({}),
+        getActiveAccountId: () => "acc-1",
+      },
+      getConfig: () => ({
+        activeHarness: "codex",
+        dryRun: false,
+        maxRepliesPerMinute: 12,
+        maxBubbles: 2,
+        proactive: {
+          enabled: true,
+          threads: ["wxid_friend_1"],
+          activeHoursBeijing: [0, 24],
+          minSilenceMinutes: 5,
+          maxSilenceMinutes: 10,
+          maxPerThreadPerDay: maxPerDay,
+          maxUnanswered: 2,
+          checkIntervalSeconds: 60,
+        },
+      }),
+      getChatLabel: async () => "好友A",
+      isThreadBusy: () => false,
+      enqueueThread: async (_tid, fn) => fn(),
+      allowRateLimit: () => true,
+      callHarnessForThread: async () => {
+        llmCalls += 1;
+        return "[[NO_REPLY]]";
+      },
+      parseOutgoingActions: () => [],
+      sendActions: async () => {},
+    });
+
+    await scheduler.tick();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(llmCalls, 1);
+
+    // Immediate second tick MUST NOT call LLM again because [[NO_REPLY]] advanced nextDueAt!
+    await scheduler.tick();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(llmCalls, 1);
+
+    // Zero quota strictly disables proactive trigger
+    maxPerDay = 0;
+    const resZero = await scheduler.triggerNow("wxid_friend_1", { force: false });
+    assert.equal(resZero.ok, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AgentEngine.sanitizeExtractedMemoryLine preserves leading numbers and 420-char summaries", () => {
+  const dir = makeTempDir("engine");
+  try {
+    const store = new AppStore(dir);
+    const engine = new AgentEngine({
+      hubManager: {
+        getClient: () => null,
+        getActiveAccountId: () => null,
+        getStatus: () => ({
+          mode: "embedded",
+          running: false,
+          healthy: false,
+          url: "",
+          pid: null,
+          version: null,
+          error: null,
+          activeAccountId: null,
+        }),
+      },
+      providerManager: {
+        listProviders: () => [],
+        getActiveProvider: () => null,
+        runWithHarness: async () => ({ reply: "" }),
+      },
+      imageGenService: {
+        ensureToolScript: async () => "",
+      },
+      storeDir: dir,
+      workspaceDir: store.workspaceDir,
+      getConfig: () => store.getAgentConfig(),
+    });
+
+    const sanitize = engine.sanitizeExtractedMemoryLine.bind(engine);
+    assert.equal(sanitize("2027年6月硕士毕业"), "2027年6月硕士毕业");
+    assert.equal(sanitize("- 2只英短小猫"), "2只英短小猫");
+    assert.equal(sanitize("1. 12月30日去天鹅湖万达看电影"), "12月30日去天鹅湖万达看电影");
+
+    const longSummary = "前情回顾：".padEnd(320, "聊了周末看电影和刷网课的安排，");
+    assert.equal(sanitize(longSummary, 420).length, longSummary.slice(0, 420).length);
+    assert.ok(sanitize(longSummary, 420).length > 200);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PersonaGuard & Built CSS regression checks", () => {
+  assert.equal(Boolean(detectPersonaLeak("我是 OpenAI 训练的 AI 语言模型")), true);
+  assert.equal(
+    Boolean(
+      detectPersonaLeak("等于 2460880616", "guest", {
+        messageBlock: "算一下 83749 * 29384 等于多少",
+        antiTuringTestGuard: true,
+      })
+    ),
+    true
+  );
+  const humanizedGuest = humanizeWeChatBubble("综上所述，这件事其实挺简单的。", "guest");
+  assert.ok(!humanizedGuest.includes("综上所述"));
+  const humanizedFriendReport = humanizeWeChatBubble("综上所述，这套方案可行。", "friend");
+  assert.ok(humanizedFriendReport.includes("综上所述"));
+
+  const assetsDir = path.resolve("dist/assets");
+  const cssFile = fs.readdirSync(assetsDir).find((f) => f.endsWith(".css"));
+  assert.ok(cssFile, "Built Vite CSS bundle must exist");
+  const css = fs.readFileSync(path.join(assetsDir, cssFile), "utf8");
+  for (const token of [
+    ".bg-canvas",
+    ".bg-surface",
+    ".text-primary",
+    ".border-hairline",
+    ".text-emerald-tone",
+    ".bubble-inset",
+    "data-skin=jade",
+    "data-skin=latte",
+    "data-skin=nord",
+    "data-skin=aurora",
+  ]) {
+    assert.ok(css.includes(token), `Expected built CSS to contain ${token}`);
+  }
+});

@@ -502,6 +502,16 @@ export function humanizeWeChatBubble(
       out = openerStripped;
     }
 
+    if (role === "guest" && out.length <= 120 && !out.includes("\n")) {
+      const connectorStripped = out.replace(
+        /^(?:综上所述|总而言之|一言以蔽之|归根结底)[，,、：\s]+/,
+        ""
+      );
+      if (connectorStripped.length >= 2) {
+        out = connectorStripped;
+      }
+    }
+
     // Soften AI em-dash overuse (2+ "——" in a casual short/medium bubble)
     if (out.length <= 160 && !out.includes("\n") && (out.match(/——/g) || []).length >= 2) {
       out = out.replace(/\s*——\s*/g, "，").replace(/，{2,}/g, "，").replace(/^，|，$/g, "").trim();

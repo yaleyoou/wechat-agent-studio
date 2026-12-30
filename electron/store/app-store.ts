@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import type {
   AgentConfig,
+  DesktopPetCharacterId,
+  DesktopPetConfig,
+  DesktopPetSize,
   HarnessId,
   HubConfig,
   ImageGenConfig,
@@ -16,6 +19,7 @@ import type {
   SubagentLimitsConfig,
   ThreadModelOverride,
   ThreadRole,
+  UiSkinId,
 } from "../../shared/types.js";
 
 const DEFAULT_SYSTEM_PROMPT = [
@@ -228,7 +232,7 @@ function normalizeThreadOverrides(
   return out;
 }
 
-function normalizeTuple(
+function normalizeHourTuple(
   value: unknown,
   fallback: [number, number]
 ): [number, number] {
@@ -238,7 +242,40 @@ function normalizeTuple(
   if (!Number.isFinite(first) || !Number.isFinite(second)) {
     return [fallback[0], fallback[1]];
   }
-  return [first, second];
+  return [Math.max(0, Math.min(24, first)), Math.max(0, Math.min(24, second))];
+}
+
+function normalizeDelayTuple(
+  value: unknown,
+  fallback: [number, number]
+): [number, number] {
+  if (!Array.isArray(value) || value.length < 2) return [fallback[0], fallback[1]];
+  const first = Number(value[0]);
+  const second = Number(value[1]);
+  if (!Number.isFinite(first) || !Number.isFinite(second)) {
+    return [fallback[0], fallback[1]];
+  }
+  const a = Math.max(0, first);
+  const b = Math.max(0, second);
+  return [Math.min(a, b), Math.max(a, b)];
+}
+
+const VALID_UI_SKINS = new Set<UiSkinId>([
+  "obsidian",
+  "mist",
+  "jade",
+  "latte",
+  "nord",
+  "aurora",
+]);
+
+function normalizeUiSkin(raw: unknown, fallback: UiSkinId = "obsidian"): UiSkinId {
+  if (typeof raw === "string" && VALID_UI_SKINS.has(raw as UiSkinId)) {
+    return raw as UiSkinId;
+  }
+  if (raw === "light") return "mist";
+  if (raw === "dark") return "obsidian";
+  return fallback;
 }
 
 function normalizeStateFilename(name: string): string {
@@ -439,6 +476,17 @@ export function createDefaultAgentConfig(): AgentConfig {
     memoryAutomation,
     humanRealism,
     scheduledTasks,
+    uiSkin: "obsidian",
+    desktopPet: {
+      enabled: true,
+      character: "cyber-cat",
+      size: "md",
+      opacity: 1,
+      locked: false,
+      notifyIncoming: true,
+      notifyReminders: true,
+      showTaskStatus: true,
+    },
   };
 }
 
@@ -636,7 +684,7 @@ export class AppStore {
           ? patch.slowAckDelayMs <= 0
             ? 0
             : Math.max(5000, Math.min(120000, Math.floor(patch.slowAckDelayMs)))
-          : (base.slowAckDelayMs ?? 18000),
+          : (base.slowAckDelayMs ?? 25000),
       groupRequireMention:
         typeof patch.groupRequireMention === "boolean" ? patch.groupRequireMention : base.groupRequireMention,
       directTriggerPrefix:
@@ -661,9 +709,9 @@ export class AppStore {
           ? Math.max(1, Math.min(8, Math.floor(patch.maxBubbles)))
           : base.maxBubbles,
       bubbleDelayMs:
-        patch.bubbleDelayMs !== undefined ? normalizeTuple(patch.bubbleDelayMs, base.bubbleDelayMs) : [...base.bubbleDelayMs],
+        patch.bubbleDelayMs !== undefined ? normalizeDelayTuple(patch.bubbleDelayMs, base.bubbleDelayMs) : [...base.bubbleDelayMs],
       replyDelayMs:
-        patch.replyDelayMs !== undefined ? normalizeTuple(patch.replyDelayMs, base.replyDelayMs) : [...base.replyDelayMs],
+        patch.replyDelayMs !== undefined ? normalizeDelayTuple(patch.replyDelayMs, base.replyDelayMs) : [...base.replyDelayMs],
       maxMessageAgeSeconds:
         typeof patch.maxMessageAgeSeconds === "number" && Number.isFinite(patch.maxMessageAgeSeconds)
           ? Math.max(0, patch.maxMessageAgeSeconds)
@@ -692,7 +740,7 @@ export class AppStore {
             : [...base.proactive.threads],
         activeHoursBeijing:
           patch.proactive?.activeHoursBeijing !== undefined
-            ? normalizeTuple(patch.proactive.activeHoursBeijing, base.proactive.activeHoursBeijing)
+            ? normalizeHourTuple(patch.proactive.activeHoursBeijing, base.proactive.activeHoursBeijing)
             : [...base.proactive.activeHoursBeijing],
         minSilenceMinutes:
           typeof patch.proactive?.minSilenceMinutes === "number" && Number.isFinite(patch.proactive.minSilenceMinutes)
@@ -740,7 +788,7 @@ export class AppStore {
             : (base.moments.maxPhotosPerPost ?? 9),
         activeHoursBeijing:
           patch.moments?.activeHoursBeijing !== undefined
-            ? normalizeTuple(patch.moments.activeHoursBeijing, base.moments.activeHoursBeijing)
+            ? normalizeHourTuple(patch.moments.activeHoursBeijing, base.moments.activeHoursBeijing)
             : [...base.moments.activeHoursBeijing],
         maxPostAgeHours:
           typeof patch.moments?.maxPostAgeHours === "number" && Number.isFinite(patch.moments.maxPostAgeHours)
@@ -756,7 +804,7 @@ export class AppStore {
             : base.moments.maxCommentsPerDay,
         delaySeconds:
           patch.moments?.delaySeconds !== undefined
-            ? normalizeTuple(patch.moments.delaySeconds, base.moments.delaySeconds)
+            ? normalizeDelayTuple(patch.moments.delaySeconds, base.moments.delaySeconds)
             : [...base.moments.delaySeconds],
         checkIntervalMinutes:
           typeof patch.moments?.checkIntervalMinutes === "number" && Number.isFinite(patch.moments.checkIntervalMinutes)
@@ -947,10 +995,10 @@ export class AppStore {
           friendTimeoutMinutes: 10,
           friendDailyLimit: 10,
         };
-        const clampInt = (raw: unknown, fallback: number, min: number, max: number): number =>
-          typeof raw === "number" && Number.isFinite(raw)
-            ? Math.max(min, Math.min(max, Math.floor(raw)))
-            : fallback;
+        const clampInt = (raw: unknown, fallback: number, min: number, max: number): number => {
+          const val = typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+          return Math.max(min, Math.min(max, Math.floor(val)));
+        };
         const globalMaxTotal = clampInt(patch.subagentLimits?.globalMaxTotal, baseLim.globalMaxTotal, 1, 32);
         const ownerMaxPerThread = clampInt(
           patch.subagentLimits?.ownerMaxPerThread,
@@ -987,6 +1035,60 @@ export class AppStore {
             0,
             200
           ),
+        };
+      })(),
+      uiSkin:
+        patch.uiSkin !== undefined
+          ? normalizeUiSkin(patch.uiSkin, normalizeUiSkin(base.uiSkin, "obsidian"))
+          : normalizeUiSkin(base.uiSkin, "obsidian"),
+      desktopPet: (() => {
+        const basePet: DesktopPetConfig = base.desktopPet ?? {
+          enabled: true,
+          character: "cyber-cat",
+          size: "md",
+          opacity: 1,
+          locked: false,
+          notifyIncoming: true,
+          notifyReminders: true,
+          showTaskStatus: true,
+        };
+        const rawChar = patch.desktopPet?.character;
+        const character: DesktopPetCharacterId =
+          rawChar === "cyber-cat" || rawChar === "mochi-spirit" || rawChar === "aurora-fox"
+            ? rawChar
+            : basePet.character;
+        const rawSize = patch.desktopPet?.size;
+        const size: DesktopPetSize =
+          rawSize === "sm" || rawSize === "md" || rawSize === "lg" ? rawSize : basePet.size;
+        const rawOpacity = patch.desktopPet?.opacity;
+        const opacity =
+          typeof rawOpacity === "number" && Number.isFinite(rawOpacity)
+            ? Math.max(0.5, Math.min(1, Math.round(rawOpacity * 100) / 100))
+            : basePet.opacity;
+        return {
+          enabled:
+            typeof patch.desktopPet?.enabled === "boolean"
+              ? patch.desktopPet.enabled
+              : basePet.enabled,
+          character,
+          size,
+          opacity,
+          locked:
+            typeof patch.desktopPet?.locked === "boolean"
+              ? patch.desktopPet.locked
+              : basePet.locked,
+          notifyIncoming:
+            typeof patch.desktopPet?.notifyIncoming === "boolean"
+              ? patch.desktopPet.notifyIncoming
+              : basePet.notifyIncoming,
+          notifyReminders:
+            typeof patch.desktopPet?.notifyReminders === "boolean"
+              ? patch.desktopPet.notifyReminders
+              : basePet.notifyReminders,
+          showTaskStatus:
+            typeof patch.desktopPet?.showTaskStatus === "boolean"
+              ? patch.desktopPet.showTaskStatus
+              : basePet.showTaskStatus,
         };
       })(),
     };
@@ -1074,7 +1176,17 @@ export class AppStore {
     if (nextProvSig && nextProvSig !== this.providersSig) {
       const saved = readJsonSafe<ProviderProfile[]>(this.providersPath);
       if (Array.isArray(saved) && saved.length > 0) {
-        const valid = saved.filter((item) => Boolean(item && typeof item.id === "string" && item.id.trim()));
+        const byId = new Map<string, ProviderProfile>();
+        for (const item of saved) {
+          if (!item || typeof item.id !== "string" || !item.id.trim()) continue;
+          byId.set(item.id, item);
+        }
+        for (const def of createDefaultProviders()) {
+          if (!byId.has(def.id)) {
+            byId.set(def.id, def);
+          }
+        }
+        const valid = Array.from(byId.values());
         if (valid.length > 0) {
           this.providersSig = nextProvSig;
           if (JSON.stringify(this.providers) !== JSON.stringify(valid)) {
@@ -1344,7 +1456,10 @@ export class AppStore {
           ? normalizeStringArray(legacy.selfTriggerThreads, ["filehelper"])
           : undefined;
 
-        const importedRoles = normalizeThreadRoles(legacy.threadRoles, {});
+        const importedRoles: Record<string, ThreadRole> = {
+          ...this.agentConfig.threadRoles,
+          ...normalizeThreadRoles(legacy.threadRoles, {}),
+        };
         const knownThreads = new Set<string>([
           ...(allowDirectThreads ?? this.agentConfig.allowDirectThreads),
           ...(allowGroupThreads ?? this.agentConfig.allowGroupThreads),
@@ -1386,10 +1501,10 @@ export class AppStore {
           ...(typeof legacy.maxDebounceWaitMs === "number" ? { maxDebounceWaitMs: legacy.maxDebounceWaitMs } : {}),
           ...(typeof legacy.maxBubbles === "number" ? { maxBubbles: legacy.maxBubbles } : {}),
           ...(Array.isArray(legacy.bubbleDelayMs)
-            ? { bubbleDelayMs: normalizeTuple(legacy.bubbleDelayMs, this.agentConfig.bubbleDelayMs) }
+            ? { bubbleDelayMs: normalizeDelayTuple(legacy.bubbleDelayMs, this.agentConfig.bubbleDelayMs) }
             : {}),
           ...(Array.isArray(legacy.replyDelayMs)
-            ? { replyDelayMs: normalizeTuple(legacy.replyDelayMs, this.agentConfig.replyDelayMs) }
+            ? { replyDelayMs: normalizeDelayTuple(legacy.replyDelayMs, this.agentConfig.replyDelayMs) }
             : {}),
           ...(typeof legacy.maxMessageAgeSeconds === "number"
             ? { maxMessageAgeSeconds: legacy.maxMessageAgeSeconds }

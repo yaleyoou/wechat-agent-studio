@@ -207,6 +207,16 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
     }
   }, [filteredLogs.length, autoScroll]);
 
+  const handleStreamScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom > 64 && autoScroll) {
+      setAutoScroll(false);
+    } else if (distanceFromBottom <= 20 && !autoScroll) {
+      setAutoScroll(true);
+    }
+  };
+
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
@@ -369,7 +379,7 @@ export const ActivityConsole: React.FC<ActivityConsoleProps> = ({
       </div>
 
       {/* Trace Stream */}
-      <div className="flex-1 overflow-y-auto px-5 py-3">
+      <div className="flex-1 overflow-y-auto px-5 py-3" onScroll={handleStreamScroll}>
         {filteredLogs.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center py-16 space-y-2">
             <Terminal className="w-7 h-7 text-faint" />

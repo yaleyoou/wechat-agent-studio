@@ -168,6 +168,9 @@ const api: StudioApi = {
   requestMacPermission: (kind: "screen" | "accessibility" | "fullDisk" | "automation") =>
     ipcRenderer.invoke("studio:requestMacPermission", kind),
   testNotification: () => ipcRenderer.invoke("studio:testNotification"),
+  testDesktopPetEffect: (effect?: "reminder" | "message" | "happy" | "working") =>
+    ipcRenderer.invoke("studio:testDesktopPetEffect", effect),
+  resetDesktopPetPosition: () => ipcRenderer.invoke("studio:resetDesktopPetPosition"),
   reportActiveView: (state: { tab: string; threadId: string | null }) =>
     ipcRenderer.send("studio:reportActiveView", state),
   setDockBadge: (count: number) => ipcRenderer.send("studio:setDockBadge", count),
@@ -183,6 +186,7 @@ const api: StudioApi = {
     subscribe<{ threadId: string; messageId: string }>("studio:messageCommitted", cb),
   onNavigateToThread: (cb: (threadId: string) => void) =>
     subscribe<string>("studio:navigateToThread", cb),
+  onOpenSubagentDrawer: (cb: () => void) => subscribe<void>("studio:openSubagentDrawer", () => cb()),
   onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) =>
     subscribe<IncomingNotificationPayload>("studio:incomingNotification", cb),
 };

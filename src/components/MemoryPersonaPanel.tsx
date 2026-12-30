@@ -89,61 +89,105 @@ const PERSON_NOTE_TEMPLATE = [
 ].join("\n");
 
 function renderSimpleMarkdown(md: string): React.ReactNode {
-  const lines = md.split("\n");
-  return (
-    <div className="space-y-2 text-[14px] leading-[1.75] text-secondary">
-      {lines.map((line, i) => {
-        if (line.startsWith("### ")) {
-          return (
-            <h4 key={i} className="text-[14.5px] font-semibold text-primary pt-2.5">
-              {line.slice(4)}
-            </h4>
-          );
-        }
-        if (line.startsWith("## ")) {
-          return (
-            <h3
-              key={i}
-              className="text-[15.5px] font-semibold text-primary pt-4 pb-1.5 border-b border-hairline"
-            >
-              {line.slice(3)}
-            </h3>
-          );
-        }
-        if (line.startsWith("# ")) {
-          return (
-            <h2 key={i} className="text-[18px] font-bold text-primary pt-2">
-              {line.slice(2)}
-            </h2>
-          );
-        }
-        if (line.startsWith("> ")) {
-          return (
-            <blockquote
-              key={i}
-              className="pl-3.5 py-1 border-l-2 border-[var(--accent-border)] text-muted italic text-[13.5px]"
-            >
-              {line.slice(2)}
-            </blockquote>
-          );
-        }
-        if (line.trim().startsWith("- ") || line.trim().startsWith("* ")) {
-          return (
-            <div key={i} className="flex items-start gap-2.5 pl-1.5">
-              <span className="mt-2.5 w-1.5 h-1.5 rounded-full bg-[var(--accent)] opacity-70 shrink-0" />
-              <span>{line.trim().slice(2)}</span>
-            </div>
-          );
-        }
-        if (!line.trim()) {
-          return <div key={i} className="h-2" />;
-        }
-        return (
-          <p key={i} className="whitespace-pre-wrap">
-            {line}
-          </p>
+  const cleaned = md.replace(/<!--[\s\S]*?-->/g, "");
+  const lines = cleaned.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let codeLines: string[] | null = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      if (codeLines !== null) {
+        blocks.push(
+          <pre
+            key={`code-${i}`}
+            className="p-3 rounded-xl bg-surface-2/80 border border-hairline text-[12.5px] font-mono text-primary overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          >
+            {codeLines.join("\n")}
+          </pre>,
         );
-      })}
+        codeLines = null;
+      } else {
+        codeLines = [];
+      }
+      continue;
+    }
+    if (codeLines !== null) {
+      codeLines.push(line);
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      blocks.push(
+        <h4 key={i} className="text-[14.5px] font-semibold text-primary pt-2.5">
+          {line.slice(4)}
+        </h4>,
+      );
+      continue;
+    }
+    if (line.startsWith("## ")) {
+      blocks.push(
+        <h3
+          key={i}
+          className="text-[15.5px] font-semibold text-primary pt-4 pb-1.5 border-b border-hairline"
+        >
+          {line.slice(3)}
+        </h3>,
+      );
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      blocks.push(
+        <h2 key={i} className="text-[18px] font-bold text-primary pt-2">
+          {line.slice(2)}
+        </h2>,
+      );
+      continue;
+    }
+    if (line.startsWith("> ")) {
+      blocks.push(
+        <blockquote
+          key={i}
+          className="pl-3.5 py-1 border-l-2 border-[var(--accent-border)] text-muted italic text-[13.5px] break-words [overflow-wrap:anywhere]"
+        >
+          {line.slice(2)}
+        </blockquote>,
+      );
+      continue;
+    }
+    if (line.trim().startsWith("- ") || line.trim().startsWith("* ")) {
+      blocks.push(
+        <div key={i} className="flex items-start gap-2.5 pl-1.5">
+          <span className="mt-2.5 w-1.5 h-1.5 rounded-full bg-[var(--accent)] opacity-70 shrink-0" />
+          <span className="break-words [overflow-wrap:anywhere]">{line.trim().slice(2)}</span>
+        </div>,
+      );
+      continue;
+    }
+    if (!line.trim()) {
+      blocks.push(<div key={i} className="h-2" />);
+      continue;
+    }
+    blocks.push(
+      <p key={i} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+        {line}
+      </p>,
+    );
+  }
+
+  if (codeLines !== null) {
+    blocks.push(
+      <pre
+        key="code-unclosed"
+        className="p-3 rounded-xl bg-surface-2/80 border border-hairline text-[12.5px] font-mono text-primary overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+      >
+        {codeLines.join("\n")}
+      </pre>,
+    );
+  }
+
+  return (
+    <div className="space-y-2 text-[14px] leading-[1.75] text-secondary break-words [overflow-wrap:anywhere]">
+      {blocks}
     </div>
   );
 }
@@ -661,7 +705,13 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => setDistillerOpen(true)}
+                onClick={async () => {
+                  if (isMemoryDirty) {
+                    await onSaveMemory(draft);
+                    lastSavedMemoryRef.current = draft;
+                  }
+                  setDistillerOpen(true);
+                }}
                 className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
                 title="从历史聊天记录中提炼真实口癖、句式与 Few-Shot 写入全局人设"
               >

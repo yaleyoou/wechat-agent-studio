@@ -652,14 +652,20 @@ export class CodexRunner implements IHarnessRunner {
     }
     lines.push("");
 
+    const writePrivateAtomic = (targetPath: string, content: string) => {
+      const tmp = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+      fs.writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
+      fs.chmodSync(tmp, 0o600);
+      fs.renameSync(tmp, targetPath);
+      fs.chmodSync(targetPath, 0o600);
+    };
+
     const configPath = path.join(isolatedDir, "config.toml");
-    fs.writeFileSync(configPath, lines.join("\n"), { encoding: "utf8", mode: 0o600 });
-    fs.chmodSync(configPath, 0o600);
+    writePrivateAtomic(configPath, lines.join("\n"));
 
     const authPath = path.join(isolatedDir, "auth.json");
     const authPayload = JSON.stringify({ OPENAI_API_KEY: provider.apiKey?.trim() ?? "" }, null, 2);
-    fs.writeFileSync(authPath, `${authPayload}\n`, { encoding: "utf8", mode: 0o600 });
-    fs.chmodSync(authPath, 0o600);
+    writePrivateAtomic(authPath, `${authPayload}\n`);
 
     const isolatedSkillsDir = path.join(isolatedDir, "skills");
     if (isolateCodingInstructions) {

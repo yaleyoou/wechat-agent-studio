@@ -89,6 +89,7 @@ export interface AgentEngineOptions {
   onStateChanged?: (patch: Partial<AppSnapshot>) => void;
   onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
   onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
+  onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
 }
 
 interface DebounceItem {
@@ -299,6 +300,7 @@ export class AgentEngine {
   private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
   private readonly onMessageCommitted?: (payload: { threadId: string; messageId: string }) => void;
   private readonly onIncomingWhitelisted?: (info: IncomingNotificationPayload) => void;
+  private readonly onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
 
   public readonly memoryManager: MemoryManager;
   public readonly stickerManager: StickerManager;
@@ -324,6 +326,9 @@ export class AgentEngine {
   private readonly notifiedMessageIds = new Set<string>();
   private readonly consolidatingThreads = new Set<string>();
   private readonly sleepGroggyCooldown = new Map<string, number>();
+  private readonly sessionResetEpochs = new Map<string, number>();
+  private globalResetEpoch = 0;
+  private lifecycleChain: Promise<void> = Promise.resolve();
   private catchUpRunning = false;
 
   private arrivalSeq = 0;
@@ -366,6 +371,7 @@ export class AgentEngine {
     this.onStateChanged = opts.onStateChanged;
     this.onMessageCommitted = opts.onMessageCommitted;
     this.onIncomingWhitelisted = opts.onIncomingWhitelisted;
+    this.onTaskTriggered = opts.onTaskTriggered;
 
     const loadedProcessed = loadJsonFile<unknown>(this.processedFile, []);
     this.processedList = Array.isArray(loadedProcessed)
@@ -436,6 +442,7 @@ export class AgentEngine {
           this.rearmScheduleTimer(this.stopAbortController.signal);
         }
       },
+      onTaskTriggered: this.onTaskTriggered,
       onActivity: this.onActivity,
     });
   }
@@ -496,7 +503,7 @@ export class AgentEngine {
       })
     );
     return {
-      running: this.running,
+      running: this.running && Boolean(cfg.autoReplyEnabled),
       activeHarness: cfg.activeHarness,
       activeProviderName,
       inFlightThreads: Array.from(this.inFlightThreads),
@@ -654,8 +661,44 @@ export class AgentEngine {
     }
   }
 
+  isDaemonActive(): boolean {
+    return this.running;
+  }
+
+  resumeAutoReply(): void {
+    this.emitRuntimeState();
+    if (this.running && this.getConfig().autoReplyEnabled) {
+      const sig = this.stopAbortController?.signal;
+      void this.catchUpMissedMessages(sig).catch(() => {});
+    }
+  }
+
+  pauseAutoReply(): void {
+    for (const entry of this.debounceBuffers.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+      for (const it of entry.items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
+    }
+    this.debounceBuffers.clear();
+    for (const ctrl of this.threadAbortControllers.values()) {
+      ctrl.abort();
+    }
+    this.threadAbortControllers.clear();
+    this.emitRuntimeState();
+  }
+
   async start(): Promise<void> {
-    if (this.running) return;
+    const op = this.lifecycleChain.then(() => this.startInternal());
+    this.lifecycleChain = op.catch(() => {});
+    return op;
+  }
+
+  private async startInternal(): Promise<void> {
+    if (this.running) {
+      this.resumeAutoReply();
+      return;
+    }
     await this.ensureDirectories();
 
     this.running = true;
@@ -691,6 +734,12 @@ export class AgentEngine {
   }
 
   async stop(): Promise<void> {
+    const op = this.lifecycleChain.then(() => this.stopInternal());
+    this.lifecycleChain = op.catch(() => {});
+    return op;
+  }
+
+  private async stopInternal(): Promise<void> {
     if (!this.running) return;
     this.running = false;
     this.startedAt = null;
@@ -714,8 +763,16 @@ export class AgentEngine {
 
     for (const entry of this.debounceBuffers.values()) {
       if (entry.timer) clearTimeout(entry.timer);
+      for (const it of entry.items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
     }
     this.debounceBuffers.clear();
+
+    for (const ctrl of this.threadAbortControllers.values()) {
+      ctrl.abort();
+    }
+    this.threadAbortControllers.clear();
 
     for (const sub of this.activeSubagents.values()) {
       sub.controller.abort();
@@ -725,6 +782,11 @@ export class AgentEngine {
     if (this.stopAbortController) {
       this.stopAbortController.abort();
       this.stopAbortController = null;
+    }
+
+    const pendingQueues = Array.from(this.threadQueues.values());
+    if (pendingQueues.length > 0) {
+      await Promise.race([Promise.allSettled(pendingQueues), sleep(2500)]);
     }
 
     if (this.watcherPromise) {
@@ -747,7 +809,9 @@ export class AgentEngine {
     this.proactiveTimer = setTimeout(async () => {
       if (signal.aborted || !this.running) return;
       try {
-        await this.proactiveScheduler.tick();
+        if (this.getConfig().autoReplyEnabled) {
+          await this.proactiveScheduler.tick();
+        }
       } catch (err) {
         this.emitActivity({
           level: "error",
@@ -768,7 +832,9 @@ export class AgentEngine {
     this.momentsTimer = setTimeout(async () => {
       if (signal.aborted || !this.running) return;
       try {
-        await this.momentsEngine.checkAndInteract({ force: false, signal });
+        if (this.getConfig().autoReplyEnabled) {
+          await this.momentsEngine.checkAndInteract({ force: false, signal });
+        }
       } catch (err) {
         this.emitActivity({
           level: "error",
@@ -1031,6 +1097,7 @@ export class AgentEngine {
     }
 
     if (evt.kind === "moment_feed.updated") {
+      if (!this.getConfig().autoReplyEnabled) return;
       this.momentsEngine.checkAndInteract({ force: false, signal }).catch((err) => {
         this.emitActivity({
           level: "error",
@@ -1688,7 +1755,7 @@ export class AgentEngine {
           ? [
               "- **本机全权操控已开启（Full Access / 无沙箱免确认）**：当前 CLI 进程已开放完整本机权限，可直接执行 Shell、AppleScript（`osascript`）、`screencapture`、蓝牙/网络/窗口/应用控制及任意目录文件读写，**无需向主人申请命令授权**。",
               "- **减少无谓系统弹窗**：查询运行中应用、打开网页/App、截屏、读写文件或蓝牙操作优先用原生 Shell 命令（如 `lsappinfo`、`ps`、`open`、`screencapture`、`blueutil`），仅在确实需要操控特定 App 界面或模拟键鼠时才用 `osascript`，避免频繁触发无关 App 的 macOS 自动化弹窗。",
-              "- **本机截图与文件回传**：主人要求看屏幕/截屏或发电脑上任意文件时，可直接截屏保存到 `/tmp/was-screen-<时间戳>.png` 并通过 `[[IMAGE:/tmp/was-screen-<时间戳>.png]]` 回传，或通过 `[[FILE:/绝对路径]]` 发送本机文件。",
+              "- **本机截图与文件回传（支持多屏与窗口自检）**：主人要求看屏幕/某软件界面或发电脑上任意文件时，注意本机可能连接多块显示器（`screencapture -x out.png` 默认只截主屏 `-D 1`，副屏需用 `-D 2` 等，特定软件窗口优先查 `CGWindowID` 用 `screencapture -x -o -l <wid> /tmp/was-screen-<时间戳>.png` 精准截取）；**截完后必须先用读图工具自检确认画面中确实包含目标窗口内容**（非空桌面或错屏），确认无误后再通过 `[[IMAGE:/tmp/was-screen-<时间戳>.png]]` 回传，文件则用 `[[FILE:/绝对路径]]` 发送。",
               "- 若执行 `screencapture` 或 `System Events` 时被 macOS 系统级隐私权限拦住（如尚未在系统设置勾选「屏幕录制」或「辅助功能」），请直接简短告知主人在「WeChat Agent Studio → 自动化与朋友圈 → 生图与桌面 → macOS 本机操控授权」里一键开启对应开关即可。",
             ]
           : [
@@ -1853,7 +1920,7 @@ export class AgentEngine {
     const allowMediaReturn = iso ? iso.allowMediaReturn : role !== "guest";
     const mediaAllowedRoot = iso ? iso.mediaAllowedRoot : role === "guest" ? null : this.workspaceDir;
 
-    const maxBubbles = Math.max(1, Math.min(5, Number(cfg.maxBubbles) || 3));
+    const maxBubbles = Math.max(1, Math.min(8, Number(cfg.maxBubbles) || 3));
     const maxChars = Math.max(100, Number(cfg.maxReplyChars) || 2000);
     const segments = cleanedRaw.split(/\s*\|\|\|\s*/);
 
@@ -2984,7 +3051,18 @@ export class AgentEngine {
       return resumedBody;
     };
 
+    const turnEpochGlobal = this.globalResetEpoch;
+    const turnEpochThread = this.sessionResetEpochs.get(threadId) || 0;
     const turnController = new AbortController();
+    const stopSig = this.stopAbortController?.signal;
+    const onStopAbort = () => turnController.abort();
+    if (stopSig) {
+      if (stopSig.aborted) {
+        turnController.abort();
+      } else {
+        stopSig.addEventListener("abort", onStopAbort, { once: true });
+      }
+    }
     this.threadAbortControllers.set(threadId, turnController);
     const isolateCodingInstructions = role !== "owner";
     const claudeSystemPromptOverride =
@@ -3047,6 +3125,9 @@ export class AgentEngine {
         result = await runAttempt(null, true, false);
       }
     } finally {
+      if (stopSig) {
+        stopSig.removeEventListener("abort", onStopAbort);
+      }
       if (this.threadAbortControllers.get(threadId) === turnController) {
         this.threadAbortControllers.delete(threadId);
       }
@@ -3246,19 +3327,24 @@ export class AgentEngine {
           : sameSess
             ? (prevSession?.contextTokens || 0) + estimatedDelta
             : estimatedDelta;
-      await this.memoryManager.setSession(threadId, {
-        sessionId: result.sessionId,
-        harness: result.harness || harness,
-        providerId: sessionProviderKey,
-        memoryHash: nextMemoryHash,
-        sandboxMode: ctx.sandboxMode,
-        role,
-        contextTokens: nextContextTokens,
-        ...(result.usage?.cachedTokens !== undefined
-          ? { cachedTokens: result.usage.cachedTokens }
-          : {}),
-        tokenSource: typeof exactTokens === "number" && exactTokens > 0 ? "exact" : "estimated",
-      });
+      const epochUnchanged =
+        this.globalResetEpoch === turnEpochGlobal &&
+        (this.sessionResetEpochs.get(threadId) || 0) === turnEpochThread;
+      if (epochUnchanged) {
+        await this.memoryManager.setSession(threadId, {
+          sessionId: result.sessionId,
+          harness: result.harness || harness,
+          providerId: sessionProviderKey,
+          memoryHash: nextMemoryHash,
+          sandboxMode: ctx.sandboxMode,
+          role,
+          contextTokens: nextContextTokens,
+          ...(result.usage?.cachedTokens !== undefined
+            ? { cachedTokens: result.usage.cachedTokens }
+            : {}),
+          tokenSource: typeof exactTokens === "number" && exactTokens > 0 ? "exact" : "estimated",
+        });
+      }
       if (this.memoryManager.getSessionCount() !== prevCount) {
         this.emitRuntimeState();
       }
@@ -3559,9 +3645,14 @@ export class AgentEngine {
         `${roleNotice}\n---\n${imageGenNotice}`,
         role
       );
+      const threadMemoryText =
+        cfg.memoryAutomation?.enabled !== false
+          ? this.memoryManager.formatThreadMemoryForPrompt(threadId, peerLabel)
+          : "";
       const instruction = this.memoryManager.buildInstructionBlock({
         systemPrompt: cfg.systemPrompt,
         memoryText: memory.text,
+        threadMemoryText,
         roleNotice,
         stickerCatalogText,
         imageGenNotice,
@@ -3881,7 +3972,13 @@ export class AgentEngine {
 
     for (let i = 0; i < actions.length; i++) {
       const act = actions[i];
-      const idemKey = idempotencyKeyFor(seedId, i, keyPrefix);
+      const actFingerprint =
+        act.kind === "text"
+          ? act.text
+          : act.kind === "sticker"
+            ? act.stickerId
+            : act.filePath;
+      const idemKey = idempotencyKeyFor(`${seedId}:${act.kind}:${actFingerprint}`, i, keyPrefix);
 
       if (dryRun) {
         this.emitActivity({
@@ -4197,7 +4294,7 @@ export class AgentEngine {
   }
 
   private bufferForDebounce(cfg: AgentConfig, threadId: string, item: DebounceItem): void {
-    if (item.seq) {
+    if (item.seq && item.isActionable) {
       this.latestThreadSeq.set(threadId, Math.max(this.latestThreadSeq.get(threadId) || 0, item.seq));
     }
 
@@ -4246,9 +4343,23 @@ export class AgentEngine {
   }
 
   private async processBatch(threadId: string, items: DebounceItem[]): Promise<void> {
+    const releaseSeen = () => {
+      for (const it of items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
+    };
     const cfg = this.getConfig();
-    if (!cfg.autoReplyEnabled) return;
+    if (!this.running || !cfg.autoReplyEnabled) {
+      releaseSeen();
+      return;
+    }
+    const expectedAccountId = this.hubManager.getActiveAccountId();
+    if (!expectedAccountId) {
+      releaseSeen();
+      return;
+    }
     if (this.isThreadPaused(cfg, threadId)) {
+      releaseSeen();
       this.emitActivity({
         level: "info",
         category: "chat",
@@ -4264,7 +4375,8 @@ export class AgentEngine {
       }
     };
 
-    const hasActionable = items.some((it) => it.isActionable);
+    const hasActionable =
+      items.some((it) => it.isActionable) || this.suppressedPriorReply.has(threadId);
     if (!hasActionable) {
       commitBatchProcessed();
       this.emitActivity({
@@ -4348,14 +4460,29 @@ export class AgentEngine {
       return;
     }
 
-    if (!this.rateLimiter.allow(cfg.maxRepliesPerMinute || 12)) {
+    let rateAllowed = this.rateLimiter.allow(cfg.maxRepliesPerMinute || 12);
+    for (let retry = 0; !rateAllowed && retry < 2; retry++) {
       this.emitActivity({
         level: "warn",
         category: "chat",
-        title: "触发每分钟频率限制，跳过本次自动回复",
+        title: "触发每分钟频率限制，保持队列顺序等待 6 秒后重试",
         threadId,
-        meta: { seedId, role },
+        meta: { seedId, role, retry: retry + 1 },
       });
+      await sleep(6000, this.stopAbortController?.signal);
+      if (
+        !this.running ||
+        !this.getConfig().autoReplyEnabled ||
+        this.hubManager.getActiveAccountId() !== expectedAccountId ||
+        this.isThreadPaused(this.getConfig(), threadId)
+      ) {
+        releaseSeen();
+        return;
+      }
+      rateAllowed = this.rateLimiter.allow(this.getConfig().maxRepliesPerMinute || 12);
+    }
+    if (!rateAllowed) {
+      releaseSeen();
       return;
     }
 
@@ -4462,7 +4589,21 @@ export class AgentEngine {
       }
     }
 
+    if (
+      !this.running ||
+      !this.getConfig().autoReplyEnabled ||
+      this.hubManager.getActiveAccountId() !== expectedAccountId
+    ) {
+      for (const it of items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
+      return;
+    }
+
     if (!rawReply) {
+      for (const it of items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
       this.emitActivity({
         level: "warn",
         category: "harness",
@@ -4536,6 +4677,18 @@ export class AgentEngine {
       if (waitRemaining > 0) {
         await sleep(waitRemaining, this.stopAbortController?.signal);
       }
+    }
+
+    if (
+      !this.running ||
+      !this.getConfig().autoReplyEnabled ||
+      this.hubManager.getActiveAccountId() !== expectedAccountId ||
+      this.isThreadPaused(this.getConfig(), threadId)
+    ) {
+      for (const it of items) {
+        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      }
+      return;
     }
 
     try {
@@ -5090,7 +5243,20 @@ export class AgentEngine {
     }
 
     // Text / quote / link / reset command (owner-only!)
-    const userText = this.extractTextPrompt(cfg, msg, opts.isSelfTrigger);
+    let userText = this.extractTextPrompt(cfg, msg, opts.isSelfTrigger);
+    let linkAlreadyEmbedded = false;
+    if (!userText && !opts.isSelfTrigger && (msg.link?.title || msg.link?.url)) {
+      const isGroup = String(msg.threadId || "").endsWith("@chatroom");
+      if (isGroup || !cfg.directTriggerPrefix) {
+        const parts = [
+          msg.link.title ? `标题：${msg.link.title}` : "",
+          msg.link.description ? `摘要：${msg.link.description}` : "",
+          msg.link.url ? `链接：${msg.link.url}` : "",
+        ].filter(Boolean);
+        userText = `[对方发来一条分享卡片 | ${parts.join(" · ")}]`;
+        linkAlreadyEmbedded = true;
+      }
+    }
     if (userText) {
       const resetCmd = (cfg.resetCommand || "/reset").trim();
       if (role === "owner" && resetCmd && userText === resetCmd) {
@@ -5119,9 +5285,10 @@ export class AgentEngine {
           timePrefix = `[对方发于 ${hhmm}] `;
         }
       }
-      const linkExtra = msg.link?.url
-        ? `\n[附带链接: ${msg.link.title || ""} ${msg.link.url}]`
-        : "";
+      const linkExtra =
+        !linkAlreadyEmbedded && msg.link?.url
+          ? `\n[附带链接: ${msg.link.title || ""} ${msg.link.url}]`
+          : "";
       this.bufferForDebounce(cfg, threadId, {
         seq,
         messageId,
@@ -5182,6 +5349,12 @@ export class AgentEngine {
         senderName: msg.senderName || null,
         quoteText: null,
       });
+      return;
+    }
+
+    // Video or other unsupported non-empty media types: mark processed so catchUp never re-scans endlessly
+    if (!opts.isSelfTrigger) {
+      this.markProcessed(messageId);
     }
   }
 
@@ -5382,9 +5555,9 @@ export class AgentEngine {
     return { ok: true };
   }
 
-  private sanitizeExtractedMemoryLine(text: string): string {
+  private sanitizeExtractedMemoryLine(text: string, maxLen = 180): string {
     const cleaned = String(text || "")
-      .replace(/^[-*•\d.)\s]+/, "")
+      .replace(/^\s*(?:[-*•]\s+|\d+[.)、]\s+)/, "")
       .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, "")
       .replace(/\bwxk_[A-Za-z0-9_-]{12,}\b/g, "")
       .replace(/\b(?:Subagent|Codex|imagegen|AGENTS\.md|systemPrompt)\b/gi, "")
@@ -5392,7 +5565,7 @@ export class AgentEngine {
       .trim();
     if (!cleaned || cleaned.length < 3) return "";
     if (/系统提示词|只读模式|API\s*Key|token\s*文件/i.test(cleaned)) return "";
-    return cleaned.slice(0, 180);
+    return cleaned.slice(0, maxLen);
   }
 
   async consolidateThreadMemory(
@@ -5445,6 +5618,7 @@ export class AgentEngine {
     }
 
     this.consolidatingThreads.add(cleanId);
+    const preConsolidationSessionId = this.memoryManager.getSession(cleanId)?.sessionId || null;
     try {
       const cfg = this.getConfig();
       const rec = this.memoryManager.getThreadMemory(cleanId);
@@ -5594,6 +5768,7 @@ export class AgentEngine {
         ...(modelOverride ? { modelOverride } : {}),
         reasoningEffortOverride: "low",
         extraEnv: { ...ISOLATED_WX_ENV },
+        ...(this.stopAbortController ? { signal: this.stopAbortController.signal } : {}),
       });
 
       const rawOut = (res.reply || "").trim();
@@ -5644,7 +5819,7 @@ export class AgentEngine {
 
       const rawSummary =
         !extractFactsOnly && typeof parsed.episodeSummary === "string"
-          ? this.sanitizeExtractedMemoryLine(parsed.episodeSummary).slice(0, 420)
+          ? this.sanitizeExtractedMemoryLine(parsed.episodeSummary, 420)
           : "";
       const nextEpisodes = [...rec.episodes];
       let episodeAdded = false;
@@ -5672,7 +5847,7 @@ export class AgentEngine {
         {
           autoFacts: keptFacts,
           episodes: nextEpisodes,
-          lastConsolidatedAt: Math.max(maxMsgTs, Date.now()),
+          lastConsolidatedAt: maxMsgTs > 0 ? maxMsgTs : Date.now(),
         },
         {
           maxFacts: cfg.memoryAutomation?.maxFacts ?? 25,
@@ -5682,9 +5857,13 @@ export class AgentEngine {
 
       let sessionRotated = false;
       if (opts.rotateSession) {
-        await this.memoryManager.resetSession(cleanId);
-        this.emitRuntimeState();
-        sessionRotated = true;
+        const curSessionId = this.memoryManager.getSession(cleanId)?.sessionId || null;
+        if (!curSessionId || curSessionId === preConsolidationSessionId) {
+          this.sessionResetEpochs.set(cleanId, (this.sessionResetEpochs.get(cleanId) || 0) + 1);
+          await this.memoryManager.resetSession(cleanId);
+          this.emitRuntimeState();
+          sessionRotated = true;
+        }
       }
 
       const summaryParts: string[] = [];
@@ -5745,6 +5924,11 @@ export class AgentEngine {
   }
 
   async resetSession(threadId?: string): Promise<void> {
+    if (threadId) {
+      this.sessionResetEpochs.set(threadId, (this.sessionResetEpochs.get(threadId) || 0) + 1);
+    } else {
+      this.globalResetEpoch += 1;
+    }
     await this.memoryManager.resetSession(threadId);
     this.emitRuntimeState();
     this.emitActivity({

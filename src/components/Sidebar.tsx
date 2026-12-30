@@ -1,16 +1,17 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   BookOpenText,
+  Cat,
   Check,
   Cpu,
   Loader2,
   MessageSquare,
-  Moon,
+  Palette,
   Pencil,
   QrCode,
+  Search,
   Smile,
   Sparkles,
-  Sun,
   Terminal,
   X,
 } from "lucide-react";
@@ -21,8 +22,10 @@ import type {
   HubConfig,
   HubStatus,
   ProviderProfile,
+  UiSkinId,
   WeChatAccount,
 } from "@shared/types";
+import { UI_SKINS, UI_SKIN_MAP } from "../themes";
 
 export type NavTab =
   | "chat"
@@ -52,11 +55,13 @@ interface SidebarProps {
   errorLogCount: number;
   memoryDirty: boolean;
   togglingAgent: boolean;
-  theme: "dark" | "light";
-  onToggleTheme: () => void;
+  skin: UiSkinId;
+  onSelectSkin: (skin: UiSkinId) => void;
+  onToggleDesktopPet: () => void;
   onToggleAgentRunning: (next: boolean) => void;
   onOpenAuthModal: () => void;
   onOpenSubagentDrawer: () => void;
+  onOpenCommandPalette: () => void;
   onRenameAccount: (accountId: string, alias: string) => Promise<void>;
 }
 
@@ -72,16 +77,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
   errorLogCount,
   memoryDirty,
   togglingAgent,
-  theme,
-  onToggleTheme,
+  skin,
+  onSelectSkin,
+  onToggleDesktopPet,
   onToggleAgentRunning,
   onOpenAuthModal,
   onOpenSubagentDrawer,
+  onOpenCommandPalette,
   onRenameAccount,
 }) => {
   const [editingAccount, setEditingAccount] = useState(false);
   const [accountNameDraft, setAccountNameDraft] = useState("");
   const [savingAccountName, setSavingAccountName] = useState(false);
+  const [skinOpen, setSkinOpen] = useState(false);
+  const skinMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!skinOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (skinMenuRef.current && !skinMenuRef.current.contains(e.target as Node)) {
+        setSkinOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSkinOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [skinOpen]);
+
+  const activeSkinMeta = UI_SKIN_MAP[skin] || UI_SKIN_MAP.obsidian;
+  const petEnabled = agentConfig.desktopPet?.enabled !== false;
 
   const activeAccount =
     accounts.find((a) => a.id === hubStatus.activeAccountId) ||
@@ -166,18 +196,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="w-[232px] shrink-0 h-full bg-sidebar border-r border-hairline flex flex-col select-none">
       {/* Unified 52px macOS titlebar strip aligned across all panes */}
-      <div className="page-header pl-[78px] pr-3.5 border-b border-hairline flex items-center justify-between gap-2 titlebar-drag">
+      <div className="page-header pl-[78px] pr-2.5 border-b border-hairline flex items-center justify-between gap-1.5 titlebar-drag">
         <span className="text-[14px] font-semibold tracking-[-0.015em] text-primary truncate">
           WeChat Agent
         </span>
-        {agentConfig.dryRun && (
-          <span
-            className="no-drag px-1.5 py-0.5 text-[12px] font-medium rounded-md bg-[var(--amber-soft)] text-amber-tone shrink-0"
-            title="当前处于演练模式，不会真实发送微信消息"
+        <div className="flex items-center gap-1 shrink-0 no-drag">
+          {agentConfig.dryRun && (
+            <span
+              className="px-1.5 py-0.5 text-[11.5px] font-medium rounded-md bg-[var(--amber-soft)] text-amber-tone shrink-0"
+              title="当前处于演练模式，不会真实发送微信消息"
+            >
+              演练
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            className="h-7 px-2 rounded-lg bg-surface hover:bg-surface-2 border border-hairline text-muted hover:text-primary text-[11.5px] font-mono inline-flex items-center gap-1 transition-colors"
+            title="全局搜索联系人、页面与快捷操作 (⌘K)"
           >
-            演练
-          </span>
-        )}
+            <Search className="w-3 h-3" />
+            <span>⌘K</span>
+          </button>
+        </div>
       </div>
 
       {/* Primary Workspace Navigation (Linear / Codex Desktop top-first hierarchy) */}
@@ -215,7 +256,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={onOpenSubagentDrawer}
           className={`no-drag w-full px-3 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 text-left ${
             activeSubCount > 0
-              ? "bg-[var(--cyan-soft)]/80 hover:bg-[var(--cyan-soft)] text-primary border border-cyan-500/25"
+              ? "bg-[var(--cyan-soft)] hover:brightness-105 text-primary border border-cyan-500/25"
               : "bg-surface hover:bg-surface-2/80 text-secondary"
           }`}
           style={{ boxShadow: "var(--shadow-card)" }}
@@ -323,7 +364,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 value={accountNameDraft}
                 onChange={(e) => setAccountNameDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") setEditingAccount(false);
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setEditingAccount(false);
+                  }
                 }}
                 placeholder="输入账号显示名"
                 className="studio-input flex-1 min-w-0 px-2 py-1 text-[12.5px]"
@@ -415,28 +459,104 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* Footer Version + Theme Toggle */}
-        <div className="px-1 pt-0.5 flex items-center justify-between gap-2">
-          <span className="text-[12px] font-mono text-faint">v0.1.0</span>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="no-drag studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px] shrink-0"
-            title={theme === "dark" ? "切换到浅色模式" : "切换到暗色模式"}
-            aria-label="切换主题"
-          >
-            {theme === "dark" ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-amber-tone" />
-                <span>浅色</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-accent" />
-                <span>暗色</span>
-              </>
-            )}
-          </button>
+        {/* Footer Version + Desktop Pet Quick Toggle + 6-Skin Theme Picker */}
+        <div className="px-1 pt-0.5 flex items-center justify-between gap-1.5">
+          <span className="text-[11.5px] font-mono text-faint shrink-0">v0.2.0</span>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleDesktopPet}
+              className={`no-drag studio-btn h-8 px-2 text-[12px] ${
+                petEnabled
+                  ? "bg-[var(--accent-soft)] text-accent border border-[var(--accent-border)]"
+                  : "studio-btn-ghost text-muted"
+              }`}
+              title={petEnabled ? "桌面灵宠运行中（点击隐藏，或在自动化→生图与桌面切换形象）" : "点击召唤桌面灵宠"}
+              aria-label="切换桌面灵宠"
+            >
+              <Cat className="w-3.5 h-3.5 shrink-0" />
+              <span>桌宠</span>
+            </button>
+
+            <div className="relative" ref={skinMenuRef}>
+              <button
+                type="button"
+                onClick={() => setSkinOpen((v) => !v)}
+                className="no-drag studio-btn studio-btn-ghost h-8 px-2 text-[12px] shrink-0"
+                title={`当前皮肤：${activeSkinMeta.name}（点击切换 6 套主题皮肤）`}
+                aria-label="切换主题皮肤"
+              >
+                <span
+                  className="w-3 h-3 rounded-full border border-strong shrink-0"
+                  style={{
+                    background: `linear-gradient(135deg, ${activeSkinMeta.swatches[0]} 45%, ${activeSkinMeta.swatches[2]} 55%)`,
+                  }}
+                />
+                <span>{activeSkinMeta.name}</span>
+              </button>
+
+              {skinOpen && (
+                <div
+                  className="no-drag absolute right-0 bottom-full mb-2 w-[212px] rounded-2xl bg-surface border border-strong p-2.5 z-50 animate-fade-up"
+                  style={{ boxShadow: "var(--shadow-modal)" }}
+                >
+                  <div className="px-1 pb-2 flex items-center justify-between">
+                    <span className="text-[12px] font-semibold text-primary flex items-center gap-1.5">
+                      <Palette className="w-3.5 h-3.5 text-accent" />
+                      <span>界面皮肤</span>
+                    </span>
+                    <span className="text-[11px] text-faint">6 套质感配色</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {UI_SKINS.map((item) => {
+                      const selected = item.id === skin;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectSkin(item.id);
+                            setSkinOpen(false);
+                          }}
+                          className={`text-left p-2 rounded-xl border transition-all ${
+                            selected
+                              ? "border-accent bg-[var(--accent-soft)]"
+                              : "border-hairline bg-surface-2/50 hover:bg-[var(--bg-hover)] hover:border-strong"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                            <div className="flex items-center -space-x-1">
+                              <span
+                                className="w-3.5 h-3.5 rounded-full ring-1 ring-black/15"
+                                style={{ backgroundColor: item.swatches[0] }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-full ring-1 ring-black/15"
+                                style={{ backgroundColor: item.swatches[2] }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-full ring-1 ring-black/15"
+                                style={{ backgroundColor: item.swatches[3] }}
+                              />
+                            </div>
+                            {selected && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+                          </div>
+                          <div className="text-[12.5px] font-medium text-primary leading-tight">
+                            {item.name}
+                          </div>
+                          <div className="text-[10.5px] text-muted truncate mt-0.5">
+                            {item.subtitle}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </aside>

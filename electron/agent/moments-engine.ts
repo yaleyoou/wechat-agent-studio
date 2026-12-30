@@ -223,7 +223,8 @@ export class MomentsEngine {
   private async decideMomentInteraction(
     cfg: AgentConfig,
     post: WeChatMoment,
-    imagePaths: string[]
+    imagePaths: string[],
+    signal?: AbortSignal
   ): Promise<MomentDecision | null> {
     await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
     const memoryText = this.memoryManager.readMemoryForRole("friend").trim();
@@ -287,6 +288,7 @@ export class MomentsEngine {
         ? { reasoningEffortOverride: exec.reasoningEffortOverride }
         : {}),
       extraEnv: { ...ISOLATED_WX_ENV },
+      ...(signal ? { signal } : {}),
     });
 
     const raw = (res.reply || "").trim();
@@ -314,7 +316,8 @@ export class MomentsEngine {
     cfg: AgentConfig,
     post: WeChatMoment,
     targetComment: NonNullable<WeChatMoment["comments"]>[number],
-    myWxid: string
+    myWxid: string,
+    signal?: AbortSignal
   ): Promise<string> {
     await fsp.mkdir(this.workspaceDir, { recursive: true, mode: 0o700 });
     const memoryText = this.memoryManager.readMemoryForRole("friend").trim();
@@ -406,6 +409,7 @@ export class MomentsEngine {
         ? { reasoningEffortOverride: exec.reasoningEffortOverride }
         : {}),
       extraEnv: { ...ISOLATED_WX_ENV },
+      ...(signal ? { signal } : {}),
     });
 
     const raw = (res.reply || "").trim();
@@ -478,8 +482,10 @@ export class MomentsEngine {
       const maxAgeSec = Math.max(1, Number(mCfg.maxPostAgeHours) || 24) * 3600;
       const replyMaxAgeSec = Math.max(maxAgeSec, 48 * 3600);
       const todayKey = getBeijingParts().dateKey;
-      const maxLikes = Math.max(0, Number(mCfg.maxLikesPerDay) || 10);
-      const maxComments = Math.max(0, Number(mCfg.maxCommentsPerDay) || 5);
+      const rawMaxLikes = Number(mCfg.maxLikesPerDay);
+      const maxLikes = Number.isFinite(rawMaxLikes) ? Math.max(0, rawMaxLikes) : 10;
+      const rawMaxComments = Number(mCfg.maxCommentsPerDay);
+      const maxComments = Number.isFinite(rawMaxComments) ? Math.max(0, rawMaxComments) : 5;
       const allowReplyComments = mCfg.allowComment && mCfg.allowReplyComments !== false;
       const maxRepliesPerPost = Math.max(1, Number(mCfg.maxRepliesPerPost ?? 2) || 2);
       const maxPhotosPerPost = Math.max(
@@ -596,9 +602,10 @@ export class MomentsEngine {
         let decision: MomentDecision | null = null;
         try {
           if (opts.signal?.aborted) break;
-          decision = await this.decideMomentInteraction(cfg, post, downloadedPhotos);
+          decision = await this.decideMomentInteraction(cfg, post, downloadedPhotos, opts.signal);
           evaluated += 1;
         } catch (err) {
+          if (opts.signal?.aborted) break;
           this.emitActivity({
             level: "error",
             category: "moments",
@@ -648,6 +655,7 @@ export class MomentsEngine {
             if (opts.signal?.aborted) break;
           }
 
+          let interactionFailed = false;
           if (wantLike) {
             try {
               await client.likeMoment(accountId, post.id);
@@ -663,6 +671,7 @@ export class MomentsEngine {
                 meta: { postId: post.id },
               });
             } catch (err) {
+              interactionFailed = true;
               this.emitActivity({
                 level: "error",
                 category: "moments",
@@ -688,7 +697,7 @@ export class MomentsEngine {
                 accountId,
                 post.id,
                 decision.comment,
-                idempotencyKeyFor(post.id, 0, "codex-mom")
+                idempotencyKeyFor(`${post.id}:${decision.comment}`, 0, "codex-mom")
               );
               commentsToday += 1;
               commented += 1;
@@ -702,6 +711,7 @@ export class MomentsEngine {
                 meta: { postId: post.id, commentId: res?.id ?? null },
               });
             } catch (err) {
+              interactionFailed = true;
               this.emitActivity({
                 level: "error",
                 category: "moments",
@@ -710,6 +720,10 @@ export class MomentsEngine {
                 meta: { postId: post.id },
               });
             }
+          }
+
+          if (interactionFailed) {
+            continue;
           }
         }
 
@@ -729,9 +743,16 @@ export class MomentsEngine {
 
         let replyText = "";
         try {
-          replyText = await this.decideCommentReply(cfg, item.post, item.comment, myWxid);
+          replyText = await this.decideCommentReply(
+            cfg,
+            item.post,
+            item.comment,
+            myWxid,
+            opts.signal
+          );
           evaluated += 1;
         } catch (err) {
+          if (opts.signal?.aborted) break;
           this.emitActivity({
             level: "error",
             category: "moments",
@@ -773,7 +794,7 @@ export class MomentsEngine {
               accountId,
               item.post.id,
               replyText,
-              idempotencyKeyFor(item.replyKey, 0, "mom-reply"),
+              idempotencyKeyFor(`${item.replyKey}:${replyText}`, 0, "mom-reply"),
               item.comment.id
             );
             commentsToday += 1;
@@ -811,10 +832,14 @@ export class MomentsEngine {
       return { ok: true, summary, evaluated, liked, commented };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (opts.signal?.aborted || /aborted/i.test(msg)) {
+        return { ok: true, summary: "朋友圈巡检已随引擎停止中止", evaluated, liked, commented };
+      }
+      const isTransientGateway = /(HTTP\s*50[234]|moments_request_failed)/i.test(msg);
       this.emitActivity({
-        level: "error",
+        level: !force && isTransientGateway ? "warn" : "error",
         category: "moments",
-        title: "朋友圈巡检出错",
+        title: !force && isTransientGateway ? "朋友圈上游短暂波动，将在下轮自动重试" : "朋友圈巡检出错",
         detail: msg,
       });
       return { ok: false, summary: `巡检失败：${msg}`, evaluated, liked, commented };

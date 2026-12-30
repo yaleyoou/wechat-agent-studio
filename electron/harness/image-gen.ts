@@ -10,9 +10,7 @@ const DEFAULT_IMAGE_SIZE = "1024x1024";
 const DEFAULT_IMAGE_QUALITY = "medium";
 
 function resolveMlsysPaths(): { venvPython: string; imageGenPy: string } {
-  const homeSkillDir = path.join(os.homedir(), ".codex", "skills", "mlsys-imagegen");
-  const fallbackSkillDir = "/Users/xingye/.codex/skills/mlsys-imagegen";
-  const baseDir = fs.existsSync(homeSkillDir) ? homeSkillDir : fallbackSkillDir;
+  const baseDir = path.join(os.homedir(), ".codex", "skills", "mlsys-imagegen");
 
   const venvCandidate = path.join(baseDir, ".venv", "bin", "python");
   const imageGenPy = path.join(baseDir, "scripts", "image_gen.py");
@@ -295,7 +293,10 @@ export class ImageGenService implements IImageGenService {
     const { venvPython, imageGenPy } = resolveMlsysPaths();
     const scriptContent = buildWrapperScript(venvPython, imageGenPy);
     const scriptPath = path.join(toolDir, "studio-imagegen.py");
-    fs.writeFileSync(scriptPath, scriptContent, { encoding: "utf8", mode: 0o755 });
+    const tmpScriptPath = `${scriptPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpScriptPath, scriptContent, { encoding: "utf8", mode: 0o755 });
+    fs.chmodSync(tmpScriptPath, 0o755);
+    fs.renameSync(tmpScriptPath, scriptPath);
     fs.chmodSync(scriptPath, 0o755);
 
     return scriptPath;

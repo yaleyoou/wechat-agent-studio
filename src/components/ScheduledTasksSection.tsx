@@ -610,8 +610,8 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                     <div
                       className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
                         isSubagent
-                          ? "bg-violet-500/12 text-violet-400"
-                          : "bg-emerald-500/12 text-emerald-400"
+                          ? "bg-[var(--accent-soft)] text-accent"
+                          : "bg-[var(--emerald-soft)] text-emerald-tone"
                       }`}
                     >
                       {isSubagent ? (
@@ -642,7 +642,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                           </span>
                         )}
                         {task.createdByRole === "friend" && (
-                          <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 text-[11px]">
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--cyan-soft)] text-cyan-tone text-[11px]">
                             {task.origin === "proactive" ? "好友大事" : "好友自设"}
                           </span>
                         )}
@@ -706,7 +706,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                       title="立即执行一次"
                       disabled={runningId !== null}
                       onClick={() => void handleRunNow(task)}
-                      className="studio-btn studio-btn-ghost h-7 w-7 p-0 justify-center text-muted hover:text-emerald-400"
+                      className="studio-btn studio-btn-ghost h-7 w-7 p-0 justify-center text-muted hover:text-emerald-tone"
                     >
                       {runningId === task.id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -762,12 +762,13 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
       {/* Create / Edit Modal */}
       {editorOpen && editor && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => setEditorOpen(false)}
+          className="fixed inset-0 z-50 bg-[var(--bg-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setEditorOpen(false);
+          }}
         >
           <div
             className="studio-card w-full max-w-[540px] max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -795,12 +796,12 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                     onClick={() => setEditor({ ...editor, mode: "remind" })}
                     className={`p-3 rounded-xl border text-left transition-colors ${
                       editor.mode === "remind"
-                        ? "border-emerald-500/60 bg-emerald-500/10"
+                        ? "border-emerald-500/60 bg-[var(--emerald-soft)]"
                         : "border-hairline bg-surface-2/40 hover:bg-surface-2"
                     }`}
                   >
                     <div className="flex items-center gap-2 text-[13px] font-medium text-primary">
-                      <Bell className="w-3.5 h-3.5 text-emerald-400" />
+                      <Bell className="w-3.5 h-3.5 text-emerald-tone" />
                       <span>定时提醒发消息</span>
                     </div>
                     <div className="text-[11.5px] text-muted mt-1">
@@ -813,12 +814,12 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                     onClick={() => setEditor({ ...editor, mode: "subagent" })}
                     className={`p-3 rounded-xl border text-left transition-colors ${
                       editor.mode === "subagent"
-                        ? "border-violet-500/60 bg-violet-500/10"
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                         : "border-hairline bg-surface-2/40 hover:bg-surface-2"
                     }`}
                   >
                     <div className="flex items-center gap-2 text-[13px] font-medium text-primary">
-                      <Cpu className="w-3.5 h-3.5 text-violet-400" />
+                      <Cpu className="w-3.5 h-3.5 text-accent" />
                       <span>定时后台 Subagent</span>
                     </div>
                     <div className="text-[11.5px] text-muted mt-1">

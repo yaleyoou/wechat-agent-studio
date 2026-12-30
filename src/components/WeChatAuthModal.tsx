@@ -478,13 +478,14 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px] animate-fade-up"
-      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--bg-backdrop)] backdrop-blur-[2px] animate-fade-up"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         className="w-full max-w-[600px] max-h-[86vh] flex flex-col rounded-2xl bg-surface border border-strong overflow-hidden"
         style={{ boxShadow: "var(--shadow-modal)" }}
-        onClick={(e) => e.stopPropagation()}
       >
         {/* Clean Modal Header */}
         <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-3 shrink-0">
@@ -933,7 +934,10 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
                               value={editingAlias}
                               onChange={(e) => setEditingAlias(e.target.value)}
                               onKeyDown={(e) => {
-                                if (e.key === "Escape") setEditingAccountId(null);
+                                if (e.key === "Escape") {
+                                  e.stopPropagation();
+                                  setEditingAccountId(null);
+                                }
                               }}
                               placeholder="输入新的账号显示名"
                               className="studio-input flex-1 max-w-[220px] h-8 px-2.5 text-[12.5px]"

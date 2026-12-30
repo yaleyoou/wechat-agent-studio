@@ -456,10 +456,13 @@ export class ClaudeRunner implements IHarnessRunner {
     };
 
     const settingsPath = path.join(isolatedDir, "settings.json");
-    fs.writeFileSync(settingsPath, `${JSON.stringify(merged, null, 2)}\n`, {
+    const tmpSettings = `${settingsPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+    fs.writeFileSync(tmpSettings, `${JSON.stringify(merged, null, 2)}\n`, {
       encoding: "utf8",
       mode: 0o600,
     });
+    fs.chmodSync(tmpSettings, 0o600);
+    fs.renameSync(tmpSettings, settingsPath);
     fs.chmodSync(settingsPath, 0o600);
     return settingsPath;
   }

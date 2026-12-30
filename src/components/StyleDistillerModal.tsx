@@ -234,8 +234,10 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
-      onClick={() => !scraping && onClose()}
+      className="fixed inset-0 z-50 bg-[var(--bg-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4"
+      onMouseDown={(e) => {
+        if (!scraping && e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         className="studio-card w-full max-w-[700px] max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
@@ -343,7 +345,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                 )}
 
                 <div className="flex items-center gap-1.5 text-[11.5px] text-muted">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-tone shrink-0" />
                   <span>
                     仅执行切窗与向上滚轮 + Vision 左右气泡分离（绝不点输入框、零误发），临时截图读完即删，敏感数字本地自动脱敏。
                   </span>

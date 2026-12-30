@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -182,13 +182,12 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   );
   const [savingRouting, setSavingRouting] = useState(false);
 
-  useEffect(() => {
-    setRoleOverridesDraft(agentConfig.threadOverrides || {});
-  }, [agentConfig.threadOverrides]);
-
-  useEffect(() => {
-    setSubagentDraft(agentConfig.subagentDefaults || {});
-  }, [agentConfig.subagentDefaults]);
+  const lastSyncedOverridesRef = useRef<string>(
+    JSON.stringify(agentConfig.threadOverrides || {}),
+  );
+  const lastSyncedSubagentRef = useRef<string>(
+    JSON.stringify(agentConfig.subagentDefaults || {}),
+  );
 
   const routingDirty = useMemo(
     () =>
@@ -203,6 +202,26 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
       agentConfig.subagentDefaults,
     ],
   );
+
+  useEffect(() => {
+    const incomingJson = JSON.stringify(agentConfig.threadOverrides || {});
+    const prevServerJson = lastSyncedOverridesRef.current;
+    if (incomingJson === prevServerJson) return;
+    lastSyncedOverridesRef.current = incomingJson;
+    setRoleOverridesDraft((cur) =>
+      JSON.stringify(cur) === prevServerJson ? agentConfig.threadOverrides || {} : cur,
+    );
+  }, [agentConfig.threadOverrides]);
+
+  useEffect(() => {
+    const incomingJson = JSON.stringify(agentConfig.subagentDefaults || {});
+    const prevServerJson = lastSyncedSubagentRef.current;
+    if (incomingJson === prevServerJson) return;
+    lastSyncedSubagentRef.current = incomingJson;
+    setSubagentDraft((cur) =>
+      JSON.stringify(cur) === prevServerJson ? agentConfig.subagentDefaults || {} : cur,
+    );
+  }, [agentConfig.subagentDefaults]);
 
   const updateRoleOverride = useCallback(
     (roleKey: string, patch: Partial<ThreadModelOverride>) => {

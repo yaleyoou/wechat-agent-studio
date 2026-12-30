@@ -210,8 +210,10 @@ export class ProactiveScheduler {
       const now = Date.now();
       const todayKey = getBeijingParts().dateKey;
       const todayCount = Number(entry.dailyCounts?.[todayKey] || 0);
-      const maxPerDay = Math.max(1, Number(pCfg.maxPerThreadPerDay) || 2);
-      const maxUnanswered = Math.max(1, Number(pCfg.maxUnanswered) || 1);
+      const rawMaxDay = Number(pCfg.maxPerThreadPerDay);
+      const maxPerDay = Number.isFinite(rawMaxDay) ? Math.max(0, rawMaxDay) : 2;
+      const rawMaxUnanswered = Number(pCfg.maxUnanswered);
+      const maxUnanswered = Number.isFinite(rawMaxUnanswered) ? Math.max(0, rawMaxUnanswered) : 1;
       const minSilenceMs = Math.max(5, Number(pCfg.minSilenceMinutes) || 90) * 60_000;
 
       if (
@@ -270,8 +272,10 @@ export class ProactiveScheduler {
     const now = Date.now();
     const todayKey = getBeijingParts().dateKey;
     const todayCount = Number(entry.dailyCounts?.[todayKey] || 0);
-    const maxPerDay = Math.max(1, Number(pCfg?.maxPerThreadPerDay) || 2);
-    const maxUnanswered = Math.max(1, Number(pCfg?.maxUnanswered) || 1);
+    const rawMaxDay = Number(pCfg?.maxPerThreadPerDay);
+    const maxPerDay = Number.isFinite(rawMaxDay) ? Math.max(0, rawMaxDay) : 2;
+    const rawMaxUnanswered = Number(pCfg?.maxUnanswered);
+    const maxUnanswered = Number.isFinite(rawMaxUnanswered) ? Math.max(0, rawMaxUnanswered) : 1;
     const minSilenceMs = Math.max(5, Number(pCfg?.minSilenceMinutes) || 90) * 60_000;
 
     if (!force) {
@@ -335,12 +339,20 @@ export class ProactiveScheduler {
       return { ok: false, error: msg };
     }
 
+    const advanceCooldownOnSkip = (cooldownMs: number) => {
+      if (force) return;
+      entry.nextDueAt = Date.now() + cooldownMs;
+      this.state[threadId] = entry;
+      void this.persistState();
+    };
+
     if (!rawReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
+      advanceCooldownOnSkip(randomSilenceDelayMs(pCfg));
       this.emitActivity({
         level: "info",
         category: "proactive",
         title: `决定暂不打扰 ${peerLabel}`,
-        detail: "模型返回空内容或 [[NO_REPLY]]",
+        detail: "模型返回空内容或 [[NO_REPLY]]，已顺延下次主动冒泡冷却时间",
         threadId,
         harness: cfg.activeHarness,
       });
@@ -353,6 +365,7 @@ export class ProactiveScheduler {
       { threadId }
     );
     if (!actions.length) {
+      advanceCooldownOnSkip(randomSilenceDelayMs(pCfg));
       return { ok: true, preview: "[[NO_REPLY]]" };
     }
 
@@ -368,6 +381,7 @@ export class ProactiveScheduler {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      advanceCooldownOnSkip(20 * 60_000);
       this.emitActivity({
         level: "error",
         category: "proactive",

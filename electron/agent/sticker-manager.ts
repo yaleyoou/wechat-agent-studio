@@ -230,33 +230,37 @@ export class StickerManager {
     stickerId: string,
     patch: { meaning?: string; tags?: string[] }
   ): Promise<StickerEntry[]> {
-    const id = stickerId.trim();
-    const cur = this.catalog[id];
-    if (!cur) {
-      throw new Error(`未找到表情包: ${id}`);
-    }
-    const nextMeaning =
-      typeof patch.meaning === "string" && patch.meaning.trim()
-        ? patch.meaning.trim()
-        : cur.meaning;
-    const nextTags = Array.isArray(patch.tags)
-      ? patch.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 12)
-      : cur.tags;
+    return this.enqueueOp(async () => {
+      const id = stickerId.trim();
+      const cur = this.catalog[id];
+      if (!cur) {
+        throw new Error(`未找到表情包: ${id}`);
+      }
+      const nextMeaning =
+        typeof patch.meaning === "string" && patch.meaning.trim()
+          ? patch.meaning.trim()
+          : cur.meaning;
+      const nextTags = Array.isArray(patch.tags)
+        ? patch.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 12)
+        : cur.tags;
 
-    this.catalog[id] = {
-      ...cur,
-      meaning: nextMeaning,
-      tags: nextTags,
-    };
-    await this.persistCatalog();
-    this.emitActivity({
-      level: "success",
-      category: "sticker",
-      title: "已更新表情包标注",
-      detail: `${nextMeaning}${nextTags.length ? ` [${nextTags.join(", ")}]` : ""}`,
-      meta: { stickerId: id },
+      this.catalog[id] = {
+        ...cur,
+        meaning: nextMeaning,
+        tags: nextTags,
+      };
+      await this.persistCatalog();
+      const nextList = this.listStickers();
+      this.onCatalogChanged?.(nextList);
+      this.emitActivity({
+        level: "success",
+        category: "sticker",
+        title: "已更新表情包标注",
+        detail: `${nextMeaning}${nextTags.length ? ` [${nextTags.join(", ")}]` : ""}`,
+        meta: { stickerId: id },
+      });
+      return nextList;
     });
-    return this.listStickers();
   }
 
   async addLocalImageSticker(filePath: string): Promise<StickerEntry> {
@@ -402,6 +406,12 @@ export class StickerManager {
         delete this.catalog[id];
         if (existing.previewPath) {
           this.previewCache.delete(existing.previewPath);
+          const stillReferenced = Object.values(this.catalog).some(
+            (e) => e.previewPath === existing.previewPath
+          );
+          if (!stillReferenced) {
+            await fsp.unlink(existing.previewPath).catch(() => {});
+          }
         }
         await this.persistCatalog();
       }
@@ -604,6 +614,12 @@ export class StickerManager {
           new Set([...(existingByContent.contentHashes || []), ...allCandidateHashes])
         );
         await this.persistCatalog();
+        if (finalPath !== existingByContent.previewPath) {
+          await fsp.unlink(finalPath).catch(() => {});
+        }
+        if (previewPng && existingByContent.previewPath && previewPng !== existingByContent.previewPath) {
+          await fsp.unlink(previewPng).catch(() => {});
+        }
         this.emitActivity({
           level: "info",
           category: "sticker",
@@ -777,7 +793,17 @@ export class StickerManager {
 
         for (const id of Object.keys(this.catalog)) {
           if (!liveIds.has(id)) {
+            const stale = this.catalog[id];
             delete this.catalog[id];
+            if (stale?.previewPath) {
+              this.previewCache.delete(stale.previewPath);
+              const stillRef = Object.values(this.catalog).some(
+                (e) => e.previewPath === stale.previewPath
+              );
+              if (!stillRef) {
+                await fsp.unlink(stale.previewPath).catch(() => {});
+              }
+            }
             changed = true;
             removedCount += 1;
           }

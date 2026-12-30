@@ -7,6 +7,23 @@ export type ThreadRole = "owner" | "friend" | "guest";
 
 export type SandboxMode = "danger-full-access" | "workspace-write" | "read-only";
 
+export type UiSkinId = "obsidian" | "mist" | "jade" | "latte" | "nord" | "aurora";
+
+export type DesktopPetCharacterId = "cyber-cat" | "mochi-spirit" | "aurora-fox";
+
+export type DesktopPetSize = "sm" | "md" | "lg";
+
+export interface DesktopPetConfig {
+  enabled: boolean;
+  character: DesktopPetCharacterId;
+  size: DesktopPetSize;
+  opacity: number;
+  locked: boolean;
+  notifyIncoming: boolean;
+  notifyReminders: boolean;
+  showTaskStatus: boolean;
+}
+
 export interface MacPermissionsStatus {
   platform: string;
   screenRecording: "granted" | "denied" | "restricted" | "not-determined" | "unknown";
@@ -545,6 +562,8 @@ export interface AgentConfig {
   memoryAutomation?: MemoryAutomationConfig;
   humanRealism?: HumanRealismConfig;
   scheduledTasks?: ScheduledTasksConfig;
+  uiSkin?: UiSkinId;
+  desktopPet?: DesktopPetConfig;
 }
 
 export interface ActivityEvent {
@@ -800,6 +819,10 @@ export interface StudioApi {
     kind: "screen" | "accessibility" | "fullDisk" | "automation"
   ) => Promise<MacPermissionsStatus>;
   testNotification: () => Promise<{ ok: boolean }>;
+  testDesktopPetEffect: (
+    effect?: "reminder" | "message" | "happy" | "working"
+  ) => Promise<{ ok: boolean }>;
+  resetDesktopPetPosition: () => Promise<{ ok: boolean }>;
   reportActiveView: (state: { tab: string; threadId: string | null }) => void;
   setDockBadge: (count: number) => void;
   openLogsDir: () => Promise<{ ok: boolean; path: string }>;
@@ -816,6 +839,7 @@ export interface StudioApi {
   onStateChanged: (cb: (patch: Partial<AppSnapshot>) => void) => () => void;
   onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) => () => void;
   onNavigateToThread: (cb: (threadId: string) => void) => () => void;
+  onOpenSubagentDrawer: (cb: () => void) => () => void;
   onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) => () => void;
 }
 

@@ -545,20 +545,45 @@ export class WeChatClient implements IWeChatClient {
     ];
 
     return new Promise((resolve, reject) => {
+      const childEnv = this.cwd
+        ? {
+            ...process.env,
+            XDG_CONFIG_HOME: path.join(this.cwd, ".wx-cli-config"),
+          }
+        : process.env;
       const child = spawn(this.wxBin, args, {
         cwd: this.cwd,
         stdio: ["pipe", "pipe", "pipe"],
-        env: process.env,
+        env: childEnv,
       });
 
       let stdout = "";
       let stderr = "";
       let timedOut = false;
+      let killTimer: NodeJS.Timeout | null = null;
+
+      const clearTimers = () => {
+        clearTimeout(timer);
+        if (killTimer) {
+          clearTimeout(killTimer);
+          killTimer = null;
+        }
+      };
 
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGTERM");
-        setTimeout(() => child.kill("SIGKILL"), 3000);
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }, 3000);
       }, timeoutMs);
 
       child.stdout.on("data", (chunk: Buffer) => {
@@ -569,12 +594,12 @@ export class WeChatClient implements IWeChatClient {
       });
 
       child.on("error", (err) => {
-        clearTimeout(timer);
+        clearTimers();
         reject(new Error(`Failed to run wx CLI: ${err.message}`));
       });
 
       child.on("close", (code, signal) => {
-        clearTimeout(timer);
+        clearTimers();
         if (timedOut) {
           reject(new Error(`wx ${subArgs.slice(0, 2).join(" ")} timed out after ${timeoutMs}ms`));
           return;
@@ -592,6 +617,7 @@ export class WeChatClient implements IWeChatClient {
       });
 
       // Pass token strictly via stdin pipe so it never appears in process arguments.
+      child.stdin.on("error", () => {});
       child.stdin.write(`${this.token}\n`);
       child.stdin.end();
     });
@@ -1291,14 +1317,26 @@ export class WeChatClient implements IWeChatClient {
     if (author && author.trim()) {
       params.set("author", author.trim());
     }
-    const res = await this.requestJson<Record<string, unknown>>(
-      "GET",
-      `/v1/accounts/${enc(accountId)}/moments?${params.toString()}`
-    );
-    const items = Array.isArray(res.items) ? res.items : [];
-    return items
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-      .map(mapMoment);
+    const pathUrl = `/v1/accounts/${enc(accountId)}/moments?${params.toString()}`;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await this.requestJson<Record<string, unknown>>("GET", pathUrl);
+        const items = Array.isArray(res.items) ? res.items : [];
+        return items
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+          .map(mapMoment);
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransient = /(HTTP\s*50[234]|moments_request_failed|ECONNRESET|ETIMEDOUT)/i.test(msg);
+        if (!isTransient || attempt === 2) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
   }
 
   async downloadMomentMedia(
@@ -1487,6 +1525,16 @@ export class WeChatClient implements IWeChatClient {
     const query = params.toString();
     const url = `${this.baseUrl}/v1/accounts/${enc(accountId)}/events/stream${query ? `?${query}` : ""}`;
 
+    const streamController = new AbortController();
+    const onParentAbort = () => streamController.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        streamController.abort();
+      } else {
+        opts.signal.addEventListener("abort", onParentAbort, { once: true });
+      }
+    }
+
     let res: Response;
     try {
       res = await fetch(url, {
@@ -1495,19 +1543,28 @@ export class WeChatClient implements IWeChatClient {
           Accept: "text/event-stream",
           "Cache-Control": "no-cache",
         }),
-        signal: opts.signal,
+        signal: streamController.signal,
       });
     } catch (err) {
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onParentAbort);
+      }
       if (opts.signal?.aborted) return;
       throw err;
     }
 
     if (!res.ok) {
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onParentAbort);
+      }
       const errText = await res.text().catch(() => "");
       throw new Error(formatErrorBody(res.status, errText));
     }
 
     if (!res.body) {
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onParentAbort);
+      }
       throw new Error("SSE stream response did not contain a readable body");
     }
 
@@ -1551,9 +1608,28 @@ export class WeChatClient implements IWeChatClient {
       }
     };
 
+    const SSE_READ_IDLE_TIMEOUT_MS = 5 * 60_000;
+    const readWithIdleWatchdog = async () => {
+      let idleTimer: NodeJS.Timeout | null = null;
+      try {
+        return await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            idleTimer = setTimeout(() => {
+              streamController.abort();
+              reject(new Error("SSE stream idle timeout (half-open connection watchdog)"));
+            }, SSE_READ_IDLE_TIMEOUT_MS);
+            idleTimer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+      }
+    };
+
     try {
       while (true) {
-        const { value, done } = await reader.read();
+        const { value, done } = await readWithIdleWatchdog();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
@@ -1605,7 +1681,15 @@ export class WeChatClient implements IWeChatClient {
       if (opts.signal?.aborted) return;
       throw err;
     } finally {
-      reader.releaseLock();
+      if (opts.signal) {
+        opts.signal.removeEventListener("abort", onParentAbort);
+      }
+      streamController.abort();
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
     }
   }
 }

@@ -280,6 +280,11 @@ export class ProviderManager implements IProviderManager {
     fs.chmodSync(this.storeFilePath, 0o600);
   }
 
+  reload(): ProviderProfile[] {
+    this.providers = this.loadInitialProviders();
+    return this.listProviders();
+  }
+
   listProviders(): ProviderProfile[] {
     return this.providers.map(cloneProfile);
   }

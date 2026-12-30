@@ -1,0 +1,1596 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { BrowserWindow, ipcMain, Menu, screen } from "electron";
+import type {
+  DesktopPetCharacterId,
+  DesktopPetConfig,
+  DesktopPetSize,
+  IncomingNotificationPayload,
+  UiSkinId,
+} from "../shared/types.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PET_PRELOAD_PATH = path.resolve(__dirname, "./pet-preload.cjs");
+
+const SIZE_DIMS: Record<DesktopPetSize, { width: number; height: number; stagePx: number }> = {
+  sm: { width: 248, height: 242, stagePx: 88 },
+  md: { width: 268, height: 262, stagePx: 106 },
+  lg: { width: 292, height: 288, stagePx: 126 },
+};
+
+export interface DesktopPetPosition {
+  x: number;
+  y: number;
+}
+
+export interface DesktopPetReminderPayload {
+  title: string;
+  content: string;
+  threadId?: string | null;
+  targetLabel?: string | null;
+  mode?: "remind" | "subagent";
+}
+
+export interface DesktopPetRuntimeStatus {
+  inFlightCount: number;
+  subagentCount: number;
+  latestStep?: string | null;
+  sleeping?: boolean;
+  online?: boolean;
+}
+
+const PET_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  :root {
+    --pet-stage: 106px;
+    --pet-opacity: 1;
+    --card-bg: rgba(20, 21, 28, 0.94);
+    --card-border: rgba(255, 255, 255, 0.16);
+    --card-fg: #f4f4f6;
+    --card-sub: #a9abb8;
+    --accent: #818cf8;
+    --accent-glow: rgba(129, 140, 248, 0.42);
+    --gold: #fbbf24;
+    --emerald: #34d399;
+  }
+
+  body[data-light="true"] {
+    --card-bg: rgba(255, 255, 255, 0.95);
+    --card-border: rgba(17, 24, 39, 0.13);
+    --card-fg: #18181b;
+    --card-sub: #52525b;
+  }
+
+  .canvas {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 8px 10px 10px;
+    opacity: var(--pet-opacity);
+    transition: opacity 0.2s ease;
+    pointer-events: none;
+  }
+
+  /* Speech / Alert Bubble above mascot */
+  .bubble-slot {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    margin-bottom: 6px;
+    pointer-events: none;
+  }
+
+  .bubble {
+    pointer-events: auto;
+    max-width: 246px;
+    width: max-content;
+    min-width: 136px;
+    padding: 9px 11px;
+    border-radius: 15px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    color: var(--card-fg);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.18);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    opacity: 0;
+    transform: translateY(8px) scale(0.94);
+    transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 0.18s ease;
+    position: relative;
+  }
+
+  .bubble.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+
+  .bubble:not(.visible) {
+    pointer-events: none;
+  }
+
+  .bubble.hidden {
+    display: none;
+  }
+
+  .bubble.clickable {
+    cursor: pointer;
+  }
+  .bubble.clickable:hover {
+    border-color: var(--accent);
+  }
+
+  .bubble.kind-reminder {
+    border-color: rgba(251, 191, 36, 0.55);
+    box-shadow: 0 10px 28px rgba(245, 158, 11, 0.26), 0 4px 12px rgba(0, 0, 0, 0.32);
+  }
+
+  .bubble.kind-message {
+    border-color: rgba(52, 211, 153, 0.48);
+  }
+
+  .bubble-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 3px;
+  }
+
+  .bubble-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    letter-spacing: 0.01em;
+  }
+  .tag-reminder {
+    background: rgba(251, 191, 36, 0.18);
+    color: #f59e0b;
+  }
+  body:not([data-light="true"]) .tag-reminder {
+    color: #fcd34d;
+  }
+  .tag-message {
+    background: rgba(52, 211, 153, 0.18);
+    color: #059669;
+  }
+  body:not([data-light="true"]) .tag-message {
+    color: #6ee7b7;
+  }
+  .tag-pat {
+    background: rgba(129, 140, 248, 0.18);
+    color: var(--accent);
+  }
+
+  .bubble-close {
+    border: none;
+    background: transparent;
+    color: var(--card-sub);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 1px 3px;
+    border-radius: 5px;
+  }
+  .bubble-close:hover {
+    color: var(--card-fg);
+    background: rgba(128, 128, 128, 0.15);
+  }
+
+  .bubble-title {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    margin-bottom: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 222px;
+  }
+
+  .bubble-body {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--card-sub);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+
+  .bubble-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 7px;
+  }
+
+  .btn-mini {
+    border: 1px solid var(--card-border);
+    background: rgba(128, 128, 128, 0.12);
+    color: var(--card-fg);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: filter 0.14s ease, border-color 0.14s ease;
+  }
+  .btn-mini:hover {
+    filter: brightness(1.12);
+    border-color: var(--accent);
+  }
+  .btn-mini.primary {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(251, 191, 36, 0.48);
+    color: #d97706;
+  }
+  body:not([data-light="true"]) .btn-mini.primary {
+    color: #fde68a;
+  }
+
+  /* Mascot Interactive Hit Stage */
+  .pet-wrap {
+    position: relative;
+    width: var(--pet-stage);
+    height: var(--pet-stage);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    cursor: grab;
+  }
+  .pet-wrap.locked {
+    cursor: pointer;
+  }
+  .pet-wrap:active:not(.locked) {
+    cursor: grabbing;
+  }
+
+  .mascot-svg {
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.34));
+    transform-origin: 50% 84%;
+    animation: idle-breathe 3.4s ease-in-out infinite;
+  }
+
+  /* State animations */
+  .state-sleeping .mascot-svg {
+    animation: sleep-breathe 4.8s ease-in-out infinite;
+  }
+  .state-working .mascot-svg {
+    animation: work-float 2.1s ease-in-out infinite;
+  }
+  .state-message .mascot-svg {
+    animation: excited-hop 0.62s cubic-bezier(0.28, 0.84, 0.42, 1) 2;
+  }
+  .state-reminder .mascot-svg {
+    animation: reminder-dance 0.68s ease-in-out infinite;
+  }
+  .state-happy .mascot-svg {
+    animation: happy-squish 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 1;
+  }
+
+  @keyframes happy-squish {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    35% { transform: translateY(-10px) scale(1.06, 0.94); }
+    65% { transform: translateY(-4px) scale(0.96, 1.05); }
+  }
+
+  @keyframes idle-breathe {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    50% { transform: translateY(-3px) scale(1.015, 0.988); }
+  }
+
+  @keyframes sleep-breathe {
+    0%, 100% { transform: translateY(1px) scale(1.02, 0.97); }
+    50% { transform: translateY(-1px) scale(0.99, 1.01); }
+  }
+
+  @keyframes work-float {
+    0%, 100% { transform: translateY(-1px); }
+    50% { transform: translateY(-6px); }
+  }
+
+  @keyframes excited-hop {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    30% { transform: translateY(-14px) scale(0.96, 1.06); }
+    65% { transform: translateY(1px) scale(1.05, 0.94); }
+  }
+
+  @keyframes reminder-dance {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    25% { transform: translateY(-8px) rotate(-5deg); }
+    75% { transform: translateY(-8px) rotate(5deg); }
+  }
+
+  /* Tail & Ear micro-animations */
+  .pet-tail {
+    transform-origin: 76px 82px;
+    animation: tail-sway 2.8s ease-in-out infinite;
+  }
+  .state-happy .pet-tail,
+  .state-message .pet-tail,
+  .state-reminder .pet-tail {
+    animation-duration: 0.55s;
+  }
+  @keyframes tail-sway {
+    0%, 100% { transform: rotate(-7deg); }
+    50% { transform: rotate(11deg); }
+  }
+
+  .ear-twitch {
+    transform-origin: 32px 34px;
+    animation: ear-flick 6.5s ease-in-out infinite;
+  }
+  @keyframes ear-flick {
+    0%, 90%, 100% { transform: rotate(0deg); }
+    93% { transform: rotate(-8deg); }
+    96% { transform: rotate(4deg); }
+  }
+
+  /* Blinking eyes */
+  .eyes-normal {
+    transform-origin: 50px 54px;
+    animation: eye-blink 5.2s infinite;
+  }
+  @keyframes eye-blink {
+    0%, 46%, 50%, 96%, 100% { transform: scaleY(1); }
+    48%, 98% { transform: scaleY(0.1); }
+  }
+
+  .eyes-happy, .eyes-sleep { display: none; }
+  .state-happy .eyes-normal { display: none; }
+  .state-happy .eyes-happy { display: inline; }
+  .state-sleeping .eyes-normal { display: none; }
+  .state-sleeping .eyes-sleep { display: inline; }
+
+  /* Working aura ring */
+  .work-aura {
+    position: absolute;
+    inset: 4px;
+    border-radius: 999px;
+    border: 2px dashed var(--accent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+  }
+  .state-working .work-aura {
+    opacity: 0.65;
+    animation: spin-slow 7s linear infinite;
+  }
+  @keyframes spin-slow {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  /* Golden Reminder Bell above mascot */
+  .bell-badge {
+    position: absolute;
+    top: -10px;
+    right: -4px;
+    width: 32px;
+    height: 32px;
+    display: none;
+    pointer-events: none;
+    filter: drop-shadow(0 4px 10px rgba(245, 158, 11, 0.55));
+  }
+  .state-reminder .bell-badge {
+    display: block;
+    animation: bell-ring 0.5s ease-in-out infinite;
+    transform-origin: 50% 15%;
+  }
+  @keyframes bell-ring {
+    0%, 100% { transform: rotate(0deg) scale(1); }
+    20% { transform: rotate(18deg) scale(1.08); }
+    40% { transform: rotate(-16deg) scale(1.08); }
+    60% { transform: rotate(12deg); }
+    80% { transform: rotate(-10deg); }
+  }
+
+  /* Floating hearts & Zzz particles */
+  .particles {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .heart-pop {
+    position: absolute;
+    font-size: 14px;
+    animation: float-up 0.95s ease-out forwards;
+  }
+  @keyframes float-up {
+    0% { opacity: 1; transform: translateY(0) scale(0.7); }
+    100% { opacity: 0; transform: translateY(-34px) scale(1.2); }
+  }
+
+  .zzz-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #a5b4fc;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .state-sleeping .zzz-badge {
+    opacity: 0.9;
+    animation: zzz-drift 2.8s ease-in-out infinite;
+  }
+  @keyframes zzz-drift {
+    0%, 100% { transform: translate(0, 0) scale(0.92); opacity: 0.55; }
+    50% { transform: translate(5px, -8px) scale(1.08); opacity: 1; }
+  }
+
+  /* Compact bottom status pill */
+  .status-pill {
+    margin-top: 3px;
+    pointer-events: auto;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2.5px 9px;
+    border-radius: 999px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    color: var(--card-fg);
+    font-size: 10.5px;
+    font-weight: 600;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+    max-width: 190px;
+    transition: border-color 0.16s ease, transform 0.16s ease;
+  }
+  .status-pill:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
+  .status-pill.hidden {
+    display: none;
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--emerald);
+    flex-shrink: 0;
+  }
+  .status-dot.busy {
+    background: #38bdf8;
+    box-shadow: 0 0 8px #38bdf8;
+  }
+  .status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+  <div class="canvas" id="canvas">
+    <div class="bubble-slot">
+      <div class="bubble hidden" id="bubble">
+        <div class="bubble-head">
+          <span class="bubble-tag tag-pat" id="bubbleTag">灵宠</span>
+          <button class="bubble-close" id="bubbleClose" title="关闭">×</button>
+        </div>
+        <div class="bubble-title" id="bubbleTitle"></div>
+        <div class="bubble-body" id="bubbleBody"></div>
+        <div class="bubble-actions" id="bubbleActions" style="display:none;">
+          <button class="btn-mini" id="btnAck">知道了</button>
+          <button class="btn-mini primary" id="btnOpen">查看会话</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="pet-wrap" id="petWrap">
+      <div class="work-aura"></div>
+      <div id="svgMount" style="width:100%;height:100%;"></div>
+
+      <svg class="bell-badge" viewBox="0 0 36 36" fill="none">
+        <path d="M5 14C5 8.5 9 4.5 14 3.5" stroke="#FBBF24" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M31 14C31 8.5 27 4.5 22 3.5" stroke="#FBBF24" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M18 6C12.5 6 9 10.2 9 16V22L6.5 25.5C6.1 26.1 6.5 27 7.3 27H28.7C29.5 27 29.9 26.1 29.5 25.5L27 22V16C27 10.2 23.5 6 18 6Z" fill="#F59E0B" stroke="#FEF3C7" stroke-width="1.6"/>
+        <circle cx="18" cy="29.5" r="3" fill="#FBBF24"/>
+      </svg>
+
+      <div class="zzz-badge">Zzz</div>
+      <div class="particles" id="particles"></div>
+    </div>
+
+    <div class="status-pill hidden" id="statusPill" title="点击查看后台任务">
+      <span class="status-dot busy" id="statusDot"></span>
+      <span class="status-text" id="statusText">思考中…</span>
+    </div>
+  </div>
+
+  <script>
+    const CHARACTER_SVGS = {
+      "cyber-cat": \`
+        <svg class="mascot-svg" viewBox="0 0 110 110" fill="none">
+          <!-- Tail -->
+          <path class="pet-tail" d="M77 83C91 81 98 70 94 59C91 52 84 55 86 62C88 68 83 74 75 76" stroke="#272736" stroke-width="8" stroke-linecap="round"/>
+          <path class="pet-tail" d="M94 59C92 54 86 55 87 60" stroke="#818CF8" stroke-width="4.5" stroke-linecap="round"/>
+          <!-- Shadow -->
+          <ellipse cx="53" cy="96" rx="28" ry="5.5" fill="rgba(0,0,0,0.22)"/>
+          <!-- Body -->
+          <rect x="30" y="58" width="46" height="35" rx="19" fill="#1E1E2A" stroke="#34344A" stroke-width="2"/>
+          <ellipse cx="53" cy="76" rx="13" ry="11" fill="#2A2A3C"/>
+          <!-- Collar & Bell -->
+          <path d="M36 64C44 68 62 68 70 64" stroke="#6366F1" stroke-width="3.5" stroke-linecap="round"/>
+          <circle cx="53" cy="68" r="4" fill="#FBBF24"/>
+          <!-- Left & Right Ears -->
+          <g class="ear-twitch">
+            <path d="M25 42L19 16L42 27Z" fill="#1E1E2A" stroke="#34344A" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M26 37L23 21L37 28Z" fill="#818CF8" opacity="0.85"/>
+          </g>
+          <path d="M81 42L87 16L64 27Z" fill="#1E1E2A" stroke="#34344A" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M80 37L83 21L69 28Z" fill="#38BDF8" opacity="0.85"/>
+          <!-- Head -->
+          <rect x="21" y="25" width="64" height="46" rx="23" fill="#222230" stroke="#3A3A52" stroke-width="2"/>
+          <!-- Blush -->
+          <ellipse cx="32" cy="56" rx="5" ry="2.8" fill="#F472B6" opacity="0.48"/>
+          <ellipse cx="74" cy="56" rx="5" ry="2.8" fill="#F472B6" opacity="0.48"/>
+          <!-- Normal Eyes -->
+          <g class="eyes-normal">
+            <ellipse cx="39" cy="48" rx="5.5" ry="6.2" fill="#38BDF8"/>
+            <ellipse cx="39" cy="48" rx="2.6" ry="3.8" fill="#0F172A"/>
+            <circle cx="37" cy="45.5" r="1.7" fill="#FFFFFF"/>
+            <ellipse cx="67" cy="48" rx="5.5" ry="6.2" fill="#818CF8"/>
+            <ellipse cx="67" cy="48" rx="2.6" ry="3.8" fill="#0F172A"/>
+            <circle cx="65" cy="45.5" r="1.7" fill="#FFFFFF"/>
+          </g>
+          <!-- Happy Eyes -->
+          <g class="eyes-happy">
+            <path d="M33 49C35.5 44.5 42.5 44.5 45 49" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"/>
+            <path d="M61 49C63.5 44.5 70.5 44.5 73 49" stroke="#A5B4FC" stroke-width="3" stroke-linecap="round"/>
+          </g>
+          <!-- Sleeping Eyes -->
+          <g class="eyes-sleep">
+            <path d="M34 49C36.5 52 41.5 52 44 49" stroke="#94A3B8" stroke-width="2.6" stroke-linecap="round"/>
+            <path d="M62 49C64.5 52 69.5 52 72 49" stroke="#94A3B8" stroke-width="2.6" stroke-linecap="round"/>
+          </g>
+          <!-- Nose & Mouth -->
+          <path d="M49 55C50.5 57.5 53 57.5 53 55C53 57.5 55.5 57.5 57 55" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round"/>
+          <!-- Paws -->
+          <ellipse cx="41" cy="91" rx="7" ry="4.5" fill="#2A2A3C" stroke="#3A3A52" stroke-width="1.5"/>
+          <ellipse cx="65" cy="91" rx="7" ry="4.5" fill="#2A2A3C" stroke="#3A3A52" stroke-width="1.5"/>
+        </svg>
+      \`,
+      "mochi-spirit": \`
+        <svg class="mascot-svg" viewBox="0 0 110 110" fill="none">
+          <ellipse cx="55" cy="95" rx="29" ry="5.5" fill="rgba(0,0,0,0.18)"/>
+          <!-- Sprout on head -->
+          <g class="ear-twitch" style="transform-origin:55px 26px;">
+            <path d="M55 27C55 18 59 12 66 11C66 18 61 23 55 25" fill="#34D399"/>
+            <path d="M55 27C54 20 49 15 43 15C44 21 49 25 55 26" fill="#6EE7B7"/>
+            <path d="M55 29V22" stroke="#059669" stroke-width="2.2" stroke-linecap="round"/>
+          </g>
+          <!-- Soft Mochi Body -->
+          <path d="M22 65C22 40 35 26 55 26C75 26 88 40 88 65C88 83 76 92 55 92C34 92 22 83 22 65Z" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="2.2"/>
+          <!-- Rosy Cheeks -->
+          <ellipse cx="34" cy="61" rx="6.5" ry="3.8" fill="#FDA4AF" opacity="0.72"/>
+          <ellipse cx="76" cy="61" rx="6.5" ry="3.8" fill="#FDA4AF" opacity="0.72"/>
+          <!-- Normal Eyes -->
+          <g class="eyes-normal">
+            <circle cx="42" cy="53" r="4.8" fill="#27272A"/>
+            <circle cx="40.4" cy="51.2" r="1.7" fill="#FFFFFF"/>
+            <circle cx="68" cy="53" r="4.8" fill="#27272A"/>
+            <circle cx="66.4" cy="51.2" r="1.7" fill="#FFFFFF"/>
+          </g>
+          <!-- Happy Eyes -->
+          <g class="eyes-happy">
+            <path d="M37 54C39.5 49.5 44.5 49.5 47 54" stroke="#27272A" stroke-width="2.8" stroke-linecap="round"/>
+            <path d="M63 54C65.5 49.5 70.5 49.5 73 54" stroke="#27272A" stroke-width="2.8" stroke-linecap="round"/>
+          </g>
+          <!-- Sleep Eyes -->
+          <g class="eyes-sleep">
+            <path d="M37 54C39.5 57 44.5 57 47 54" stroke="#71717A" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M63 54C65.5 57 70.5 57 73 54" stroke="#71717A" stroke-width="2.4" stroke-linecap="round"/>
+          </g>
+          <!-- Smile -->
+          <path d="M51 59C53 62 57 62 59 59" stroke="#52525B" stroke-width="2.2" stroke-linecap="round"/>
+          <!-- Little Nubby Arms -->
+          <ellipse cx="23" cy="67" rx="5.5" ry="4" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="2"/>
+          <ellipse cx="87" cy="67" rx="5.5" ry="4" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="2"/>
+        </svg>
+      \`,
+      "aurora-fox": \`
+        <svg class="mascot-svg" viewBox="0 0 110 110" fill="none">
+          <!-- Fluffy Tail -->
+          <g class="pet-tail">
+            <path d="M73 84C92 84 102 68 95 53C90 44 79 51 77 63C75 72 72 78 69 81Z" fill="#FB7185"/>
+            <path d="M95 53C91 46 83 49 80 57C85 59 91 58 95 53Z" fill="#FFF1F2"/>
+          </g>
+          <ellipse cx="52" cy="96" rx="27" ry="5.5" fill="rgba(0,0,0,0.2)"/>
+          <!-- Body -->
+          <rect x="32" y="59" width="40" height="33" rx="17" fill="#F43F5E"/>
+          <path d="M43 62C43 62 52 79 61 62Z" fill="#FFF1F2"/>
+          <!-- Big Fox Ears -->
+          <g class="ear-twitch">
+            <path d="M23 41L15 12L42 25Z" fill="#F43F5E" stroke="#E11D48" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M25 36L20 18L37 26Z" fill="#FDE047" opacity="0.85"/>
+          </g>
+          <path d="M81 41L89 12L62 25Z" fill="#A855F7" stroke="#9333EA" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M79 36L84 18L67 26Z" fill="#C084FC" opacity="0.9"/>
+          <!-- Head -->
+          <path d="M19 49C19 32 33 24 52 24C71 24 85 32 85 49C85 63 72 70 52 70C32 70 19 63 19 49Z" fill="url(#foxGrad)"/>
+          <path d="M21 53C30 53 40 62 52 69C64 62 74 53 83 53C81 64 68 70 52 70C36 70 23 64 21 53Z" fill="#FFF1F2"/>
+          <!-- Normal Eyes -->
+          <g class="eyes-normal">
+            <ellipse cx="38" cy="48" rx="4.8" ry="5.5" fill="#1E1B4B"/>
+            <circle cx="36.5" cy="46" r="1.6" fill="#FFFFFF"/>
+            <ellipse cx="66" cy="48" rx="4.8" ry="5.5" fill="#1E1B4B"/>
+            <circle cx="64.5" cy="46" r="1.6" fill="#FFFFFF"/>
+          </g>
+          <g class="eyes-happy">
+            <path d="M33 49C35.5 44.5 41 44.5 43.5 49" stroke="#1E1B4B" stroke-width="2.8" stroke-linecap="round"/>
+            <path d="M61 49C63.5 44.5 69 44.5 71.5 49" stroke="#1E1B4B" stroke-width="2.8" stroke-linecap="round"/>
+          </g>
+          <g class="eyes-sleep">
+            <path d="M33 49C35.5 52 41 52 43.5 49" stroke="#4C1D95" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M61 49C63.5 52 69 52 71.5 49" stroke="#4C1D95" stroke-width="2.4" stroke-linecap="round"/>
+          </g>
+          <circle cx="52" cy="56" r="2.6" fill="#1E1B4B"/>
+          <defs>
+            <linearGradient id="foxGrad" x1="19" y1="24" x2="85" y2="70" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#FB7185"/>
+              <stop offset="1" stop-color="#A855F7"/>
+            </linearGradient>
+          </defs>
+        </svg>
+      \`
+    };
+
+    const PAT_LINES = [
+      "随时待命～有消息第一时间喊你",
+      "摸摸头！今天也要顺顺利利 ✨",
+      "双击我可以打开主工作台哦",
+      "右键点我能换形象和试听摇铃～",
+      "微信守护在线中，放心忙你的吧"
+    ];
+
+    const canvas = document.getElementById("canvas");
+    const petWrap = document.getElementById("petWrap");
+    const svgMount = document.getElementById("svgMount");
+    const particles = document.getElementById("particles");
+    const bubble = document.getElementById("bubble");
+    const bubbleTag = document.getElementById("bubbleTag");
+    const bubbleClose = document.getElementById("bubbleClose");
+    const bubbleTitle = document.getElementById("bubbleTitle");
+    const bubbleBody = document.getElementById("bubbleBody");
+    const bubbleActions = document.getElementById("bubbleActions");
+    const btnAck = document.getElementById("btnAck");
+    const btnOpen = document.getElementById("btnOpen");
+    const statusPill = document.getElementById("statusPill");
+    const statusText = document.getElementById("statusText");
+
+    let currentChar = "";
+    let locked = false;
+    let showTaskStatus = true;
+    let runtime = { inFlightCount: 0, subagentCount: 0, latestStep: "", sleeping: false };
+    let tempState = "";
+    let tempStateTimer = null;
+    let bubbleTimer = null;
+    let currentThreadId = "";
+    let overPet = false;
+    let overBubble = false;
+    let overPill = false;
+    let dragging = false;
+    let dragMoved = false;
+    let downX = 0;
+    let downY = 0;
+    let lastHit = null;
+
+    function syncHitTest(force) {
+      const hit = Boolean(dragging || overPet || overBubble || overPill);
+      if (!force && hit === lastHit) return;
+      lastHit = hit;
+      window.petBridge && window.petBridge.setHit(hit);
+    }
+
+    function applyVisualState() {
+      canvas.classList.remove(
+        "state-sleeping",
+        "state-working",
+        "state-message",
+        "state-reminder",
+        "state-happy"
+      );
+      if (tempState) {
+        canvas.classList.add("state-" + tempState);
+      } else if (showTaskStatus && (runtime.inFlightCount > 0 || runtime.subagentCount > 0)) {
+        canvas.classList.add("state-working");
+      } else if (runtime.sleeping) {
+        canvas.classList.add("state-sleeping");
+      }
+
+      const totalBusy = (runtime.inFlightCount || 0) + (runtime.subagentCount || 0);
+      if (showTaskStatus && totalBusy > 0) {
+        statusPill.classList.remove("hidden");
+        if (runtime.subagentCount > 0) {
+          statusText.textContent = runtime.latestStep
+            ? "⚡ " + runtime.subagentCount + " 任务 · " + runtime.latestStep
+            : "⚡ " + runtime.subagentCount + " 项后台任务运行中";
+        } else {
+          statusText.textContent = "思考回复中…";
+        }
+      } else {
+        statusPill.classList.add("hidden");
+        overPill = false;
+        syncHitTest();
+      }
+    }
+
+    function setTempState(st, ms) {
+      if (tempStateTimer) clearTimeout(tempStateTimer);
+      tempState = st;
+      applyVisualState();
+      if (ms > 0) {
+        tempStateTimer = setTimeout(() => {
+          tempState = "";
+          applyVisualState();
+        }, ms);
+      }
+    }
+
+    function spawnHearts(symbol) {
+      for (let i = 0; i < 3; i++) {
+        const span = document.createElement("span");
+        span.className = "heart-pop";
+        span.textContent = symbol || "✨";
+        span.style.left = (24 + Math.random() * 52) + "%";
+        span.style.top = (16 + Math.random() * 24) + "%";
+        span.style.animationDelay = (i * 0.11) + "s";
+        particles.appendChild(span);
+        setTimeout(() => span.remove(), 1100);
+      }
+    }
+
+    function hideBubble() {
+      if (bubbleTimer) {
+        clearTimeout(bubbleTimer);
+        bubbleTimer = null;
+      }
+      bubble.classList.remove("visible");
+      overBubble = false;
+      syncHitTest();
+      if (tempState === "reminder" || tempState === "message") {
+        tempState = "";
+        applyVisualState();
+      }
+      setTimeout(() => {
+        if (!bubble.classList.contains("visible")) {
+          bubble.classList.add("hidden");
+          if (overBubble) {
+            overBubble = false;
+            syncHitTest();
+          }
+        }
+      }, 200);
+    }
+
+    function scheduleBubbleAutoHide(delayMs) {
+      if (bubbleTimer) clearTimeout(bubbleTimer);
+      bubbleTimer = setTimeout(() => {
+        if (overBubble && bubble.classList.contains("visible")) {
+          scheduleBubbleAutoHide(1500);
+          return;
+        }
+        hideBubble();
+      }, delayMs);
+    }
+
+    function showBubble(opts) {
+      if (bubbleTimer) clearTimeout(bubbleTimer);
+      currentThreadId = opts.threadId || "";
+      bubble.className = "bubble kind-" + (opts.kind || "pat") + (currentThreadId ? " clickable" : "");
+      bubbleTag.className = "bubble-tag tag-" + (opts.kind || "pat");
+      bubbleTag.textContent = opts.tag || "灵宠";
+      bubbleTitle.textContent = opts.title || "";
+      bubbleTitle.style.display = opts.title ? "block" : "none";
+      bubbleBody.textContent = opts.body || "";
+      bubbleActions.style.display = opts.showActions ? "flex" : "none";
+      btnOpen.style.display = currentThreadId ? "inline-block" : "none";
+
+      void bubble.offsetWidth;
+      bubble.classList.add("visible");
+
+      if (opts.durationMs > 0) {
+        scheduleBubbleAutoHide(opts.durationMs);
+      }
+    }
+
+    // Hover tracking for click-through outside interactive regions
+    petWrap.addEventListener("mouseenter", () => { overPet = true; syncHitTest(); });
+    petWrap.addEventListener("mouseleave", () => { overPet = false; syncHitTest(); });
+    bubble.addEventListener("mouseenter", () => { overBubble = true; syncHitTest(); });
+    bubble.addEventListener("mouseleave", () => { overBubble = false; syncHitTest(); });
+    statusPill.addEventListener("mouseenter", () => { overPill = true; syncHitTest(); });
+    statusPill.addEventListener("mouseleave", () => { overPill = false; syncHitTest(); });
+
+    // Dragging & Click / Double-Click / Right-Click
+    petWrap.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      downX = e.screenX;
+      downY = e.screenY;
+      dragMoved = false;
+      if (!locked) {
+        dragging = true;
+        window.petBridge && window.petBridge.dragStart(e.screenX, e.screenY);
+      }
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) {
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const nowOverPet = Boolean(el && el.closest("#petWrap"));
+        const nowOverBubble = Boolean(el && el.closest("#bubble.visible"));
+        const nowOverPill = Boolean(el && el.closest("#statusPill:not(.hidden)"));
+        if (nowOverPet !== overPet || nowOverBubble !== overBubble || nowOverPill !== overPill) {
+          overPet = nowOverPet;
+          overBubble = nowOverBubble;
+          overPill = nowOverPill;
+          syncHitTest();
+        }
+        return;
+      }
+      if (Math.abs(e.screenX - downX) > 4 || Math.abs(e.screenY - downY) > 4) {
+        dragMoved = true;
+      }
+      if (dragMoved) {
+        window.petBridge && window.petBridge.dragMove(e.screenX, e.screenY);
+      }
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      window.petBridge && window.petBridge.dragEnd();
+      syncHitTest();
+    });
+
+    window.addEventListener("blur", () => {
+      if (dragging) {
+        dragging = false;
+        window.petBridge && window.petBridge.dragEnd();
+      }
+      overPet = false;
+      overBubble = false;
+      overPill = false;
+      syncHitTest();
+    });
+
+    window.__petResetHover = () => {
+      if (!dragging) {
+        overPet = false;
+        overBubble = false;
+        overPill = false;
+        syncHitTest(true);
+      }
+    };
+
+    window.__petRecheckPoint = (clientX, clientY) => {
+      if (dragging) return;
+      const el = document.elementFromPoint(clientX, clientY);
+      overPet = Boolean(el && el.closest("#petWrap"));
+      overBubble = Boolean(el && el.closest("#bubble.visible"));
+      overPill = Boolean(el && el.closest("#statusPill:not(.hidden)"));
+      syncHitTest(true);
+    };
+
+    petWrap.addEventListener("click", (e) => {
+      if (dragMoved) return;
+      e.stopPropagation();
+      spawnHearts("💛");
+      setTempState("happy", 1400);
+      if (bubble.classList.contains("hidden")) {
+        const line = PAT_LINES[Math.floor(Math.random() * PAT_LINES.length)];
+        showBubble({
+          kind: "pat",
+          tag: "灵宠互动",
+          title: "",
+          body: line,
+          durationMs: 3600,
+          showActions: false
+        });
+      }
+    });
+
+    petWrap.addEventListener("dblclick", (e) => {
+      if (dragMoved) return;
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("openMain");
+    });
+
+    petWrap.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("contextMenu");
+    });
+
+    bubbleClose.addEventListener("click", (e) => {
+      e.stopPropagation();
+      hideBubble();
+    });
+
+    btnAck.addEventListener("click", (e) => {
+      e.stopPropagation();
+      spawnHearts("✨");
+      hideBubble();
+      setTempState("happy", 1100);
+    });
+
+    btnOpen.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const tid = currentThreadId;
+      hideBubble();
+      window.petBridge && window.petBridge.action("openThread", { threadId: tid });
+    });
+
+    bubble.addEventListener("click", () => {
+      if (!currentThreadId) return;
+      const tid = currentThreadId;
+      hideBubble();
+      window.petBridge && window.petBridge.action("openThread", { threadId: tid });
+    });
+
+    statusPill.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.petBridge && window.petBridge.action("openSubagents");
+    });
+
+    // External API called from Electron main process
+    window.__petApplyConfig = (cfg) => {
+      const charId = Object.prototype.hasOwnProperty.call(CHARACTER_SVGS, cfg.character)
+        ? cfg.character
+        : "cyber-cat";
+      if (charId !== currentChar) {
+        currentChar = charId;
+        svgMount.innerHTML = CHARACTER_SVGS[charId];
+      }
+      document.documentElement.style.setProperty("--pet-stage", (cfg.stagePx || 106) + "px");
+      document.documentElement.style.setProperty("--pet-opacity", String(cfg.opacity ?? 1));
+      document.body.setAttribute("data-light", cfg.isLight ? "true" : "false");
+      locked = Boolean(cfg.locked);
+      showTaskStatus = cfg.showTaskStatus !== false;
+      petWrap.classList.toggle("locked", locked);
+      applyVisualState();
+    };
+
+    window.__petSyncRuntime = (nextRuntime) => {
+      runtime = { ...runtime, ...nextRuntime };
+      applyVisualState();
+    };
+
+    window.__petTriggerEffect = (payload) => {
+      if (!payload) return;
+      if (payload.type === "reminder") {
+        spawnHearts("🔔");
+        setTempState("reminder", 15000);
+        showBubble({
+          kind: "reminder",
+          tag: payload.mode === "subagent" ? "⏰ 定时任务完成" : "⏰ 到点提醒",
+          title: payload.title || "日程提醒",
+          body: payload.content || "",
+          threadId: payload.threadId || "",
+          showActions: true,
+          durationMs: 16000
+        });
+      } else if (payload.type === "message") {
+        spawnHearts("💬");
+        setTempState("message", 2400);
+        showBubble({
+          kind: "message",
+          tag: payload.isGroup ? "微信群消息" : "微信新消息",
+          title: payload.peerLabel || "微信联系人",
+          body: payload.preview || "[新消息]",
+          threadId: payload.threadId || "",
+          showActions: false,
+          durationMs: 7500
+        });
+      } else if (payload.type === "happy") {
+        spawnHearts("💛");
+        setTempState("happy", 1600);
+      } else if (payload.type === "working") {
+        setTempState("working", 4000);
+      }
+    };
+  </script>
+</body>
+</html>`;
+
+export class DesktopPetManager {
+  private win: BrowserWindow | null = null;
+  private readyPromise: Promise<boolean> | null = null;
+  private destroyed = false;
+  private config: DesktopPetConfig;
+  private uiSkin: UiSkinId = "obsidian";
+  private runtime: DesktopPetRuntimeStatus = {
+    inFlightCount: 0,
+    subagentCount: 0,
+    latestStep: "",
+    sleeping: false,
+    online: false,
+  };
+  private dragAnchor: { startScreenX: number; startScreenY: number; winX: number; winY: number } | null = null;
+
+  private readonly loadPosition: () => DesktopPetPosition | null;
+  private readonly savePosition: (pos: DesktopPetPosition) => void;
+  private readonly onOpenMain: () => void;
+  private readonly onOpenThread: (threadId: string) => void;
+  private readonly onOpenSubagents: () => void;
+  private readonly onPatchConfig: (patch: Partial<DesktopPetConfig>) => void;
+
+  private readonly handleSetHit = (event: Electron.IpcMainEvent, interactive: boolean) => {
+    if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
+    try {
+      if (interactive) {
+        this.win.setIgnoreMouseEvents(false);
+      } else {
+        this.win.setIgnoreMouseEvents(true, { forward: true });
+      }
+    } catch {
+      // ignore destroyed race
+    }
+  };
+
+  private readonly handleDragStart = (event: Electron.IpcMainEvent, sx: number, sy: number) => {
+    if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
+    if (this.config.locked) return;
+    const [winX, winY] = this.win.getPosition();
+    let startScreenX = sx;
+    let startScreenY = sy;
+    try {
+      const pt = screen.getCursorScreenPoint();
+      startScreenX = pt.x;
+      startScreenY = pt.y;
+    } catch {
+      // fallback to renderer screenX/Y
+    }
+    this.dragAnchor = { startScreenX, startScreenY, winX, winY };
+  };
+
+  private readonly handleDragMove = (event: Electron.IpcMainEvent, sx: number, sy: number) => {
+    if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
+    if (!this.dragAnchor || this.config.locked) return;
+    let curX = sx;
+    let curY = sy;
+    try {
+      const pt = screen.getCursorScreenPoint();
+      curX = pt.x;
+      curY = pt.y;
+    } catch {
+      // fallback to renderer screenX/Y
+    }
+    const nextX = Math.round(this.dragAnchor.winX + (curX - this.dragAnchor.startScreenX));
+    const nextY = Math.round(this.dragAnchor.winY + (curY - this.dragAnchor.startScreenY));
+    const clamped = this.clampToVisibleDisplay(nextX, nextY, this.getWindowDims());
+    this.win.setPosition(clamped.x, clamped.y, false);
+  };
+
+  private readonly handleDragEnd = (event: Electron.IpcMainEvent) => {
+    if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
+    if (!this.dragAnchor) return;
+    this.dragAnchor = null;
+    const [x, y] = this.win.getPosition();
+    this.savePosition({ x, y });
+  };
+
+  private readonly handleAction = (
+    event: Electron.IpcMainEvent,
+    kind: string,
+    payload?: unknown
+  ) => {
+    if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
+    if (kind === "openMain") {
+      this.onOpenMain();
+    } else if (kind === "openSubagents") {
+      this.onOpenSubagents();
+    } else if (kind === "openThread") {
+      const tid =
+        payload && typeof payload === "object" && "threadId" in payload
+          ? String((payload as { threadId?: unknown }).threadId || "").trim()
+          : "";
+      if (tid) {
+        this.onOpenThread(tid);
+      } else {
+        this.onOpenMain();
+      }
+    } else if (kind === "contextMenu") {
+      this.popupContextMenu();
+    }
+  };
+
+  constructor(opts: {
+    initialConfig: DesktopPetConfig;
+    initialSkin?: UiSkinId;
+    loadPosition: () => DesktopPetPosition | null;
+    savePosition: (pos: DesktopPetPosition) => void;
+    onOpenMain: () => void;
+    onOpenThread: (threadId: string) => void;
+    onOpenSubagents: () => void;
+    onPatchConfig: (patch: Partial<DesktopPetConfig>) => void;
+  }) {
+    this.config = { ...opts.initialConfig };
+    this.uiSkin = opts.initialSkin || "obsidian";
+    this.loadPosition = opts.loadPosition;
+    this.savePosition = opts.savePosition;
+    this.onOpenMain = opts.onOpenMain;
+    this.onOpenThread = opts.onOpenThread;
+    this.onOpenSubagents = opts.onOpenSubagents;
+    this.onPatchConfig = opts.onPatchConfig;
+
+    ipcMain.on("studio-pet:setHit", this.handleSetHit);
+    ipcMain.on("studio-pet:dragStart", this.handleDragStart);
+    ipcMain.on("studio-pet:dragMove", this.handleDragMove);
+    ipcMain.on("studio-pet:dragEnd", this.handleDragEnd);
+    ipcMain.on("studio-pet:action", this.handleAction);
+  }
+
+  private getWindowDims(): { width: number; height: number; stagePx: number } {
+    return SIZE_DIMS[this.config.size] || SIZE_DIMS.md;
+  }
+
+  private getDefaultPosition(dims: { width: number; height: number }): DesktopPetPosition {
+    const area = screen.getPrimaryDisplay().workArea;
+    return {
+      x: Math.round(area.x + area.width - dims.width - 18),
+      y: Math.round(area.y + area.height - dims.height - 18),
+    };
+  }
+
+  private clampToVisibleDisplay(
+    x: number,
+    y: number,
+    dims: { width: number; height: number }
+  ): DesktopPetPosition {
+    try {
+      const display =
+        screen.getDisplayMatching({
+          x: Math.round(x),
+          y: Math.round(y),
+          width: dims.width,
+          height: dims.height,
+        }) || screen.getPrimaryDisplay();
+      const area = display.workArea;
+      const minX = area.x - Math.round(dims.width * 0.25);
+      const maxX = area.x + area.width - Math.round(dims.width * 0.75);
+      const minY = area.y;
+      const maxY = area.y + area.height - dims.height + 6;
+      return {
+        x: Math.max(minX, Math.min(maxX, Math.round(x))),
+        y: Math.max(minY, Math.min(maxY, Math.round(y))),
+      };
+    } catch {
+      return this.getDefaultPosition(dims);
+    }
+  }
+
+  clampPositionOnDisplayChange(): void {
+    if (!this.win || this.win.isDestroyed()) return;
+    const dims = this.getWindowDims();
+    const [x, y] = this.win.getPosition();
+    const clamped = this.clampToVisibleDisplay(x, y, dims);
+    if (clamped.x !== x || clamped.y !== y) {
+      this.win.setPosition(clamped.x, clamped.y, false);
+      this.savePosition(clamped);
+    }
+  }
+
+  async resetPosition(): Promise<void> {
+    const dims = this.getWindowDims();
+    let area = screen.getPrimaryDisplay().workArea;
+    try {
+      const cursor = screen.getCursorScreenPoint();
+      area = (screen.getDisplayNearestPoint(cursor) || screen.getPrimaryDisplay()).workArea;
+    } catch {
+      // fallback primary
+    }
+    const pos: DesktopPetPosition = {
+      x: Math.round(area.x + area.width - dims.width - 18),
+      y: Math.round(area.y + area.height - dims.height - 18),
+    };
+    this.savePosition(pos);
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.setPosition(pos.x, pos.y, true);
+    }
+  }
+
+  private ensureWindow(): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false);
+    if (this.win && !this.win.isDestroyed() && this.readyPromise) {
+      return this.readyPromise;
+    }
+
+    const dims = this.getWindowDims();
+    const saved = this.loadPosition();
+    const initialPos = saved
+      ? this.clampToVisibleDisplay(saved.x, saved.y, dims)
+      : this.getDefaultPosition(dims);
+
+    const win = new BrowserWindow({
+      x: initialPos.x,
+      y: initialPos.y,
+      width: dims.width,
+      height: dims.height,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      show: false,
+      type: process.platform === "darwin" ? "panel" : undefined,
+      webPreferences: {
+        preload: PET_PRELOAD_PATH,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    if (process.platform === "darwin") {
+      win.setAlwaysOnTop(true, "pop-up-menu", 1);
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } else {
+      win.setAlwaysOnTop(true, "floating");
+    }
+
+    // Default to click-through until cursor enters pet or speech bubble
+    win.setIgnoreMouseEvents(true, { forward: true });
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    win.webContents.on("will-navigate", (e) => e.preventDefault());
+
+    win.on("closed", () => {
+      if (this.win === win) {
+        this.win = null;
+        this.readyPromise = null;
+      }
+    });
+
+    this.win = win;
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(PET_HTML)}`;
+    this.readyPromise = win
+      .loadURL(dataUrl)
+      .then(() => true)
+      .catch(() => {
+        if (this.win === win) {
+          this.readyPromise = null;
+        }
+        return false;
+      });
+    return this.readyPromise;
+  }
+
+  private popupContextMenu(): void {
+    if (!this.win || this.win.isDestroyed()) return;
+    const setChar = (character: DesktopPetCharacterId) => this.onPatchConfig({ character });
+    const setSize = (size: DesktopPetSize) => this.onPatchConfig({ size });
+
+    const menu = Menu.buildFromTemplate([
+      {
+        label: "打开 WeChat Agent Studio",
+        click: () => this.onOpenMain(),
+      },
+      {
+        label: "打开后台任务监视器",
+        click: () => this.onOpenSubagents(),
+      },
+      { type: "separator" },
+      {
+        label: "切换灵宠形象",
+        submenu: [
+          {
+            label: "赛博黑猫 (Cyber Cat)",
+            type: "radio",
+            checked: this.config.character === "cyber-cat",
+            click: () => setChar("cyber-cat"),
+          },
+          {
+            label: "糯米团子 (Mochi Spirit)",
+            type: "radio",
+            checked: this.config.character === "mochi-spirit",
+            click: () => setChar("mochi-spirit"),
+          },
+          {
+            label: "极光小狐 (Aurora Fox)",
+            type: "radio",
+            checked: this.config.character === "aurora-fox",
+            click: () => setChar("aurora-fox"),
+          },
+        ],
+      },
+      {
+        label: "体型尺寸",
+        submenu: [
+          {
+            label: "小巧",
+            type: "radio",
+            checked: this.config.size === "sm",
+            click: () => setSize("sm"),
+          },
+          {
+            label: "标准",
+            type: "radio",
+            checked: this.config.size === "md",
+            click: () => setSize("md"),
+          },
+          {
+            label: "醒目",
+            type: "radio",
+            checked: this.config.size === "lg",
+            click: () => setSize("lg"),
+          },
+        ],
+      },
+      {
+        label: "预览到点提醒摇铃动效",
+        click: () => {
+          void this.notifyReminder({
+            title: "提醒动效预览",
+            content: "定时提醒或主动日程到点时，我就会在这里摇响小金铃提醒你啦！",
+            mode: "remind",
+          });
+        },
+      },
+      {
+        label: "锁定当前位置",
+        type: "checkbox",
+        checked: Boolean(this.config.locked),
+        click: () => this.onPatchConfig({ locked: !this.config.locked }),
+      },
+      {
+        label: "归位到屏幕右下角",
+        click: () => void this.resetPosition(),
+      },
+      { type: "separator" },
+      {
+        label: "隐藏桌面灵宠",
+        click: () => this.onPatchConfig({ enabled: false }),
+      },
+    ]);
+
+    menu.once("menu-will-close", () => {
+      if (!this.win || this.win.isDestroyed()) return;
+      try {
+        const pt = screen.getCursorScreenPoint();
+        const b = this.win.getBounds();
+        const inside =
+          pt.x >= b.x && pt.x < b.x + b.width && pt.y >= b.y && pt.y < b.y + b.height;
+        if (inside) {
+          const relX = pt.x - b.x;
+          const relY = pt.y - b.y;
+          void this.win.webContents
+            .executeJavaScript(
+              `window.__petRecheckPoint && window.__petRecheckPoint(${relX}, ${relY});`,
+              true
+            )
+            .catch(() => {});
+          return;
+        }
+      } catch {
+        // fallback to click-through reset
+      }
+      this.win.setIgnoreMouseEvents(true, { forward: true });
+      void this.win.webContents
+        .executeJavaScript(`window.__petResetHover && window.__petResetHover();`, true)
+        .catch(() => {});
+    });
+    menu.popup({ window: this.win });
+  }
+
+  async syncConfig(nextConfig: DesktopPetConfig, skin?: UiSkinId): Promise<void> {
+    if (this.destroyed) return;
+    this.config = { ...nextConfig };
+    if (skin) this.uiSkin = skin;
+
+    if (!this.config.enabled) {
+      if (this.win && !this.win.isDestroyed() && this.win.isVisible()) {
+        this.win.hide();
+      }
+      return;
+    }
+
+    const ok = await this.ensureWindow();
+    if (!ok || this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) {
+      if (!this.config.enabled && this.win && !this.win.isDestroyed() && this.win.isVisible()) {
+        this.win.hide();
+      }
+      return;
+    }
+
+    const dims = this.getWindowDims();
+    const curBounds = this.win.getBounds();
+    if (curBounds.width !== dims.width || curBounds.height !== dims.height) {
+      // Anchor bottom-center when resizing (including if size changed while pet was hidden)
+      const anchoredX = curBounds.x + Math.round((curBounds.width - dims.width) / 2);
+      const anchoredY = curBounds.y + (curBounds.height - dims.height);
+      const clamped = this.clampToVisibleDisplay(anchoredX, anchoredY, dims);
+      this.win.setBounds(
+        { x: clamped.x, y: clamped.y, width: dims.width, height: dims.height },
+        false
+      );
+      this.savePosition(clamped);
+    }
+
+    const isLight = this.uiSkin === "mist" || this.uiSkin === "latte";
+    const renderCfg = {
+      character: this.config.character,
+      stagePx: dims.stagePx,
+      opacity: this.config.opacity,
+      locked: this.config.locked,
+      showTaskStatus: this.config.showTaskStatus,
+      isLight,
+    };
+
+    try {
+      await this.win.webContents.executeJavaScript(
+        `window.__petApplyConfig && window.__petApplyConfig(${JSON.stringify(renderCfg)});` +
+          `window.__petSyncRuntime && window.__petSyncRuntime(${JSON.stringify(this.runtime)});`,
+        true
+      );
+      if (this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) {
+        return;
+      }
+      if (!this.win.isVisible()) {
+        this.win.showInactive();
+        if (process.platform === "darwin") {
+          this.win.setAlwaysOnTop(true, "pop-up-menu", 1);
+        }
+      }
+    } catch {
+      // ignore transient webContents race
+    }
+  }
+
+  async syncRuntime(status: Partial<DesktopPetRuntimeStatus>): Promise<void> {
+    this.runtime = { ...this.runtime, ...status };
+    if (this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) return;
+    try {
+      await this.win.webContents.executeJavaScript(
+        `window.__petSyncRuntime && window.__petSyncRuntime(${JSON.stringify(this.runtime)});`,
+        true
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async notifyIncomingMessage(payload: IncomingNotificationPayload): Promise<void> {
+    if (this.destroyed || !this.config.enabled || this.config.notifyIncoming === false) return;
+    const ok = await this.ensureWindow();
+    if (!ok || this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) return;
+    try {
+      const data = {
+        type: "message",
+        threadId: payload.threadId,
+        peerLabel: payload.peerLabel || "微信新消息",
+        preview: (payload.preview || "[新消息]").slice(0, 120),
+        isGroup: Boolean(payload.isGroup),
+      };
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify(data)});`,
+        true
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async notifyReminder(payload: DesktopPetReminderPayload): Promise<void> {
+    if (this.destroyed || !this.config.enabled || this.config.notifyReminders === false) return;
+    const ok = await this.ensureWindow();
+    if (!ok || this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) return;
+    try {
+      const data = {
+        type: "reminder",
+        title: (payload.title || "日程提醒").slice(0, 60),
+        content: (payload.content || "").slice(0, 160),
+        threadId: payload.threadId || "",
+        targetLabel: payload.targetLabel || "",
+        mode: payload.mode || "remind",
+      };
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify(data)});`,
+        true
+      );
+      if (this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) {
+        return;
+      }
+      if (!this.win.isVisible()) {
+        this.win.showInactive();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async triggerTestEffect(
+    effect: "reminder" | "message" | "happy" | "working" = "reminder"
+  ): Promise<void> {
+    if (this.destroyed) return;
+    if (!this.config.enabled) {
+      this.config.enabled = true;
+      this.onPatchConfig({ enabled: true });
+    }
+    await this.syncConfig(this.config, this.uiSkin);
+    if (!this.win || this.win.isDestroyed()) return;
+
+    if (effect === "reminder") {
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({
+          type: "reminder",
+          title: "提醒摇铃动效预览",
+          content: "到点提醒与贴心日程触发时，灵宠会在桌面摇响金铃并弹出快捷跳转卡片～",
+          mode: "remind",
+        })});`,
+        true
+      );
+    } else if (effect === "message") {
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({
+          type: "message",
+          peerLabel: "微信好友",
+          preview: "收到新消息时我会弹跳冒气泡，点击直达聊天窗口！",
+          isGroup: false,
+        })});`,
+        true
+      );
+    } else {
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({
+          type: effect,
+        })});`,
+        true
+      );
+    }
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    ipcMain.removeListener("studio-pet:setHit", this.handleSetHit);
+    ipcMain.removeListener("studio-pet:dragStart", this.handleDragStart);
+    ipcMain.removeListener("studio-pet:dragMove", this.handleDragMove);
+    ipcMain.removeListener("studio-pet:dragEnd", this.handleDragEnd);
+    ipcMain.removeListener("studio-pet:action", this.handleAction);
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.destroy();
+    }
+    this.win = null;
+    this.readyPromise = null;
+  }
+}

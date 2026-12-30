@@ -406,7 +406,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                   className="studio-card overflow-hidden flex flex-col group hover:border-strong transition-all"
                 >
                   {/* Thumbnail Stage with Hover-Reveal Action Dock */}
-                  <div className="aspect-square bg-surface-2/55 group-hover:sticker-stage border-b border-hairline flex items-center justify-center p-4 relative overflow-hidden">
+                  <div className="aspect-square bg-surface-2/55 group-hover-sticker-stage border-b border-hairline flex items-center justify-center p-4 relative overflow-hidden">
                     {sticker.previewDataUrl ? (
                       <img
                         src={sticker.previewDataUrl}

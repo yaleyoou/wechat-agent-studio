@@ -586,6 +586,26 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const skipAutoScrollRef = useRef(false);
   const isNearBottomRef = useRef(true);
   const hasLoadedOlderRef = useRef(false);
+  const loadReqIdRef = useRef(0);
+  const prevSelectedThreadRef = useRef<string | null>(null);
+  const threadDraftsRef = useRef<
+    Map<
+      string,
+      {
+        text: string;
+        quote: {
+          messageId: string;
+          serverId?: string | null;
+          senderName: string;
+          preview: string;
+        } | null;
+      }
+    >
+  >(new Map());
+  const composerTextRef = useRef(composerText);
+  composerTextRef.current = composerText;
+  const replyQuoteRef = useRef(replyQuote);
+  replyQuoteRef.current = replyQuote;
   const selectedThreadIdRef = useRef<string | null>(null);
   selectedThreadIdRef.current = selectedThreadId;
 
@@ -1175,6 +1195,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         setNextCursor(null);
         return;
       }
+      const reqId = !silent ? ++loadReqIdRef.current : loadReqIdRef.current;
       if (!silent) {
         setLoadingMessages(true);
         hasLoadedOlderRef.current = false;
@@ -1182,6 +1203,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       try {
         const page = await window.studio.listMessagesPage(threadId, { limit: 60 });
         if (selectedThreadIdRef.current !== threadId) return;
+        if (loadReqIdRef.current !== reqId) return;
         const freshItems = Array.isArray(page?.items) ? page.items : [];
         if (silent) {
           setMessages((prev) => {
@@ -1198,11 +1220,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           setNextCursor(page?.nextCursor ?? null);
         }
       } catch (err) {
-        if (!silent) {
+        if (!silent && selectedThreadIdRef.current === threadId) {
           onNotify("error", `拉取消息失败：${err instanceof Error ? err.message : String(err)}`);
         }
       } finally {
-        if (!silent) setLoadingMessages(false);
+        if (!silent && loadReqIdRef.current === reqId && selectedThreadIdRef.current === threadId) {
+          setLoadingMessages(false);
+        }
       }
     },
     [onNotify],
@@ -1224,6 +1248,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       if (selectedThreadIdRef.current !== threadId) return;
       const olderItems = Array.isArray(page?.items) ? page.items : [];
       hasLoadedOlderRef.current = true;
+      isNearBottomRef.current = false;
       skipAutoScrollRef.current = true;
       setMessages((prev) => {
         const map = new Map<string, WeChatMessage>();
@@ -1233,17 +1258,27 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       });
       setNextCursor(page?.nextCursor ?? null);
       requestAnimationFrame(() => {
-        skipAutoScrollRef.current = false;
+        if (selectedThreadIdRef.current !== threadId) {
+          skipAutoScrollRef.current = false;
+          return;
+        }
         const el = timelineContainerRef.current;
         if (el) {
           const delta = el.scrollHeight - prevScrollHeight;
           el.scrollTop = prevScrollTop + Math.max(0, delta);
         }
+        requestAnimationFrame(() => {
+          skipAutoScrollRef.current = false;
+        });
       });
     } catch (err) {
-      onNotify("error", `加载更早消息失败：${err instanceof Error ? err.message : String(err)}`);
+      if (selectedThreadIdRef.current === threadId) {
+        onNotify("error", `加载更早消息失败：${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
-      setLoadingMoreMessages(false);
+      if (selectedThreadIdRef.current === threadId) {
+        setLoadingMoreMessages(false);
+      }
     }
   };
 
@@ -1589,6 +1624,23 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   };
 
   useEffect(() => {
+    const prevId = prevSelectedThreadRef.current;
+    if (prevId && prevId !== selectedThreadId) {
+      const prevText = composerTextRef.current;
+      const prevQuote = replyQuoteRef.current;
+      if (prevText.trim() || prevQuote) {
+        threadDraftsRef.current.set(prevId, { text: prevText, quote: prevQuote });
+      } else {
+        threadDraftsRef.current.delete(prevId);
+      }
+    }
+    if (prevId !== selectedThreadId) {
+      const savedDraft = selectedThreadId ? threadDraftsRef.current.get(selectedThreadId) : undefined;
+      setComposerText(savedDraft?.text || "");
+      setReplyQuote(savedDraft?.quote || null);
+      prevSelectedThreadRef.current = selectedThreadId;
+    }
+
     setAiPreview(null);
     setNextCursor(null);
     setStickerPickerOpen(false);
@@ -1597,12 +1649,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setOverrideMenu(null);
     setChatContextMenu(null);
     setPendingPasteImage(null);
-    setReplyQuote(null);
     setThreadSearchOpen(false);
     setThreadSearchQuery("");
     setThreadSearchFilterOnly(false);
     setActiveMatchIdx(0);
+    setLoadingMoreMessages(false);
     hasLoadedOlderRef.current = false;
+    skipAutoScrollRef.current = false;
     isNearBottomRef.current = true;
     messageRefs.current = {};
     setMessages([]);
@@ -1691,7 +1744,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
     if (!isVisible || !selectedThreadId || messages.length === 0) return;
     if (skipAutoScrollRef.current) {
-      skipAutoScrollRef.current = false;
       return;
     }
     const isThreadSwitch = lastScrolledThreadRef.current !== selectedThreadId;
@@ -1715,7 +1767,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   // Keep pinned to bottom when async image previews / file cards expand while viewing latest messages
   useEffect(() => {
-    if (!isVisible || !selectedThreadId || messages.length === 0) return;
+    if (!isVisible || !selectedThreadId || messages.length === 0 || chatHistoryModal) return;
     if (skipAutoScrollRef.current || !isNearBottomRef.current) return;
     if (threadSearchOpen && threadSearchQuery.trim()) return;
     scrollTimelineToBottom(false);
@@ -1725,6 +1777,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     messages.length,
     mediaPreviews,
     fileInfos,
+    chatHistoryModal,
     threadSearchOpen,
     threadSearchQuery,
     scrollTimelineToBottom,
@@ -1893,6 +1946,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       onNotify("warn", "浏览器预览模式无法真实发送微信消息");
       return;
     }
+    const targetThreadId = selectedChat.id;
     setSending(true);
     try {
       const quotePayload = replyQuote
@@ -1901,12 +1955,15 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             ...(replyQuote.serverId ? { serverId: replyQuote.serverId } : {}),
           }
         : undefined;
-      const res = await window.studio.sendText(selectedChat.id, text, quotePayload);
+      const res = await window.studio.sendText(targetThreadId, text, quotePayload);
       if (res.ok) {
-        if (overrideText === undefined) setComposerText("");
-        setReplyQuote(null);
-        setAiPreview(null);
-        await loadMessages(selectedChat.id, true);
+        threadDraftsRef.current.delete(targetThreadId);
+        if (selectedThreadIdRef.current === targetThreadId) {
+          if (overrideText === undefined) setComposerText("");
+          setReplyQuote(null);
+          setAiPreview(null);
+          await loadMessages(targetThreadId, true);
+        }
       } else {
         onNotify("error", "消息发送失败");
       }
@@ -2144,20 +2201,25 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       onNotify("warn", "浏览器预览模式无法调用本地 Harness");
       return;
     }
+    const targetThreadId = selectedChat.id;
     setGenerating(true);
     try {
       const promptHint = composerText.trim() || undefined;
-      const res = await window.studio.generateReplyOnce(selectedChat.id, promptHint);
+      const res = await window.studio.generateReplyOnce(targetThreadId, promptHint);
       if (!res.ok) {
         onNotify("error", res.error || "AI 回复生成失败");
       } else {
         if (res.reply && res.reply.trim()) {
-          setAiPreview({ source: "reply", text: res.reply.trim() });
+          if (selectedThreadIdRef.current === targetThreadId) {
+            setAiPreview({ source: "reply", text: res.reply.trim() });
+          }
           onNotify("success", agentConfig.dryRun ? "已生成演练回复（未真实发送）" : "AI 已完成回复生成");
         } else {
           onNotify("info", "AI 判断本轮无需回复（NO_REPLY）");
         }
-        await loadMessages(selectedChat.id, true);
+        if (selectedThreadIdRef.current === targetThreadId) {
+          await loadMessages(targetThreadId, true);
+        }
       }
     } catch (err) {
       onNotify("error", `调用 AI 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -2172,20 +2234,23 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       onNotify("warn", "浏览器预览模式无法触发主动聊天");
       return;
     }
+    const targetThreadId = selectedChat.id;
     setProactiveLoading(true);
     try {
-      const res = await window.studio.triggerProactiveNow(selectedChat.id, agentConfig.dryRun);
+      const res = await window.studio.triggerProactiveNow(targetThreadId, agentConfig.dryRun);
       if (!res.ok) {
         onNotify("error", res.error || "主动冒泡失败");
       } else {
-        if (res.preview) {
+        if (res.preview && selectedThreadIdRef.current === targetThreadId) {
           setAiPreview({ source: "proactive", text: res.preview });
         }
         onNotify(
           "success",
           agentConfig.dryRun ? "已演练生成一条主动消息" : "已触发主动冒泡",
         );
-        await loadMessages(selectedChat.id, true);
+        if (selectedThreadIdRef.current === targetThreadId) {
+          await loadMessages(targetThreadId, true);
+        }
       }
     } catch (err) {
       onNotify("error", `主动冒泡异常：${err instanceof Error ? err.message : String(err)}`);
@@ -2609,7 +2674,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   }`}
                 />
                 <h2
-                  className="text-[15.5px] font-semibold tracking-[-0.015em] text-primary truncate cursor-pointer hover:text-accent transition-colors"
+                  className="min-w-[72px] text-[15.5px] font-semibold tracking-[-0.015em] text-primary truncate cursor-pointer hover:text-accent transition-colors"
                   onDoubleClick={(e) =>
                     openRenameModal(
                       {
@@ -2973,7 +3038,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     const quoteText = msg.quote?.body || msg.quote?.text;
 
                     const senderLabel = outgoing
-                      ? activeAccount?.alias || "YxY"
+                      ? activeAccount?.alias || activeAccount?.ownUsername || "我"
                       : selectedChat.kind === "group"
                         ? msg.senderName || msg.senderId || "群成员"
                         : getDisplayName(selectedChat.id, msg.senderName || selectedChat.displayName);
@@ -3045,7 +3110,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                               }`}
                             >
                               {msg.quote && quoteText && (
-                                <div className="pl-3 py-1.5 border-l-2 border-[var(--accent)]/50 bg-black/[0.035] dark:bg-white/[0.04] rounded-r-lg text-[12.5px] text-muted leading-snug min-w-0">
+                                <div className="pl-3 py-1.5 border-l-2 border-accent/50 bubble-inset rounded-r-lg text-[12.5px] text-muted leading-snug min-w-0">
                                   {msg.quote.senderName && (
                                     <span className="font-medium text-secondary mr-1.5">
                                       {msg.quote.senderName}
@@ -3147,7 +3212,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                     </button>
                                   </div>
                                   {voiceState?.text && (
-                                    <div className="px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] text-[13px] text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+                                    <div className="px-3 py-2 rounded-xl bubble-inset text-[13px] text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
                                       {renderHighlightedText(voiceState.text, highlightQuery)}
                                     </div>
                                   )}
@@ -3181,14 +3246,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                           ? "已缓存 · 点击打开"
                                           : "点击下载并打开";
                                 return (
-                                  <div className="min-w-[236px] max-w-[304px] rounded-xl bg-black/[0.04] dark:bg-white/[0.05] border border-hairline overflow-hidden">
+                                  <div className="min-w-[236px] max-w-[304px] rounded-xl bubble-inset border border-hairline overflow-hidden">
                                     <button
                                       type="button"
                                       disabled={Boolean(busy)}
                                       onClick={() =>
                                         void handleFileAction(selectedChat.id, msg.id, "open")
                                       }
-                                      className="w-full p-3 flex items-center gap-3 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors disabled:opacity-70"
+                                      className="w-full p-3 flex items-center gap-3 text-left bubble-inset-hover transition-colors disabled:opacity-70"
                                       title={`点击打开 ${displayName}`}
                                     >
                                       <div
@@ -3222,14 +3287,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                       </div>
                                     </button>
 
-                                    <div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] border-t border-hairline bg-black/[0.02] dark:bg-white/[0.02] text-[12px]">
+                                    <div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] border-t border-hairline text-[12px]">
                                       <button
                                         type="button"
                                         disabled={Boolean(busy)}
                                         onClick={() =>
                                           void handleFileAction(selectedChat.id, msg.id, "open")
                                         }
-                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors disabled:opacity-50"
+                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
                                       >
                                         <ExternalLink className="w-3.5 h-3.5" />
                                         <span>打开</span>
@@ -3240,7 +3305,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                         onClick={() =>
                                           void handleFileAction(selectedChat.id, msg.id, "reveal")
                                         }
-                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors disabled:opacity-50"
+                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
                                         title="在访达中显示文件"
                                       >
                                         <FolderOpen className="w-3.5 h-3.5" />
@@ -3252,7 +3317,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                         onClick={() =>
                                           void handleFileAction(selectedChat.id, msg.id, "saveAs")
                                         }
-                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors disabled:opacity-50"
+                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
                                         title="另存为到指定位置"
                                       >
                                         <Download className="w-3.5 h-3.5" />
@@ -3286,9 +3351,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                       void window.studio?.openExternalUrl?.(msg.link.url);
                                     }
                                   }}
-                                  className={`p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1 ${
+                                  className={`p-3 rounded-xl bubble-inset space-y-1 ${
                                     msg.link.url
-                                      ? "cursor-pointer hover:bg-black/[0.06] dark:hover:bg-white/[0.07] transition-colors"
+                                      ? "cursor-pointer bubble-inset-hover transition-colors"
                                       : ""
                                   }`}
                                 >
@@ -3327,7 +3392,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => openChatHistoryModal(selectedChat.id, msg)}
-                                    className="w-full min-w-[260px] max-w-[420px] text-left rounded-xl bg-black/[0.04] dark:bg-white/[0.04] hover:bg-black/[0.07] dark:hover:bg-white/[0.07] border border-hairline overflow-hidden transition-colors"
+                                    className="w-full min-w-[260px] max-w-[420px] text-left rounded-xl bubble-inset bubble-inset-hover border border-hairline overflow-hidden transition-colors"
                                   >
                                     <div className="px-3.5 py-2.5 border-b border-hairline flex items-center justify-between gap-2">
                                       <div className="flex items-center gap-2 min-w-0">
@@ -3384,7 +3449,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                       )}
                                     </div>
 
-                                    <div className="px-3.5 py-2 border-t border-hairline bg-black/[0.02] dark:bg-white/[0.02] flex items-center justify-between text-[12px] text-accent font-medium">
+                                    <div className="px-3.5 py-2 border-t border-hairline flex items-center justify-between text-[12px] text-accent font-medium">
                                       <span>
                                         {imgCount > 0 ? "查看完整聊天记录与图片" : "查看完整聊天记录"}
                                       </span>
@@ -3570,7 +3635,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 style={{ boxShadow: "var(--shadow-card)" }}
               >
                 {replyQuote && (
-                  <div className="px-4 py-2 border-b border-hairline bg-[var(--accent-soft)]/60 flex items-center justify-between gap-2 animate-fade-up">
+                  <div className="px-4 py-2 border-b border-hairline bg-[var(--accent-soft)] flex items-center justify-between gap-2 animate-fade-up">
                     <div className="flex items-center gap-2 min-w-0 text-[12.5px]">
                       <CornerUpLeft className="w-3.5 h-3.5 text-accent shrink-0" />
                       <span className="font-medium text-secondary shrink-0">
@@ -4312,7 +4377,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               <div
                 key={`${depth}-${it.id}`}
                 className={`p-3.5 rounded-xl bg-surface-2/55 border border-hairline space-y-2 ${
-                  depth > 0 ? "ml-4 border-l-2 border-l-[var(--accent)]/40" : ""
+                  depth > 0 ? "ml-4 border-l-2 border-l-accent/40" : ""
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-[12px]">

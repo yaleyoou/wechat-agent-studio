@@ -160,7 +160,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
         onClick={() => setSelectedId(item.id)}
         className={`w-full text-left px-3 py-2.5 rounded-xl border transition-colors space-y-1.5 ${
           active
-            ? "bg-[var(--bg-active)] border-[var(--accent)]/40"
+            ? "bg-[var(--bg-active)] border-accent/40"
             : "bg-surface-2/40 border-hairline hover:bg-[var(--bg-hover)]"
         }`}
       >
@@ -203,13 +203,14 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[68] bg-black/60 backdrop-blur-sm flex items-center justify-center p-5 animate-fade-up"
-      onClick={onClose}
+      className="fixed inset-0 z-[68] bg-[var(--bg-backdrop)] backdrop-blur-sm flex items-center justify-center p-5 animate-fade-up"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         className="w-full max-w-[940px] h-[78vh] min-h-[500px] flex flex-col rounded-2xl bg-surface border border-strong overflow-hidden"
         style={{ boxShadow: "var(--shadow-modal)" }}
-        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3 shrink-0">
@@ -422,7 +423,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                     )}
 
                     {selected.resultPreview && (
-                      <div className="mt-3 p-3.5 rounded-xl bg-[var(--emerald-soft)]/50 border border-emerald-500/25 space-y-1.5">
+                      <div className="mt-3 p-3.5 rounded-xl bg-[var(--emerald-soft)] border border-emerald-500/25 space-y-1.5">
                         <div className="text-[12px] font-semibold text-emerald-tone">
                           已交付回复摘要
                         </div>
@@ -433,7 +434,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                     )}
 
                     {selected.error && selected.status === "failed" && (
-                      <div className="mt-3 p-3.5 rounded-xl bg-[var(--rose-soft)]/60 border border-rose-500/25 space-y-1.5">
+                      <div className="mt-3 p-3.5 rounded-xl bg-[var(--rose-soft)] border border-rose-500/25 space-y-1.5">
                         <div className="text-[12px] font-semibold text-rose-tone">错误详情</div>
                         <div className="text-[12.5px] font-mono text-rose-tone whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                           {selected.error}

@@ -88,6 +88,9 @@ export class HubManager implements IHubManager {
   private activeAccountId: string | null = null;
   private status: HubStatus;
   private lifecycleLock: Promise<unknown> = Promise.resolve();
+  private autoRestartTimer: NodeJS.Timeout | null = null;
+  private consecutiveCrashes = 0;
+  private healthySince = 0;
 
   constructor(storeOrOptions: AppStore | HubManagerOptions) {
     if (isStoreInstance(storeOrOptions)) {
@@ -453,11 +456,13 @@ export class HubManager implements IHubManager {
             pid: null,
             error: earlyExitError,
           });
+          this.scheduleEmbeddedAutoRestart();
         }
       }
     });
 
     // Feed owner token securely over stdin pipe, then close stdin.
+    child.stdin?.on("error", () => {});
     child.stdin?.write(`${ownerToken}\n`);
     child.stdin?.end();
 
@@ -535,6 +540,7 @@ export class HubManager implements IHubManager {
       // Account list or auto-reconnect may fail transiently; hub itself is healthy.
     }
 
+    this.healthySince = Date.now();
     this.onLog?.(
       "success",
       "内置微信 Hub 已就绪",
@@ -551,6 +557,42 @@ export class HubManager implements IHubManager {
       error: null,
       activeAccountId: this.activeAccountId,
     });
+  }
+
+  private scheduleEmbeddedAutoRestart(): void {
+    if (this.stopping || this.store.getHubConfig().mode !== "embedded") return;
+    if (this.autoRestartTimer) return;
+    const prevHealthySince = this.healthySince;
+    this.healthySince = 0;
+    if (prevHealthySince > 0 && Date.now() - prevHealthySince > 60_000) {
+      this.consecutiveCrashes = 0;
+    }
+    this.consecutiveCrashes += 1;
+    if (this.consecutiveCrashes > 4) {
+      this.onLog?.(
+        "error",
+        "内置微信 Hub 连续退出超过重试上限，已停止自动拉起",
+        "请点击左下角账号卡片手动重启内置引擎或检查端口占用"
+      );
+      return;
+    }
+    const delayMs = [2000, 5000, 12000, 25000][this.consecutiveCrashes - 1] || 15000;
+    this.onLog?.(
+      "info",
+      `将在 ${Math.round(delayMs / 1000)} 秒后自动恢复内置微信 Hub（第 ${this.consecutiveCrashes} 次）`
+    );
+    this.autoRestartTimer = setTimeout(() => {
+      this.autoRestartTimer = null;
+      if (this.stopping || this.store.getHubConfig().mode !== "embedded") return;
+      void this.start().catch((err) => {
+        this.onLog?.(
+          "warn",
+          "自动拉起内置微信 Hub 失败",
+          err instanceof Error ? err.message : String(err)
+        );
+      });
+    }, delayMs);
+    this.autoRestartTimer.unref?.();
   }
 
   private async startExternal(cfg: HubConfig): Promise<HubStatus> {
@@ -639,6 +681,12 @@ export class HubManager implements IHubManager {
   }
 
   private async stopInternal(): Promise<void> {
+    if (this.autoRestartTimer) {
+      clearTimeout(this.autoRestartTimer);
+      this.autoRestartTimer = null;
+    }
+    this.consecutiveCrashes = 0;
+    this.healthySince = 0;
     const cfg = this.store.getHubConfig();
     const url = this.urlForConfig(cfg);
     this.client = null;

@@ -124,8 +124,10 @@ export function randomInRange(
   fallbackMax: number
 ): number {
   const arr = Array.isArray(range) && range.length >= 2 ? range : [fallbackMin, fallbackMax];
-  const min = Math.max(0, Number(arr[0]) || fallbackMin);
-  const max = Math.max(min, Number(arr[1]) || fallbackMax);
+  const rawMin = Number(arr[0]);
+  const rawMax = Number(arr[1]);
+  const min = Math.max(0, Number.isFinite(rawMin) ? rawMin : fallbackMin);
+  const max = Math.max(min, Number.isFinite(rawMax) ? rawMax : fallbackMax);
   return min + Math.floor(Math.random() * (max - min + 1));
 }
 
@@ -206,8 +208,18 @@ export function execFileAsync(
     const timer = timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          child.kill("SIGTERM");
-          killTimer = setTimeout(() => child.kill("SIGKILL"), 3000);
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // ignore
+          }
+          killTimer = setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // ignore
+            }
+          }, 3000);
         }, timeoutMs)
       : null;
 
@@ -243,6 +255,7 @@ export function execFileAsync(
       resolve({ stdout, stderr });
     });
 
+    child.stdin.on("error", () => {});
     if (input !== null) {
       child.stdin.write(input);
     }
