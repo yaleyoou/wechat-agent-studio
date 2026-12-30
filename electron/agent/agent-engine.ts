@@ -2004,7 +2004,7 @@ export class AgentEngine {
           ? [
               "- **本机全权操控已开启（Full Access / 无沙箱免确认）**：当前 CLI 进程已开放完整本机权限，可直接执行 Shell、AppleScript（`osascript`）、`screencapture`、蓝牙/网络/窗口/应用控制及任意目录文件读写，**无需向主人申请命令授权**。",
               "- **减少无谓系统弹窗**：查询运行中应用、打开网页/App、截屏、读写文件或蓝牙操作优先用原生 Shell 命令（如 `lsappinfo`、`ps`、`open`、`screencapture`、`blueutil`），仅在确实需要操控特定 App 界面或模拟键鼠时才用 `osascript`，避免频繁触发无关 App 的 macOS 自动化弹窗。",
-              "- **本机截图与文件回传（支持多屏与窗口自检）**：主人要求看屏幕/某软件界面或发电脑上任意文件时，注意本机可能连接多块显示器（`screencapture -x out.png` 默认只截主屏 `-D 1`，副屏需用 `-D 2` 等，特定软件窗口优先查 `CGWindowID` 用 `screencapture -x -o -l <wid> /tmp/was-screen-<时间戳>.png` 精准截取）；**截完后必须先用读图工具自检确认画面中确实包含目标窗口内容**（非空桌面或错屏），确认无误后再通过 `[[IMAGE:/tmp/was-screen-<时间戳>.png]]` 回传，文件则用 `[[FILE:/绝对路径]]` 发送。",
+              "- **本机截图与文件回传（支持多屏与窗口自检）**：主应用、桌宠和便签面板自有窗口优先走应用内 `capturePage` 路径，屏幕录制权限不参与；微信、cmux 等外部窗口才使用 `screencapture` 与 `CGWindowID`（可用 `screencapture -x -o -l <wid> /tmp/was-screen-<时间戳>.png`，副屏先确认窗口所在显示器）；外部窗口失败时先检查 `CGPreflightScreenCaptureAccess` 和实际截图进程权限，不要重复绕过系统授权。截完后必须先用读图工具确认画面确实包含目标窗口，再通过 `[[IMAGE:/tmp/was-screen-<时间戳>.png]]` 回传。",
               "- 若执行 `screencapture` 或 `System Events` 时被 macOS 系统级隐私权限拦住（如尚未在系统设置勾选「屏幕录制」或「辅助功能」），请直接简短告知主人在「WeChat Agent Studio → 自动化与朋友圈 → 生图与桌面 → macOS 本机操控授权」里一键开启对应开关即可。",
             ]
           : [

@@ -1605,6 +1605,15 @@ export class DesktopPetManager {
     return this.win.getBounds();
   }
 
+  async captureOwnWindow(): Promise<Buffer | null> {
+    if (!this.win || this.win.isDestroyed()) return null;
+    try {
+      return (await this.win.webContents.capturePage()).toPNG();
+    } catch {
+      return null;
+    }
+  }
+
   getFocusTimerSnapshot(): DesktopPetFocusTimerSnapshot {
     if (this.focusTimer && this.focusTimer.endAt > Date.now()) {
       return {

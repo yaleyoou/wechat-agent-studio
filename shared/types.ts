@@ -70,6 +70,14 @@ export interface MacPermissionsStatus {
   appPath?: string;
 }
 
+export interface OwnWindowCaptureResult {
+  ok: boolean;
+  path?: string;
+  method?: "electron.capturePage";
+  screenRecordingRequired?: boolean;
+  error?: string;
+}
+
 export type HubMode = "embedded" | "external";
 
 export interface HubConfig {
@@ -447,6 +455,9 @@ export interface ScrapeDesktopWeChatResult {
   peerTurns?: number;
   pagesCaptured?: number;
   missingPermission?: "screen" | "accessibility";
+  captureProcess?: string;
+  capturePreflight?: boolean;
+  captureErrorCode?: "screen-recording-preflight" | "window-capture-failed" | "capture-process";
   error?: string;
 }
 
@@ -998,6 +1009,7 @@ export interface StudioApi {
     label?: string
   ) => Promise<{ ok: boolean; active: boolean; endAt?: number; label?: string }>;
   getPetFocusTimer: () => Promise<DesktopPetFocusTimerSnapshot>;
+  captureOwnWindow: (target?: "main" | "desktopPet" | "petBoard") => Promise<OwnWindowCaptureResult>;
   openPetBoard: (opts?: {
     tab?: PetBoardTab;
     pinned?: boolean;

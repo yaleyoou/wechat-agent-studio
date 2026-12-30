@@ -35,6 +35,7 @@ import {
   type HubConfig,
   type IncomingNotificationPayload,
   type MacPermissionsStatus,
+  type OwnWindowCaptureResult,
   type MessageFileActionResult,
   type MessageFileInfoResult,
   type PetBoardTab,
@@ -2073,7 +2074,7 @@ function registerIpcHandlers(): void {
         return {
           ok: false,
           missingPermission: "screen" as const,
-          error: "尚未授予 WeChat Agent Studio「屏幕录制」权限，请点击下方按钮开启后再试。",
+          error: `当前应用的屏幕录制状态为「${screenStatus}」。外部窗口截图由 /usr/sbin/screencapture 执行，需要在「隐私与安全性 → 屏幕录制」中勾选当前安装的 WeChat Agent Studio，并在授权后重启应用。桌宠、主窗口和便签面板使用应用内 capturePage，不依赖这项权限。`,
         };
       }
       const axGranted = systemPreferences.isTrustedAccessibilityClient(true);
@@ -2480,6 +2481,33 @@ function registerIpcHandlers(): void {
   ipcMain.handle("studio:getPetFocusTimer", async () => {
     return desktopPet?.getFocusTimerSnapshot() ?? { active: false };
   });
+
+  ipcMain.handle(
+    "studio:captureOwnWindow",
+    async (_e, target: "main" | "desktopPet" | "petBoard" = "main"): Promise<OwnWindowCaptureResult> => {
+      try {
+        const png =
+          target === "desktopPet"
+            ? await desktopPet?.captureOwnWindow()
+            : target === "petBoard"
+              ? await petBoard?.captureOwnWindow()
+              : mainWindow && !mainWindow.isDestroyed()
+                ? (await mainWindow.webContents.capturePage()).toPNG()
+                : null;
+        if (!png) return { ok: false, error: "目标自有窗口当前不可用" };
+        const outPath = path.join(os.tmpdir(), `was-own-window-${Date.now()}-${randomUUID().slice(0, 8)}.png`);
+        await fsp.writeFile(outPath, png);
+        return {
+          ok: true,
+          path: outPath,
+          method: "electron.capturePage",
+          screenRecordingRequired: false,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
 
   ipcMain.handle(
     "studio:openPetBoard",

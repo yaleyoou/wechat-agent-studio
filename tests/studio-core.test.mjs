@@ -40,6 +40,7 @@ import {
 import { MemoryManager, randomInRange, resolveThreadRole } from "../dist-electron/electron/agent/memory-manager.js";
 import { MemoManager, parseMemoDirectiveSpec } from "../dist-electron/electron/agent/memo-manager.js";
 import { resolvePetBoardTaskScope } from "../dist-electron/electron/agent/pet-board-scope.js";
+import { classifyCaptureFailure } from "../dist-electron/electron/agent/desktop-wechat-scraper.js";
 import { ASSISTANT_THREAD_ID } from "../dist-electron/shared/types.js";
 
 function makeTempDir(prefix) {
@@ -1443,4 +1444,11 @@ test("PetBoard scope keeps YxY and local assistant schedules, excludes other con
     resolvePetBoardTaskScope(config, chats, { targetThreadId: "filehelper", targetLabel: "文件传输助手" }).visible,
     false,
   );
+});
+
+
+test("Desktop screenshot failure classification distinguishes preflight, window capture, and process errors", () => {
+  assert.equal(classifyCaptureFailure("could not create image from window", false), "screen-recording-preflight");
+  assert.equal(classifyCaptureFailure("could not create image from window", true), "window-capture-failed");
+  assert.equal(classifyCaptureFailure("spawn /usr/sbin/screencapture EPERM", true), "capture-process");
 });

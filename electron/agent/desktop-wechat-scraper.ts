@@ -12,6 +12,7 @@ import { redactSensitiveChatText } from "./style-distiller.js";
 const SWIFT_SCRAPER_SOURCE = `
 import Cocoa
 import ApplicationServices
+import CoreGraphics
 import Vision
 
 struct OcrBox {
@@ -39,6 +40,19 @@ let contactName = args.count > 1 ? args[1] : ""
 let pagesCount = max(2, min(25, Int(args.count > 2 ? args[2] : "10") ?? 10))
 let useCurrent = (args.count > 3 ? args[3] : "0") == "1"
 let tmpDir = args.count > 4 ? args[4] : "/tmp"
+
+let capturePreflight = CGPreflightScreenCaptureAccess()
+if !capturePreflight {
+  jsonOut([
+    "ok": false,
+    "missingPermission": "screen",
+    "captureProcess": "/usr/sbin/screencapture",
+    "capturePreflight": false,
+    "captureErrorCode": "screen-recording-preflight",
+    "error": "macOS 屏幕录制权限未授予实际截图进程。CGPreflightScreenCaptureAccess()=false，外部窗口（微信、cmux、其他 App）无法生成窗口图像。请在系统设置的「隐私与安全性 → 屏幕录制」中勾选当前 WeChat Agent Studio 后重启应用。"
+  ])
+  exit(0)
+}
 
 let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat")
 guard let wxApp = running.first else {
@@ -122,16 +136,25 @@ if !useCurrent && !contactName.isEmpty {
   }
 }
 
-func captureWindow(_ wid: Int, _ outPath: String) -> Bool {
+struct CaptureResult {
+  let ok: Bool
+  let detail: String
+}
+
+func captureWindow(_ wid: Int, _ outPath: String) -> CaptureResult {
   let proc = Process()
+  let errPipe = Pipe()
   proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
   proc.arguments = ["-x", "-o", "-l", String(wid), outPath]
+  proc.standardError = errPipe
   do {
     try proc.run()
     proc.waitUntilExit()
-    return proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: outPath)
+    let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    let ok = proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: outPath)
+    return CaptureResult(ok: ok, detail: stderr.trimmingCharacters(in: .whitespacesAndNewlines))
   } catch {
-    return false
+    return CaptureResult(ok: false, detail: error.localizedDescription)
   }
 }
 
@@ -249,8 +272,17 @@ var prevSignature = ""
 
 for idx in 0..<pagesCount {
   let imgPath = (tmpDir as NSString).appendingPathComponent("page_\\(idx).png")
-  if !captureWindow(win.wid, imgPath) {
-    jsonOut(["ok": false, "error": "截取桌面微信窗口失败，请确认已为 WeChat Agent Studio 开启「屏幕录制」权限"])
+  let capture = captureWindow(win.wid, imgPath)
+  if !capture.ok {
+    let detail = capture.detail.isEmpty ? "screencapture 未返回附加信息" : capture.detail
+    jsonOut([
+      "ok": false,
+      "missingPermission": "screen",
+      "captureProcess": "/usr/sbin/screencapture",
+      "capturePreflight": capturePreflight,
+      "captureErrorCode": "window-capture-failed",
+      "error": "外部窗口截图失败（窗口 ID \(win.wid)）。实际进程 /usr/sbin/screencapture 返回：\(detail)。请确认当前 WeChat Agent Studio 已在「屏幕录制」中授权，并在授权后重启应用。桌宠和主窗口应使用应用内 capturePage，不走此外部窗口链路。"
+    ])
     exit(0)
   }
   let boxes = recognizeBoxes(imgPath)
@@ -347,7 +379,20 @@ interface SwiftRawOutput {
   detectedTitle?: string;
   pagesCaptured?: number;
   turns?: Array<{ isSelf: boolean; text: string }>;
+  missingPermission?: "screen" | "accessibility";
+  captureProcess?: string;
+  capturePreflight?: boolean;
+  captureErrorCode?: "screen-recording-preflight" | "window-capture-failed" | "capture-process";
   error?: string;
+}
+
+export function classifyCaptureFailure(
+  stderr: string,
+  capturePreflight: boolean,
+): "screen-recording-preflight" | "window-capture-failed" | "capture-process" {
+  if (!capturePreflight) return "screen-recording-preflight";
+  if (/could not create image from window/i.test(stderr)) return "window-capture-failed";
+  return "capture-process";
 }
 
 export async function runDesktopWeChatScrape(
@@ -424,6 +469,11 @@ export async function runDesktopWeChatScrape(
       return {
         ok: false,
         detectedTitle: parsed.detectedTitle,
+        missingPermission: parsed.missingPermission,
+        captureProcess: parsed.captureProcess,
+        capturePreflight: parsed.capturePreflight,
+        captureErrorCode:
+          parsed.captureErrorCode || classifyCaptureFailure(parsed.error || "", parsed.capturePreflight !== false),
         error: parsed.error || "桌面微信抓取未成功",
       };
     }

@@ -290,57 +290,97 @@ const PET_BOARD_HTML = `<!doctype html>
   .schedule-source.wechat { color: var(--secondary); }
   .schedule-source.assistant { color: var(--accent); }
 
-  .memo-toolbar {
+  .memo-list-head {
+    height: 39px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    height: 44px;
+    justify-content: space-between;
     padding: 0 14px;
     border-bottom: 1px solid var(--line);
     flex-shrink: 0;
+  }
+  .memo-list-name {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .memo-list-mark {
+    width: 14px;
+    height: 14px;
+    border: 1px solid var(--secondary);
+    border-radius: 3px;
+  }
+  .memo-list-menu {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 15px;
+  }
+  .memo-list-menu:hover { background: var(--surface-hover); color: var(--text); }
+  .memo-list { padding: 0 14px 9px; }
+  .memo-compose {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 42px;
+    padding: 6px 14px 7px;
+    border-top: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .memo-compose-plus {
+    width: 18px;
+    color: var(--accent);
+    font-size: 17px;
+    line-height: 1;
+    text-align: center;
   }
   .memo-input {
     min-width: 0;
     flex: 1;
     height: 28px;
-    padding: 0 8px;
+    padding: 0;
     border: 0;
-    border-radius: 5px;
     background: transparent;
     color: var(--text);
     font-size: 12px;
   }
   .memo-input::placeholder { color: var(--muted); }
-  .memo-input:focus { outline: none; background: var(--input); }
+  .memo-input:focus { outline: none; }
   .remind-select {
-    width: 82px;
-    height: 27px;
-    padding: 0 5px;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: var(--input);
+    width: 75px;
+    height: 26px;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
     color: var(--muted);
     cursor: pointer;
     font-size: 10px;
   }
   .memo-save {
-    width: 27px;
-    height: 27px;
+    width: 25px;
+    height: 25px;
     padding: 0;
-    border: 1px solid var(--line-strong);
-    border-radius: 5px;
+    border: 0;
+    border-radius: 4px;
     background: transparent;
     color: var(--secondary);
     cursor: pointer;
-    font-size: 16px;
-    line-height: 1;
+    font-size: 14px;
   }
-  .memo-save:hover { border-color: var(--accent); color: var(--accent); }
+  .memo-save:hover { background: var(--surface-hover); color: var(--accent); }
   .custom-date {
     display: none;
     position: absolute;
-    top: 76px;
-    right: 50px;
+    right: 45px;
+    bottom: 45px;
     z-index: 5;
     height: 28px;
     padding: 0 5px;
@@ -351,16 +391,14 @@ const PET_BOARD_HTML = `<!doctype html>
     font-size: 10px;
   }
   .custom-date.show { display: block; }
-  .memo-list { padding: 0 14px 18px; }
-  .memo-section { margin-top: 9px; }
+  .memo-section { margin: 0; }
   .section-title {
-    height: 27px;
+    height: 29px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     color: var(--muted);
     font-size: 10px;
-    font-weight: 650;
   }
   .section-title button {
     padding: 0;
@@ -371,11 +409,11 @@ const PET_BOARD_HTML = `<!doctype html>
     font-size: 10px;
   }
   .memo-row {
-    min-height: 44px;
+    min-height: 43px;
     display: flex;
     align-items: flex-start;
     gap: 8px;
-    padding: 9px 0;
+    padding: 8px 0;
     border-top: 1px solid var(--line);
   }
   .memo-row.done { opacity: 0.45; }
@@ -617,8 +655,14 @@ const PET_BOARD_HTML = `<!doctype html>
       </section>
 
       <section class="pane" id="paneMemos">
-        <div class="memo-toolbar">
-          <input class="memo-input" id="memoTitleInput" placeholder="添加便签…" autocomplete="off" />
+        <div class="memo-list-head">
+          <div class="memo-list-name"><span class="memo-list-mark"></span><span>个人便签</span></div>
+          <button class="memo-list-menu" id="btnMemoMenu" title="便签选项">…</button>
+        </div>
+        <div class="scroll memo-list" id="memoList"></div>
+        <div class="memo-compose">
+          <span class="memo-compose-plus">＋</span>
+          <input class="memo-input" id="memoTitleInput" placeholder="写一条便签…" autocomplete="off" />
           <select class="remind-select" id="remindSelect" aria-label="提醒时间">
             <option value="none">不提醒</option>
             <option value="15m">15 分钟</option>
@@ -627,10 +671,9 @@ const PET_BOARD_HTML = `<!doctype html>
             <option value="tomorrow">明早 09:00</option>
             <option value="custom">自定义</option>
           </select>
-          <button class="memo-save" id="btnAddMemo" title="保存">＋</button>
+          <button class="memo-save" id="btnAddMemo" title="保存">↵</button>
         </div>
         <input class="custom-date" type="datetime-local" id="customDtInput" aria-label="自定义提醒时间" />
-        <div class="scroll memo-list" id="memoList"></div>
       </section>
 
       <section class="pane" id="paneAssistant">
@@ -775,7 +818,7 @@ const PET_BOARD_HTML = `<!doctype html>
         return;
       }
       if (pending.length > 0) {
-        html += '<div class="memo-section"><div class="section-title"><span>未完成</span><span>' + pending.length + '</span></div>';
+        html += '<div class="memo-section">';
         pending.forEach((memo) => {
           const overdue = Boolean(memo.remindAt && memo.remindAt <= Date.now());
           html += '<div class="memo-row">' +
@@ -914,6 +957,7 @@ const PET_BOARD_HTML = `<!doctype html>
     $("btnMain").onclick = () => bridge.openMainAssistant();
     $("btnClose").onclick = () => bridge.hideBoard();
     $("btnAddMemo").onclick = () => void submitMemo();
+    $("btnMemoMenu").onclick = () => { showDoneMemos = !showDoneMemos; renderMemos(); };
     $("memoTitleInput").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void submitMemo(); } });
     $("remindSelect").onchange = () => { selectedRemind = $("remindSelect").value; $("customDtInput").classList.toggle("show", selectedRemind === "custom"); };
     $("btnSendChat").onclick = () => void submitChat();
@@ -1047,6 +1091,15 @@ export class PetBoardManager {
 
   getState(): PetBoardState {
     return { ...this.state };
+  }
+
+  async captureOwnWindow(): Promise<Buffer | null> {
+    if (!this.win || this.win.isDestroyed()) return null;
+    try {
+      return (await this.win.webContents.capturePage()).toPNG();
+    } catch {
+      return null;
+    }
   }
 
   private makeFullPayload(): PetBoardSyncPayload {

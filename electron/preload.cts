@@ -8,6 +8,7 @@ import type {
   HarnessId,
   HubConfig,
   IncomingNotificationPayload,
+  OwnWindowCaptureResult,
   PetBoardTab,
   ProviderProfile,
   ScrapeDesktopWeChatRequest,
@@ -189,6 +190,8 @@ const api: StudioApi = {
   startDesktopPetTimer: (minutes: number, label?: string) =>
     ipcRenderer.invoke("studio:startDesktopPetTimer", minutes, label),
   getPetFocusTimer: () => ipcRenderer.invoke("studio:getPetFocusTimer"),
+  captureOwnWindow: (target?: "main" | "desktopPet" | "petBoard") =>
+    ipcRenderer.invoke("studio:captureOwnWindow", target) as Promise<OwnWindowCaptureResult>,
   openPetBoard: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) =>
     ipcRenderer.invoke("studio:openPetBoard", opts),
   setPetBoardOptions: (patch: {

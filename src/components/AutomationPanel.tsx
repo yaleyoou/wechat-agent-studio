@@ -3086,7 +3086,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   {(!macPerms || macPerms.platform === "darwin") && (
                     <div className="py-3.5 space-y-2.5">
                       <div className="text-[12.5px] text-muted leading-relaxed">
-                        macOS 要求为本应用一次性授予以下系统隐私权限，子进程（Codex / Claude / AGY）会自动继承，之后微信指挥操控电脑无需再弹窗授权：
+                        macOS 权限按实际截图链路区分。主应用自有窗口使用 Electron capturePage，外部窗口（微信、cmux 等）由 /usr/sbin/screencapture 读取，需要在「屏幕录制」中勾选当前安装的 WeChat Agent Studio，并在授权后重启应用：
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
