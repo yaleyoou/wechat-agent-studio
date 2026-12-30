@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  ExternalLink,
   FileUp,
   Loader2,
+  Monitor,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -37,6 +39,14 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
   const [allLinesAreSelf, setAllLinesAreSelf] = useState(false);
   const [selectedHubThreads, setSelectedHubThreads] = useState<string[]>([]);
   const [hubDirection, setHubDirection] = useState<"incoming" | "outgoing">("incoming");
+
+  // Desktop WeChat automated scraper state
+  const [scrapeContact, setScrapeContact] = useState("李响");
+  const [scrapePages, setScrapePages] = useState(10);
+  const [useCurrentWindow, setUseCurrentWindow] = useState(false);
+  const [scraping, setScraping] = useState(false);
+  const [missingPerm, setMissingPerm] = useState<"screen" | "accessibility" | null>(null);
+
   const [distilling, setDistilling] = useState(false);
   const [applying, setApplying] = useState(false);
   const [previewMarkdown, setPreviewMarkdown] = useState<string | null>(null);
@@ -65,13 +75,67 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !scraping) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, scraping]);
 
   if (!open) return null;
+
+  const handleScrapeDesktopWeChat = async () => {
+    if (scraping) return;
+    if (!useCurrentWindow && !scrapeContact.trim()) {
+      onNotify("warn", "请先填写桌面微信里的联系人备注或昵称");
+      return;
+    }
+    if (!window.studio?.scrapeDesktopWeChat) {
+      onNotify("warn", "预览模式无法调用桌面微信自动抓取");
+      return;
+    }
+
+    setScraping(true);
+    setMissingPerm(null);
+    try {
+      const res = await window.studio.scrapeDesktopWeChat({
+        contactName: scrapeContact.trim(),
+        selfName: selfNamesInput.split(/[,，、;\s]+/)[0]?.trim() || "YxY",
+        pages: scrapePages,
+        useCurrentWindow,
+      });
+      if (!res.ok) {
+        if (res.missingPermission) {
+          setMissingPerm(res.missingPermission);
+        }
+        onNotify("warn", res.error || "桌面微信自动抓取未完成");
+        return;
+      }
+      if (res.formattedTranscript) {
+        setAllLinesAreSelf(false);
+        setRawText((prev) =>
+          prev.trim()
+            ? `${prev.trim()}\n\n${res.formattedTranscript}`
+            : res.formattedTranscript!,
+        );
+        setImportedFilename(
+          `${res.detectedTitle || scrapeContact || "桌面微信"} (${res.selfTurns || 0}条本人/${res.peerTurns || 0}条对方)`,
+        );
+      }
+      onNotify(
+        "success",
+        `已从「${res.detectedTitle || scrapeContact}」抓出 ${res.totalTurns || 0} 条对话（你本人 ${res.selfTurns || 0} 条），可继续追加其他好友或直接点下方开始提炼`,
+      );
+    } catch (err) {
+      onNotify("error", `抓取失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setScraping(false);
+    }
+  };
+
+  const handleOpenPermission = async (kind: "screen" | "accessibility") => {
+    if (!window.studio?.requestMacPermission) return;
+    await window.studio.requestMacPermission(kind);
+  };
 
   const handleImportFile = async () => {
     if (!window.studio?.pickChatExportFile) {
@@ -102,7 +166,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
   const handleDistill = async () => {
     if (distilling) return;
     if (!rawText.trim() && selectedHubThreads.length === 0) {
-      onNotify("warn", "请先粘贴大号聊天记录、导入文件，或勾选已有微信会话");
+      onNotify("warn", "请先从桌面微信抓取、粘贴聊天记录，或勾选已有会话");
       return;
     }
     if (!window.studio?.distillSpeakingStyle) {
@@ -149,7 +213,6 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
     setApplying(true);
     try {
       if (mergedMemory) {
-        // Re-merge in case user edited previewMarkdown manually
         const START = "<!-- STYLE_DISTILL_START -->";
         const END = "<!-- STYLE_DISTILL_END -->";
         const sIdx = mergedMemory.indexOf(START);
@@ -172,10 +235,10 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={() => !scraping && onClose()}
     >
       <div
-        className="studio-card w-full max-w-[680px] max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+        className="studio-card w-full max-w-[700px] max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-3">
@@ -187,6 +250,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={scraping}
             onClick={onClose}
             className="text-muted hover:text-primary p-1 rounded-md"
           >
@@ -195,23 +259,102 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
-          {/* Privacy & macOS WeChat note */}
-          <div className="px-3.5 py-2.5 rounded-xl bg-surface-2/70 border border-hairline flex items-start gap-2.5 text-[12.5px] text-secondary leading-relaxed">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <div>
-              电脑版微信数据库默认加密无法直接偷读。最稳妥的办法：在电脑微信大号里打开 3～5 个平时和熟人常聊的窗口，直接框选复制多段对话粘贴到下面（或导入导出的
-              <span className="font-mono mx-1">.txt / .json / .csv</span>
-              文件）。系统会<span className="text-primary font-medium">本地自动脱敏手机号、验证码、银行卡与邮箱</span>，只提炼你的真实口癖与 Few-Shot。
-            </div>
-          </div>
-
           {!previewMarkdown ? (
             <>
+              {/* One-Click Desktop WeChat Automated Grabber */}
+              <div className="p-3.5 rounded-xl bg-surface-2/70 border border-hairline space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13px] font-medium text-primary">
+                    <Monitor className="w-4 h-4 text-accent shrink-0" />
+                    <span>一键从电脑版微信大号自动翻页抓取</span>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[12px] text-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={useCurrentWindow}
+                      onChange={(e) => setUseCurrentWindow(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-emerald-500"
+                    />
+                    <span>不搜索，直接抓当前已打开窗口</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {!useCurrentWindow && (
+                    <input
+                      type="text"
+                      value={scrapeContact}
+                      onChange={(e) => setScrapeContact(e.target.value)}
+                      placeholder="输入大号微信好友备注/昵称，如：李响"
+                      className="studio-input flex-1 min-w-[180px] h-9 px-3 text-[13px]"
+                    />
+                  )}
+                  <label className="flex items-center gap-1.5 text-[12px] text-muted">
+                    <span>上翻</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={25}
+                      value={scrapePages}
+                      onChange={(e) =>
+                        setScrapePages(Math.max(2, Math.min(25, Number(e.target.value) || 10)))
+                      }
+                      className="studio-input w-14 h-9 px-2 text-right font-mono text-[12.5px]"
+                    />
+                    <span>屏</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={scraping}
+                    onClick={() => void handleScrapeDesktopWeChat()}
+                    className="studio-btn studio-btn-primary h-9 px-3.5 text-[12.5px]"
+                  >
+                    {scraping ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>正在翻页识图，请松开键鼠…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Monitor className="w-3.5 h-3.5" />
+                        <span>自动抓取到下方</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {missingPerm && (
+                  <div className="px-3 py-2 rounded-lg bg-[var(--amber-soft)] text-amber-tone text-[12px] flex items-center justify-between gap-2">
+                    <span>
+                      需要开启 WeChat Agent Studio 的「
+                      {missingPerm === "accessibility" ? "辅助功能（勾选即生效，无需重启）" : "屏幕录制"}
+                      」权限才能操控微信翻页识图
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenPermission(missingPerm)}
+                      className="studio-btn studio-btn-secondary h-7 px-2.5 text-[11.5px] shrink-0"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>打开系统设置</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5 text-[11.5px] text-muted">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>
+                    仅执行切窗与向上滚轮 + Vision 左右气泡分离（绝不点输入框、零误发），临时截图读完即删，敏感数字本地自动脱敏。
+                  </span>
+                </div>
+              </div>
+
               {/* Self Name Input */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[12.5px] font-medium text-secondary">
-                    大号微信昵称（用于筛出你说的话）
+                    大号昵称标识（用于标记你说的话）
                   </label>
                   <input
                     type="text"
@@ -230,22 +373,34 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                       onChange={(e) => setAllLinesAreSelf(e.target.checked)}
                       className="w-4 h-4 accent-emerald-500"
                     />
-                    <span>粘贴的每行全是我自己说的话（无需区分发送者）</span>
+                    <span>下方每行全是我自己说的话</span>
                   </label>
                 </div>
               </div>
 
-              {/* Paste / File Import */}
+              {/* Captured / Pasted Corpus */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-[12.5px] font-medium text-secondary">
-                    粘贴大号聊天记录或导入导出文件
+                    抓取结果 / 粘贴聊天记录（可多次抓取不同好友累加）
                   </label>
                   <div className="flex items-center gap-2">
                     {importedFilename && (
-                      <span className="text-[11.5px] text-emerald-tone truncate max-w-[160px]">
-                        已加载：{importedFilename}
+                      <span className="text-[11.5px] text-emerald-tone truncate max-w-[220px]">
+                        {importedFilename}
                       </span>
+                    )}
+                    {rawText && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRawText("");
+                          setImportedFilename(null);
+                        }}
+                        className="text-[11.5px] text-muted hover:text-rose-tone"
+                      >
+                        清空
+                      </button>
                     )}
                     <button
                       type="button"
@@ -253,26 +408,26 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                       className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
                     >
                       <FileUp className="w-3.5 h-3.5" />
-                      <span>导入 txt / json / csv</span>
+                      <span>导入文件</span>
                     </button>
                   </div>
                 </div>
                 <textarea
-                  rows={8}
+                  rows={7}
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
                   placeholder={
-                    "直接从电脑版微信复制粘贴即可，例如：\nYxY 13:08\n我趣 真的假的\n板栗饼 13:09\n骗你干嘛\nYxY 13:09\n那太离谱了 晚点我看看"
+                    "点上方「自动抓取到下方」会自动填入按左右气泡分好的对话（如 李响: ... / YxY: ...），也可以手动粘贴或导入导出文件"
                   }
-                  className="studio-input w-full px-3 py-2.5 text-[12.5px] font-mono leading-relaxed resize-y"
+                  className="studio-input w-full px-3 py-2 text-[12.5px] font-mono leading-relaxed resize-y"
                 />
                 <div className="flex items-center justify-between text-[11.5px] text-muted">
-                  <span>支持微信原生复制、WeChatMsg/Chatlog JSON/CSV 或逐行文本</span>
+                  <span>支持桌面微信自动翻页识图、复制粘贴或 JSON/CSV/TXT 导出文件</span>
                   <span className="font-mono">{rawText.length.toLocaleString()} 字符</span>
                 </div>
               </div>
 
-              {/* Optional: Also pull from current Hub chats (e.g. Owner YxY's incoming messages) */}
+              {/* Optional: Also pull from current Hub chats */}
               {chats.length > 0 && (
                 <div className="space-y-2 pt-1 border-t border-hairline">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -328,7 +483,6 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
               )}
             </>
           ) : (
-            /* Preview & Edit Distilled Style Block */
             <div className="space-y-3">
               {stats && (
                 <div className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -360,7 +514,7 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
                     onClick={() => setPreviewMarkdown(null)}
                     className="text-[12px] text-accent hover:underline"
                   >
-                    返回修改语料
+                    返回继续抓取或修改语料
                   </button>
                 </div>
                 <textarea
@@ -378,11 +532,12 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
           <span className="text-[12px] text-muted">
             {previewMarkdown
               ? "将自动更新 memory.md 末尾的「真实说话风格蒸馏」区块，不影响其他记忆"
-              : "建议提供 20～200 条平时与熟人的真实聊天，还原度最佳"}
+              : "已预填「李响」，点「自动抓取到下方」后再点「开始提炼风格」即可"}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={scraping}
               onClick={onClose}
               className="studio-btn studio-btn-ghost h-8 px-3 text-[12.5px]"
             >
@@ -391,7 +546,9 @@ export const StyleDistillerModal: React.FC<StyleDistillerModalProps> = ({
             {!previewMarkdown ? (
               <button
                 type="button"
-                disabled={distilling || (!rawText.trim() && selectedHubThreads.length === 0)}
+                disabled={
+                  scraping || distilling || (!rawText.trim() && selectedHubThreads.length === 0)
+                }
                 onClick={() => void handleDistill()}
                 className="studio-btn studio-btn-primary h-8 px-4 text-[12.5px]"
               >

@@ -368,6 +368,29 @@ export interface DistillStyleResult {
   error?: string;
 }
 
+export interface ScrapeDesktopWeChatRequest {
+  /** Contact remark/nickname to search via Cmd+F in Desktop WeChat (optional if useCurrentWindow is true) */
+  contactName?: string;
+  /** Self nickname label for formatted transcript output (default "YxY") */
+  selfName?: string;
+  /** Number of scroll pages upward to capture (default 10, clamped 2..25) */
+  pages?: number;
+  /** Skip Cmd+F search and directly scroll-capture whichever chat is currently open in Desktop WeChat */
+  useCurrentWindow?: boolean;
+}
+
+export interface ScrapeDesktopWeChatResult {
+  ok: boolean;
+  detectedTitle?: string;
+  formattedTranscript?: string;
+  totalTurns?: number;
+  selfTurns?: number;
+  peerTurns?: number;
+  pagesCaptured?: number;
+  missingPermission?: "screen" | "accessibility";
+  error?: string;
+}
+
 export type ScheduledTaskMode = "remind" | "subagent";
 
 export type ScheduledTaskScheduleKind = "once" | "daily" | "weekdays" | "weekly" | "interval";
@@ -723,6 +746,7 @@ export interface StudioApi {
     canceled?: boolean;
     error?: string;
   }>;
+  scrapeDesktopWeChat: (req: ScrapeDesktopWeChatRequest) => Promise<ScrapeDesktopWeChatResult>;
   distillSpeakingStyle: (req: DistillStyleRequest) => Promise<DistillStyleResult>;
   listThreadMemories: () => Promise<ThreadMemoryRecord[]>;
   getThreadMemory: (threadId: string) => Promise<ThreadMemoryRecord>;

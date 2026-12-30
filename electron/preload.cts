@@ -9,6 +9,7 @@ import type {
   HubConfig,
   IncomingNotificationPayload,
   ProviderProfile,
+  ScrapeDesktopWeChatRequest,
   StudioApi,
   ThreadMemoryEpisode,
   UpsertScheduledTaskInput,
@@ -121,6 +122,8 @@ const api: StudioApi = {
   getMemory: () => ipcRenderer.invoke("studio:getMemory"),
   saveMemory: (content: string) => ipcRenderer.invoke("studio:saveMemory", content),
   pickChatExportFile: () => ipcRenderer.invoke("studio:pickChatExportFile"),
+  scrapeDesktopWeChat: (req: ScrapeDesktopWeChatRequest) =>
+    ipcRenderer.invoke("studio:scrapeDesktopWeChat", req),
   distillSpeakingStyle: (req: DistillStyleRequest) =>
     ipcRenderer.invoke("studio:distillSpeakingStyle", req),
   listThreadMemories: () => ipcRenderer.invoke("studio:listThreadMemories"),

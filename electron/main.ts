@@ -33,11 +33,13 @@ import type {
   MessageFileActionResult,
   MessageFileInfoResult,
   ProviderProfile,
+  ScrapeDesktopWeChatRequest,
   ThreadMemoryEpisode,
   UpsertScheduledTaskInput,
   WeChatAccount,
 } from "../shared/types.js";
 import { AgentEngine } from "./agent/index.js";
+import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
 import { ImageGenService, ProviderManager } from "./harness/index.js";
 import { NotificationBanner } from "./notification-banner.js";
 import { AppStore } from "./store/app-store.js";
@@ -1703,6 +1705,47 @@ function registerIpcHandlers(): void {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  });
+
+  ipcMain.handle("studio:scrapeDesktopWeChat", async (_e, req: ScrapeDesktopWeChatRequest) => {
+    if (process.platform === "darwin") {
+      const screenStatus = systemPreferences.getMediaAccessStatus("screen");
+      if (screenStatus !== "granted") {
+        return {
+          ok: false,
+          missingPermission: "screen" as const,
+          error: "尚未授予 WeChat Agent Studio「屏幕录制」权限，请点击下方按钮开启后再试。",
+        };
+      }
+      const axGranted = systemPreferences.isTrustedAccessibilityClient(true);
+      if (!axGranted) {
+        return {
+          ok: false,
+          missingPermission: "accessibility" as const,
+          error:
+            "尚未授予 WeChat Agent Studio「辅助功能」权限（已为你弹出授权提示，在系统设置勾选后无需重启软件，直接再点一次抓取即可）。",
+        };
+      }
+    }
+
+    emitActivity(
+      "info",
+      "system",
+      `正在从桌面版微信自动抓取聊天记录：${req.useCurrentWindow ? "当前已打开窗口" : req.contactName || ""}`,
+      `计划向上翻页 ${req.pages || 10} 屏并按左右气泡分离发言`
+    );
+    const res = await runDesktopWeChatScrape(req);
+    if (res.ok) {
+      emitActivity(
+        "success",
+        "system",
+        `桌面微信抓取完成：${res.detectedTitle || req.contactName || "当前会话"}`,
+        `共提取 ${res.totalTurns || 0} 条发言（本人 ${res.selfTurns || 0} 条 / 对方 ${res.peerTurns || 0} 条，共 ${res.pagesCaptured || 0} 屏）`
+      );
+    } else {
+      emitActivity("warn", "system", "桌面微信抓取未完成", res.error);
+    }
+    return res;
   });
 
   ipcMain.handle("studio:distillSpeakingStyle", async (_e, req: DistillStyleRequest) => {
