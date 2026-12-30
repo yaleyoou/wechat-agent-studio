@@ -620,6 +620,16 @@ export class ScheduledTaskManager {
     ).length;
   }
 
+  countActiveRecurringForThread(threadId: string): number {
+    return this.tasks.filter(
+      (t) =>
+        t.enabled &&
+        t.status === "active" &&
+        t.targetThreadId === threadId &&
+        t.schedule.kind !== "once"
+    ).length;
+  }
+
   private findNearbyDuplicateProactive(
     targetThreadId: string,
     title: string,

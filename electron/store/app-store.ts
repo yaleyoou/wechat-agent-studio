@@ -410,6 +410,12 @@ export function createDefaultAgentConfig(): AgentConfig {
   const scheduledTasks: ScheduledTasksConfig = {
     enabled: true,
     allowFriendReminders: true,
+    reminderScope: "all_friends",
+    reminderThreads: [],
+    allowFriendRecurring: true,
+    recurringScope: "all_allowed",
+    recurringThreads: [],
+    maxFriendRecurringPerThread: 2,
     proactiveCaptureOwner: true,
     proactiveCaptureFriend: true,
     maxFriendRemindersPerThread: 5,
@@ -965,11 +971,27 @@ export class AppStore {
         const baseSch = base.scheduledTasks ?? {
           enabled: true,
           allowFriendReminders: true,
+          reminderScope: "all_friends" as const,
+          reminderThreads: [],
+          allowFriendRecurring: true,
+          recurringScope: "all_allowed" as const,
+          recurringThreads: [],
+          maxFriendRecurringPerThread: 2,
           proactiveCaptureOwner: true,
           proactiveCaptureFriend: true,
           maxFriendRemindersPerThread: 5,
           missedGraceMinutes: 15,
         };
+        const rawScope = patch.scheduledTasks?.reminderScope;
+        const reminderScope: "all_friends" | "selected" =
+          rawScope === "all_friends" || rawScope === "selected"
+            ? rawScope
+            : (baseSch.reminderScope === "selected" ? "selected" : "all_friends");
+        const rawRecScope = patch.scheduledTasks?.recurringScope;
+        const recurringScope: "all_allowed" | "selected" =
+          rawRecScope === "all_allowed" || rawRecScope === "selected"
+            ? rawRecScope
+            : (baseSch.recurringScope === "selected" ? "selected" : "all_allowed");
         return {
           enabled:
             typeof patch.scheduledTasks?.enabled === "boolean"
@@ -979,6 +1001,25 @@ export class AppStore {
             typeof patch.scheduledTasks?.allowFriendReminders === "boolean"
               ? patch.scheduledTasks.allowFriendReminders
               : baseSch.allowFriendReminders,
+          reminderScope,
+          reminderThreads:
+            patch.scheduledTasks?.reminderThreads !== undefined
+              ? normalizeStringArray(patch.scheduledTasks.reminderThreads, baseSch.reminderThreads ?? [])
+              : [...(baseSch.reminderThreads ?? [])],
+          allowFriendRecurring:
+            typeof patch.scheduledTasks?.allowFriendRecurring === "boolean"
+              ? patch.scheduledTasks.allowFriendRecurring
+              : (baseSch.allowFriendRecurring ?? true),
+          recurringScope,
+          recurringThreads:
+            patch.scheduledTasks?.recurringThreads !== undefined
+              ? normalizeStringArray(patch.scheduledTasks.recurringThreads, baseSch.recurringThreads ?? [])
+              : [...(baseSch.recurringThreads ?? [])],
+          maxFriendRecurringPerThread:
+            typeof patch.scheduledTasks?.maxFriendRecurringPerThread === "number" &&
+            Number.isFinite(patch.scheduledTasks.maxFriendRecurringPerThread)
+              ? Math.max(1, Math.min(10, Math.floor(patch.scheduledTasks.maxFriendRecurringPerThread)))
+              : (baseSch.maxFriendRecurringPerThread ?? 2),
           proactiveCaptureOwner:
             typeof patch.scheduledTasks?.proactiveCaptureOwner === "boolean"
               ? patch.scheduledTasks.proactiveCaptureOwner

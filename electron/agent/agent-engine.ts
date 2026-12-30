@@ -50,6 +50,7 @@ import {
 } from "./memory-manager.js";
 import { MomentsEngine, type MomentsCheckResult } from "./moments-engine.js";
 import {
+  dedupeTrailingEmoji,
   detectPersonaLeak,
   humanizeWeChatBubble,
   pickPersonaLeakFallback,
@@ -339,6 +340,35 @@ export function resolveEffectiveThreadOverride(
   };
 }
 
+export function isThreadAllowedReminders(
+  cfg: Pick<AgentConfig, "scheduledTasks">,
+  threadId: string,
+  role: ThreadRole
+): boolean {
+  if (cfg.scheduledTasks?.enabled === false) return false;
+  if (role === "owner") return true;
+  if (cfg.scheduledTasks?.allowFriendReminders === false) return false;
+  const list = cfg.scheduledTasks?.reminderThreads || [];
+  if (cfg.scheduledTasks?.reminderScope === "selected") {
+    return list.includes(threadId);
+  }
+  return role === "friend" || list.includes(threadId);
+}
+
+export function isThreadAllowedRecurringReminders(
+  cfg: Pick<AgentConfig, "scheduledTasks">,
+  threadId: string,
+  role: ThreadRole
+): boolean {
+  if (!isThreadAllowedReminders(cfg, threadId, role)) return false;
+  if (role === "owner") return true;
+  if (cfg.scheduledTasks?.allowFriendRecurring === false) return false;
+  if (cfg.scheduledTasks?.recurringScope === "selected") {
+    return Boolean(cfg.scheduledTasks?.recurringThreads?.includes(threadId));
+  }
+  return true;
+}
+
 export class AgentEngine {
   private readonly hubManager: IHubManager;
   private readonly providerManager: IProviderManager;
@@ -387,6 +417,7 @@ export class AgentEngine {
   private readonly notifiedMessageIds = new Set<string>();
   private readonly consolidatingThreads = new Set<string>();
   private readonly sleepGroggyCooldown = new Map<string, number>();
+  private readonly recentTrailingEmojis = new Map<string, string[]>();
   private readonly sessionResetEpochs = new Map<string, number>();
   private globalResetEpoch = 0;
   private lifecycleChain: Promise<void> = Promise.resolve();
@@ -1744,11 +1775,12 @@ export class AgentEngine {
   private buildRoleNotice(
     role: ThreadRole,
     ctx: ThreadIsolationContext,
-    opts: { isSubagent?: boolean; allowDelegate?: boolean } = {}
+    opts: { threadId?: string; isSubagent?: boolean; allowDelegate?: boolean } = {}
   ): string {
     const cfg = this.getConfig();
     const isSubagent = Boolean(opts.isSubagent);
     const allowDelegate = Boolean(opts.allowDelegate) && !isSubagent;
+    const threadIdForPerm = opts.threadId || "";
     const quoteReplyLines = [
       "- **原生微信引用回复（多条消息或回溯前文时自然使用）**：",
       "  - 每条收到的消息前都带有简短编号（如 `[m12]`）。当对方一次连发多条不同话题的消息，或你需要精准回溯/回复前面某一条具体消息时，可在该气泡开头写 `[[QUOTE:m12]]回复内容`（也可只引用其中某句话：`[[QUOTE:m12|原句片段]]回复内容`），配合 `|||` 分气泡逐条回应会非常自然清晰。",
@@ -1783,6 +1815,10 @@ export class AgentEngine {
     const scheduleEnabled = cfg.scheduledTasks?.enabled !== false;
     const ownerProactiveCapture = cfg.scheduledTasks?.proactiveCaptureOwner !== false;
     const friendProactiveCapture = cfg.scheduledTasks?.proactiveCaptureFriend !== false;
+    const nonOwnerCanRemind =
+      role !== "owner" && isThreadAllowedReminders(cfg, threadIdForPerm, role);
+    const nonOwnerCanRecur =
+      nonOwnerCanRemind && isThreadAllowedRecurringReminders(cfg, threadIdForPerm, role);
     const ownerScheduleLines = scheduleEnabled
       ? [
           "- **定时提醒与定时任务（主人全权）**：当主人在微信中让你“几点提醒我干啥 / 过几分钟叫我 / 每天几点发消息 / 到点帮我给某人发消息 / 每天几点自动查资料汇报”时，先用自然口吻确认，再在回复末尾附带标记（系统会自动落盘持久化并在发出微信前剥离标记）：",
@@ -1800,20 +1836,28 @@ export class AgentEngine {
         ]
       : [];
 
-    const friendScheduleLines =
-      scheduleEnabled && cfg.scheduledTasks?.allowFriendReminders !== false
-        ? [
-            "- **帮好友记个小提醒（仅限一次性、仅限给对方本人发，对外严禁暴露技术字眼）**：",
-            "  - 当好友请你“过半小时叫我起床 / 下午三点提醒我交作业”时，用纯真人口吻答应（如“行 到点喊你”），并在回复末尾悄悄附带 `[[SCHEDULE(at=+30m, title=叫起床):提醒对方该起床了]]` 或 `[[SCHEDULE(at=2026-12-30 15:00, title=交作业):提醒对方交作业]]`。",
-            ...(friendProactiveCapture
-              ? [
-                  "  - **熟人贴心顺口关心（隐式大事捕捉，极度克制）**：仅当好友明确提到**有具体时间点的重要事项**（如考试、面试、答辩、赶高铁/飞机、看病、重要约会/截止时间），即使对方没让你提醒，也可悄悄提前 20～60 分钟附带一条 `[[SCHEDULE(at=YYYY-MM-DD HH:mm, origin=proactive, title=简短事项):对方原定几点有啥重要安排，到时候顺口关心/加油一句]]`；当前回复只像普通熟人一样自然接话（如“加油呀 别迟到了”），**绝不要**说“我帮你设了个提醒”！日常琐事或模糊时间绝不触发；对方若取消/改期则悄悄 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]`。",
-                ]
-              : []),
-            "  - 若对方说不用提醒了，附带 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]` 悄悄取消。",
-            "  - 严禁提“定时任务/闹钟程序/系统/AI/自动触发”，也不要帮好友设周期任务或代发给其他人。",
-          ]
-        : [];
+    const friendScheduleLines = nonOwnerCanRemind
+      ? [
+          nonOwnerCanRecur
+            ? "- **帮对方记提醒（支持一次性与周期性、仅限给对方本人发，对外严禁暴露技术字眼）**："
+            : "- **帮对方记个小提醒（仅限一次性、仅限给对方本人发，对外严禁暴露技术字眼）**：",
+          "  - 一次性提醒：对方请你“过半小时叫我起床 / 明晚十点提醒我刷网课”时，用纯真人口吻答应（如“行 到点喊你”），并在回复末尾悄悄附带 `[[SCHEDULE(at=+30m, title=叫起床):提醒对方该起床了]]` 或 `[[SCHEDULE(at=2026-12-30 22:00, title=刷网课):提醒对方刷网课]]`。",
+          ...(nonOwnerCanRecur
+            ? [
+                "  - 周期提醒（每天 / 工作日 / 每周）：当对方明确请你每天/每周固定时间提醒（如“每天晚上十点喊我看书”“每周一三五早上八点提醒我背单词”）时，爽快用真人口吻答应，并附带 `[[SCHEDULE(every=daily@22:00, title=看书):提醒对方看书]]`、`[[SCHEDULE(every=weekdays@09:00, title=打卡):提醒对方打卡]]` 或 `[[SCHEDULE(every=weekly:1+3+5@08:00, title=背单词):提醒对方背单词]]`（间隔型最短 1 小时，如 `every=2h`）。",
+              ]
+            : [
+                "  - 当前仅开放一次性提醒，不要替对方设周期任务。",
+              ]),
+          ...(friendProactiveCapture
+            ? [
+                "  - **熟人贴心顺口关心（隐式大事捕捉，极度克制，仅限一次性）**：仅当对方明确提到**有具体时间点的重要事项**（如考试、面试、答辩、赶高铁/飞机、看病、重要约会/截止时间），即使对方没让你提醒，也可悄悄提前 20～60 分钟附带一条 `[[SCHEDULE(at=YYYY-MM-DD HH:mm, origin=proactive, title=简短事项):对方原定几点有啥重要安排，到时候顺口关心/加油一句]]`；当前回复只像普通熟人一样自然接话（如“加油呀 别迟到了”），**绝不要**说“我帮你设了个提醒”！日常琐事或模糊时间绝不触发；对方若取消/改期则悄悄 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]`。",
+              ]
+            : []),
+          "  - 若对方说不用提醒了/取消每天提醒，附带 `[[CANCEL_SCHEDULE:<任务ID或关键词>]]` 悄悄取消。",
+          "  - 严禁提“定时任务/闹钟程序/系统/AI/自动触发”，也不要帮对方代发给其他人或设后台 Subagent。",
+        ]
+      : [];
 
     if (role === "owner") {
       const wxBin = this.hubManager.resolveBinary("wx");
@@ -1898,6 +1942,7 @@ export class AgentEngine {
       "- 如果对方让你发图、P图、传文件、调设备或查复杂网页，**绝不要说“这边只能回文字和表情包”“发不了附件”“看不到具体型号”或“只读模式”**，像真人一样自然随口推脱（如“在外面没带电脑”“手机上懒得弄”“回头回宿舍再说”）。",
       ...nonOwnerIdentityShield,
       ...quoteReplyLines,
+      ...friendScheduleLines,
       "=== 情境说明结束 ===",
     ]
       .filter(Boolean)
@@ -2010,6 +2055,9 @@ export class AgentEngine {
 
     const actions: OutgoingAction[] = [];
     const mediaTagSet = new Set(["IMAGE", "FILE", "STICKER", "QUOTE"]);
+    const turnSeenEmojis: string[] =
+      threadId && role !== "owner" ? [...(this.recentTrailingEmojis.get(threadId) || [])] : [];
+    const newEmojisThisTurn: string[] = [];
 
     for (const seg of segments) {
       const trimmedSeg = seg.trim();
@@ -2090,9 +2138,18 @@ export class AgentEngine {
       }
 
       textPart += trimmedSeg.slice(lastIdx);
-      const cleanText = humanizeWeChatBubble(textPart.trim(), role, {
-        humanizerZhEnabled: cfg.humanRealism?.humanizerZhEnabled !== false,
+      const humanizerOn = cfg.humanRealism?.humanizerZhEnabled !== false;
+      let cleanText = humanizeWeChatBubble(textPart.trim(), role, {
+        humanizerZhEnabled: humanizerOn,
       });
+      if (cleanText && role !== "owner" && humanizerOn) {
+        const deduped = dedupeTrailingEmoji(cleanText, turnSeenEmojis);
+        cleanText = deduped.text;
+        if (deduped.trailingEmoji) {
+          turnSeenEmojis.push(deduped.trailingEmoji);
+          newEmojisThisTurn.push(deduped.trailingEmoji);
+        }
+      }
       let quoteConsumed = false;
       if (cleanText) {
         actions.push({
@@ -2110,6 +2167,11 @@ export class AgentEngine {
           actions.push(m);
         }
       }
+    }
+
+    if (threadId && role !== "owner" && newEmojisThisTurn.length > 0 && !cfg.dryRun) {
+      const merged = [...(this.recentTrailingEmojis.get(threadId) || []), ...newEmojisThisTurn].slice(-3);
+      this.recentTrailingEmojis.set(threadId, merged);
     }
 
     const textIndices: number[] = [];
@@ -2425,7 +2487,7 @@ export class AgentEngine {
       return lines.join("\n");
     }
 
-    if (role === "friend" && cfg.scheduledTasks?.allowFriendReminders !== false) {
+    if (isThreadAllowedReminders(cfg, threadId, role)) {
       const ownActive = all.filter(
         (t) => t.enabled && t.status === "active" && t.targetThreadId === threadId
       );
@@ -2434,7 +2496,7 @@ export class AgentEngine {
         .slice(0, 5)
         .map(
           (t) =>
-            `[${t.id}]「${t.title}」(${t.nextRunAt ? formatBeijingTimestamp(t.nextRunAt) : ""})`
+            `[${t.id}]「${t.title}」(${formatScheduleLabel(t.schedule)}${t.nextRunAt ? `，下次 ${formatBeijingTimestamp(t.nextRunAt)}` : ""})`
         )
         .join("、");
       return `[你答应对方到点提醒的事项（共 ${ownActive.length} 件，对外严禁提“定时任务/系统”）：${summary}]`;
@@ -2559,21 +2621,12 @@ export class AgentEngine {
       return cleaned;
     }
 
-    if (context.role === "guest") {
+    if (context.role !== "owner" && !isThreadAllowedReminders(cfg, context.threadId, context.role)) {
       this.emitActivity({
         level: "warn",
         category: "schedule",
-        title: "已拦截 Guest 角色的定时任务指令",
-        threadId: context.threadId,
-      });
-      return cleaned;
-    }
-
-    if (context.role === "friend" && cfg.scheduledTasks?.allowFriendReminders === false) {
-      this.emitActivity({
-        level: "warn",
-        category: "schedule",
-        title: "已拦截好友定时提醒指令（当前设置已关闭好友提醒）",
+        title: "已拦截未授权联系人的定时提醒指令",
+        detail: `role=${context.role}`,
         threadId: context.threadId,
       });
       return cleaned;
@@ -2595,6 +2648,14 @@ export class AgentEngine {
       1,
       Number(cfg.scheduledTasks?.maxFriendRemindersPerThread ?? 5)
     );
+    const maxFriendRecurringPerThread = Math.max(
+      1,
+      Number(cfg.scheduledTasks?.maxFriendRecurringPerThread ?? 2)
+    );
+    const nonOwnerCanRecur =
+      context.role !== "owner" &&
+      isThreadAllowedRecurringReminders(cfg, context.threadId, context.role);
+
     for (const m of createMatches) {
       const parsed = parseScheduleDirectiveSpec(m.spec || "", m.body || "", now);
       if (!parsed) {
@@ -2608,7 +2669,7 @@ export class AgentEngine {
         continue;
       }
 
-      if (context.role === "friend") {
+      if (context.role !== "owner") {
         if (parsed.origin === "proactive" && cfg.scheduledTasks?.proactiveCaptureFriend === false) {
           this.emitActivity({
             level: "info",
@@ -2620,16 +2681,53 @@ export class AgentEngine {
           continue;
         }
         if (parsed.schedule.kind !== "once") {
-          this.emitActivity({
-            level: "warn",
-            category: "schedule",
-            title: "已拦截好友周期性定时任务请求（好友仅允许一次性提醒）",
-            detail: parsed.content.slice(0, 80),
-            threadId: context.threadId,
-          });
-          continue;
-        }
-        if (
+          if (!nonOwnerCanRecur) {
+            this.emitActivity({
+              level: "warn",
+              category: "schedule",
+              title: "已拦截未授权周期性定时提醒请求（该联系人仅允许一次性提醒）",
+              detail: parsed.content.slice(0, 80),
+              threadId: context.threadId,
+            });
+            continue;
+          }
+          if (parsed.origin === "proactive") {
+            this.emitActivity({
+              level: "info",
+              category: "schedule",
+              title: "已拦截非主人隐式周期提醒（主动捕捉仅限一次性）",
+              detail: parsed.content.slice(0, 80),
+              threadId: context.threadId,
+            });
+            continue;
+          }
+          if (
+            parsed.schedule.kind === "interval" &&
+            (parsed.schedule.intervalMinutes ?? 0) < 60
+          ) {
+            this.emitActivity({
+              level: "warn",
+              category: "schedule",
+              title: "已拦截过高频周期提醒（非主人间隔提醒最短 60 分钟）",
+              detail: parsed.content.slice(0, 80),
+              threadId: context.threadId,
+            });
+            continue;
+          }
+          if (
+            this.scheduledTaskManager.countActiveRecurringForThread(context.threadId) >=
+            maxFriendRecurringPerThread
+          ) {
+            this.emitActivity({
+              level: "warn",
+              category: "schedule",
+              title: `该联系人周期性提醒已达上限 (${maxFriendRecurringPerThread})，已忽略多余创建`,
+              detail: parsed.content.slice(0, 80),
+              threadId: context.threadId,
+            });
+            continue;
+          }
+        } else if (
           !parsed.schedule.runAt ||
           parsed.schedule.runAt <= now + 5_000 ||
           parsed.schedule.runAt > now + 31 * 24 * 60 * 60 * 1000
@@ -2675,7 +2773,7 @@ export class AgentEngine {
             polishWithAi: true,
             targetThreadId: context.threadId,
             createdByThreadId: context.threadId,
-            createdByRole: "friend",
+            createdByRole: context.role,
             schedule: parsed.schedule,
             enabled: true,
           });
@@ -3005,7 +3103,7 @@ export class AgentEngine {
       : "";
 
     const allowDelegate = cfg.subagentEnabled !== false && role !== "guest";
-    const roleNotice = this.buildRoleNotice(role, ctx, { allowDelegate });
+    const roleNotice = this.buildRoleNotice(role, ctx, { threadId, allowDelegate });
     const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
     const stickerCatalogText = this.stickerManager.formatCatalogForPrompt(
       cfg.stickers?.maxCatalogInPrompt
@@ -3770,7 +3868,7 @@ export class AgentEngine {
       await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
       await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
 
-      const roleNotice = this.buildRoleNotice(role, ctx, { isSubagent: true, allowDelegate: false });
+      const roleNotice = this.buildRoleNotice(role, ctx, { threadId, isSubagent: true, allowDelegate: false });
       const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
       const stickerCatalogText = this.stickerManager.formatCatalogForPrompt(
         cfg.stickers?.maxCatalogInPrompt
@@ -6072,8 +6170,10 @@ export class AgentEngine {
   async resetSession(threadId?: string): Promise<void> {
     if (threadId) {
       this.sessionResetEpochs.set(threadId, (this.sessionResetEpochs.get(threadId) || 0) + 1);
+      this.recentTrailingEmojis.delete(threadId);
     } else {
       this.globalResetEpoch += 1;
+      this.recentTrailingEmojis.clear();
     }
     await this.memoryManager.resetSession(threadId);
     this.emitRuntimeState();

@@ -35,6 +35,12 @@ interface ScheduledTasksSectionProps {
 const DEFAULT_SCHEDULED_CFG: ScheduledTasksConfig = {
   enabled: true,
   allowFriendReminders: true,
+  reminderScope: "all_friends",
+  reminderThreads: [],
+  allowFriendRecurring: true,
+  recurringScope: "all_allowed",
+  recurringThreads: [],
+  maxFriendRecurringPerThread: 2,
   proactiveCaptureOwner: true,
   proactiveCaptureFriend: true,
   maxFriendRemindersPerThread: 5,
@@ -180,11 +186,16 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
     for (const tid of [...agentConfig.allowDirectThreads, ...agentConfig.allowGroupThreads]) {
       if (!map.has(tid)) map.set(tid, aliases[tid]?.trim() || tid);
     }
-    return Array.from(map.entries()).map(([id, label]) => ({
-      id,
-      label,
-      isOwner: agentConfig.threadRoles?.[id] === "owner",
-    }));
+    return Array.from(map.entries()).map(([id, label]) => {
+      const role = agentConfig.threadRoles?.[id];
+      return {
+        id,
+        label,
+        role: role || (id.endsWith("@chatroom") ? "guest" : "guest"),
+        isOwner: role === "owner",
+        isFriend: role === "friend",
+      };
+    });
   }, [
     chats,
     agentConfig.threadAliases,
@@ -192,6 +203,49 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
     agentConfig.allowDirectThreads,
     agentConfig.allowGroupThreads,
   ]);
+
+  const nonOwnerContacts = useMemo(
+    () =>
+      chatOptions
+        .filter((c) => !c.isOwner && c.id !== "filehelper")
+        .sort((a, b) => Number(b.isFriend) - Number(a.isFriend) || a.label.localeCompare(b.label, "zh")),
+    [chatOptions],
+  );
+
+  const reminderScope: "all_friends" | "selected" =
+    schCfg.reminderScope === "selected" ? "selected" : "all_friends";
+  const reminderThreads = schCfg.reminderThreads || [];
+  const allowFriendRecurring = schCfg.allowFriendRecurring !== false;
+  const recurringScope: "all_allowed" | "selected" =
+    schCfg.recurringScope === "selected" ? "selected" : "all_allowed";
+  const recurringThreads = schCfg.recurringThreads || [];
+
+  const isContactReminderAllowed = (c: { id: string; isFriend: boolean }): boolean => {
+    if (!schCfg.allowFriendReminders) return false;
+    if (reminderScope === "selected") return reminderThreads.includes(c.id);
+    return c.isFriend || reminderThreads.includes(c.id);
+  };
+
+  const toggleReminderThread = (threadId: string) => {
+    const exists = reminderThreads.includes(threadId);
+    const next = exists
+      ? reminderThreads.filter((id) => id !== threadId)
+      : [...reminderThreads, threadId];
+    onPatchScheduledConfig({ reminderThreads: next });
+  };
+
+  const toggleRecurringThread = (threadId: string) => {
+    const exists = recurringThreads.includes(threadId);
+    const next = exists
+      ? recurringThreads.filter((id) => id !== threadId)
+      : [...recurringThreads, threadId];
+    onPatchScheduledConfig({ recurringThreads: next });
+  };
+
+  const allowedReminderContacts = useMemo(
+    () => nonOwnerContacts.filter((c) => isContactReminderAllowed(c)),
+    [nonOwnerContacts, schCfg.allowFriendReminders, reminderScope, reminderThreads],
+  );
 
   const defaultOwnerThreadId = useMemo(() => {
     const owner = chatOptions.find((c) => c.isOwner);
@@ -452,10 +506,10 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="min-w-0">
             <div className="text-[13.5px] font-medium text-primary">
-              允许信任好友给自己设一次性小提醒
+              开放好友定时提醒权限
             </div>
             <div className="text-[12.5px] text-muted mt-0.5">
-              好友仅可给自己设一次性提醒；周期任务、代发他人和定时 Subagent 仅限 Owner
+              可按联系人精细授权；非 Owner 仅限给自己设提醒（绝不代发他人或触发 Subagent）
             </div>
           </div>
           <button
@@ -478,35 +532,219 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         </div>
 
         {schCfg.allowFriendReminders && (
-          <div className="flex items-center justify-between gap-4 py-3">
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-medium text-primary">
-                对信任好友启用大事贴心关心提醒（Friend）
+          <>
+            {/* Per-Contact Reminder Scope & Picker */}
+            <div className="py-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-primary">提醒权限名单</div>
+                  <div className="text-[12px] text-muted mt-0.5">
+                    {reminderScope === "selected"
+                      ? `当前仅对勾选的 ${reminderThreads.length} 位联系人开放（可自由勾选 Friend 或 Guest）`
+                      : `全部信任好友自动拥有权限，下方也可额外勾选个别 Guest 单独开放`}
+                  </div>
+                </div>
+                <div className="studio-segment shrink-0">
+                  {(
+                    [
+                      { id: "all_friends", label: "全部信任好友" },
+                      { id: "selected", label: "仅指定联系人" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-active={reminderScope === opt.id}
+                      onClick={() => {
+                        if (opt.id === "selected" && reminderThreads.length === 0) {
+                          const defaultIds = nonOwnerContacts
+                            .filter((c) => c.isFriend)
+                            .map((c) => c.id);
+                          onPatchScheduledConfig({
+                            reminderScope: "selected",
+                            reminderThreads: defaultIds,
+                          });
+                        } else {
+                          onPatchScheduledConfig({ reminderScope: opt.id });
+                        }
+                      }}
+                      className="studio-segment-item !py-1 !px-2.5 text-[12px]"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="text-[12.5px] text-muted mt-0.5">
-                好友聊到考试、面试、赶车等明确时间大事时，到点前以熟人口吻顺口关心一句（每人最多 2 条）
-              </div>
+
+              {nonOwnerContacts.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {nonOwnerContacts.map((c) => {
+                    const isExplicit = reminderThreads.includes(c.id);
+                    const isAutoFriend = reminderScope === "all_friends" && c.isFriend;
+                    const active = isAutoFriend || isExplicit;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        disabled={isAutoFriend}
+                        onClick={() => toggleReminderThread(c.id)}
+                        title={
+                          isAutoFriend
+                            ? "当前为「全部信任好友」模式，信任好友自动包含；切换为「仅指定联系人」可单独勾选"
+                            : active
+                              ? "点击取消提醒权限"
+                              : "点击授予提醒权限"
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] border transition-colors ${
+                          active
+                            ? "bg-[var(--emerald-soft)] border-emerald-500/40 text-emerald-tone font-medium"
+                            : "bg-surface-2/60 border-hairline text-muted hover:text-primary hover:border-strong"
+                        } ${isAutoFriend ? "opacity-85 cursor-default" : "cursor-pointer"}`}
+                      >
+                        <span className="truncate max-w-[130px]">{c.label}</span>
+                        <span className="text-[10.5px] opacity-75">
+                          {c.isFriend ? "Friend" : "Guest"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={schCfg.proactiveCaptureFriend !== false}
-              onClick={() =>
-                onPatchScheduledConfig({
-                  proactiveCaptureFriend: schCfg.proactiveCaptureFriend === false,
-                })
-              }
-              className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
-                schCfg.proactiveCaptureFriend !== false ? "bg-emerald-500" : "bg-surface-3"
-              }`}
-            >
-              <span
-                className={`block w-4 h-4 rounded-full bg-white shadow transform transition-transform ${
-                  schCfg.proactiveCaptureFriend !== false ? "translate-x-[18px]" : "translate-x-0"
+
+            {/* Recurring Reminders Permission */}
+            <div className="py-3 space-y-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-medium text-primary">
+                    允许已授权好友设周期性提醒（每天 / 工作日 / 每周）
+                  </div>
+                  <div className="text-[12.5px] text-muted mt-0.5">
+                    开启后可自然答应“每天十点喊我看书”等固定提醒（间隔型最短 1 小时，防刷屏）
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowFriendRecurring}
+                  onClick={() =>
+                    onPatchScheduledConfig({ allowFriendRecurring: !allowFriendRecurring })
+                  }
+                  className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                    allowFriendRecurring ? "bg-emerald-500" : "bg-surface-3"
+                  }`}
+                >
+                  <span
+                    className={`block w-4 h-4 rounded-full bg-white shadow transform transition-transform ${
+                      allowFriendRecurring ? "translate-x-[18px]" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {allowFriendRecurring && (
+                <div className="space-y-2.5 pl-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12px] text-muted">
+                      {recurringScope === "selected"
+                        ? `仅选中的 ${recurringThreads.length} 位可设周期提醒，其余授权好友仅限一次性`
+                        : "所有拥有提醒权限的好友均可设周期提醒"}
+                    </span>
+                    <div className="studio-segment shrink-0">
+                      {(
+                        [
+                          { id: "all_allowed", label: "全部授权好友" },
+                          { id: "selected", label: "仅指定好友" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-active={recurringScope === opt.id}
+                          onClick={() => {
+                            if (opt.id === "selected" && recurringThreads.length === 0) {
+                              onPatchScheduledConfig({
+                                recurringScope: "selected",
+                                recurringThreads: allowedReminderContacts
+                                  .filter((c) => c.isFriend)
+                                  .map((c) => c.id),
+                              });
+                            } else {
+                              onPatchScheduledConfig({ recurringScope: opt.id });
+                            }
+                          }}
+                          className="studio-segment-item !py-0.5 !px-2 text-[11.5px]"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {recurringScope === "selected" && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {allowedReminderContacts.length === 0 ? (
+                        <span className="text-[12px] text-faint">
+                          请先在上方「提醒权限名单」勾选至少一位联系人
+                        </span>
+                      ) : (
+                        allowedReminderContacts.map((c) => {
+                          const active = recurringThreads.includes(c.id);
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => toggleRecurringThread(c.id)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] border transition-colors ${
+                                active
+                                  ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-accent font-medium"
+                                  : "bg-surface-2/60 border-hairline text-muted hover:text-primary hover:border-strong"
+                              }`}
+                            >
+                              <span className="truncate max-w-[130px]">{c.label}</span>
+                              <span className="text-[10.5px] opacity-75">
+                                {active ? "含周期" : "仅单次"}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium text-primary">
+                  对已授权好友启用大事贴心关心提醒
+                </div>
+                <div className="text-[12.5px] text-muted mt-0.5">
+                  聊到考试、面试、赶车等明确时间大事时，到点前顺口关心一句（仅一次性，每人最多 2 条）
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={schCfg.proactiveCaptureFriend !== false}
+                onClick={() =>
+                  onPatchScheduledConfig({
+                    proactiveCaptureFriend: schCfg.proactiveCaptureFriend === false,
+                  })
+                }
+                className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                  schCfg.proactiveCaptureFriend !== false ? "bg-emerald-500" : "bg-surface-3"
                 }`}
-              />
-            </button>
-          </div>
+              >
+                <span
+                  className={`block w-4 h-4 rounded-full bg-white shadow transform transition-transform ${
+                    schCfg.proactiveCaptureFriend !== false ? "translate-x-[18px]" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+          </>
         )}
 
         {schCfg.enabled && (
@@ -526,7 +764,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
 
             {schCfg.allowFriendReminders && (
               <label className="flex items-center gap-2">
-                <span>单好友最多有效提醒</span>
+                <span>单好友有效提醒上限</span>
                 <NumericInput
                   min={1}
                   max={20}
@@ -534,6 +772,23 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                   value={schCfg.maxFriendRemindersPerThread}
                   onChange={(val) =>
                     onPatchScheduledConfig({ maxFriendRemindersPerThread: val })
+                  }
+                  className="studio-input w-16 h-8 px-2 text-right font-mono text-[12.5px]"
+                />
+                <span>条</span>
+              </label>
+            )}
+
+            {schCfg.allowFriendReminders && allowFriendRecurring && (
+              <label className="flex items-center gap-2">
+                <span>单好友周期上限</span>
+                <NumericInput
+                  min={1}
+                  max={10}
+                  fallback={2}
+                  value={schCfg.maxFriendRecurringPerThread ?? 2}
+                  onChange={(val) =>
+                    onPatchScheduledConfig({ maxFriendRecurringPerThread: val })
                   }
                   className="studio-input w-16 h-8 px-2 text-right font-mono text-[12.5px]"
                 />
@@ -654,9 +909,13 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                             贴心捕捉
                           </span>
                         )}
-                        {task.createdByRole === "friend" && (
+                        {(task.createdByRole === "friend" || task.createdByRole === "guest") && (
                           <span className="px-1.5 py-0.5 rounded bg-[var(--cyan-soft)] text-cyan-tone text-[11px]">
-                            {task.origin === "proactive" ? "好友大事" : "好友自设"}
+                            {task.origin === "proactive"
+                              ? "好友大事"
+                              : task.createdByRole === "guest"
+                                ? "指定联系人自设"
+                                : "好友自设"}
                           </span>
                         )}
                       </div>

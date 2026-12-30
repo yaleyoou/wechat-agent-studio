@@ -1049,6 +1049,12 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   scheduledTasks: {
                     enabled: true,
                     allowFriendReminders: true,
+                    reminderScope: "all_friends",
+                    reminderThreads: [],
+                    allowFriendRecurring: true,
+                    recurringScope: "all_allowed",
+                    recurringThreads: [],
+                    maxFriendRecurringPerThread: 2,
                     proactiveCaptureOwner: true,
                     proactiveCaptureFriend: true,
                     maxFriendRemindersPerThread: 5,

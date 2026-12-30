@@ -512,13 +512,33 @@ export interface UpsertScheduledTaskInput {
 
 export interface ScheduledTasksConfig {
   enabled: boolean;
-  /** Allow Friend-role contacts to set one-shot reminders for themselves (default true) */
+  /** Allow authorized non-owner contacts to set reminders for themselves (default true) */
   allowFriendReminders: boolean;
+  /**
+   * Who gets non-owner reminder capability:
+   * - "all_friends" (default): all Friend-role contacts (+ any extra contacts listed in reminderThreads)
+   * - "selected": ONLY contacts explicitly checked in reminderThreads (can include Friend or Guest)
+   */
+  reminderScope?: "all_friends" | "selected";
+  /** Whitelisted contact threadIds granted non-owner reminder capability */
+  reminderThreads?: string[];
+  /** Allow authorized non-owner contacts to set recurring self-reminders (daily / weekdays / weekly / interval >= 60m) */
+  allowFriendRecurring?: boolean;
+  /**
+   * Who gets non-owner recurring reminder capability when allowFriendRecurring is true:
+   * - "all_allowed" (default): all contacts who already have reminder capability
+   * - "selected": ONLY contacts checked in recurringThreads (must also have reminder capability)
+   */
+  recurringScope?: "all_allowed" | "selected";
+  /** Whitelisted contact threadIds granted recurring self-reminder capability */
+  recurringThreads?: string[];
+  /** Max active recurring reminders a single non-owner thread can hold simultaneously (default 2) */
+  maxFriendRecurringPerThread?: number;
   /** Auto-capture clear-time important plans from Owner chat for thoughtful advance reminders (default true) */
   proactiveCaptureOwner?: boolean;
-  /** Auto-capture major plans from Friend chat for warm human-like check-ins (default true) */
+  /** Auto-capture major plans from authorized non-owner contacts for warm human-like check-ins (default true) */
   proactiveCaptureFriend?: boolean;
-  /** Max active reminders a single Friend thread can hold simultaneously (default 5) */
+  /** Max active reminders a single non-owner thread can hold simultaneously (default 5) */
   maxFriendRemindersPerThread: number;
   /** Missed-run grace window in minutes on app startup/wake (default 15) */
   missedGraceMinutes: number;

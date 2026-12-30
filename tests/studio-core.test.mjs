@@ -23,8 +23,14 @@ import { MomentsEngine } from "../dist-electron/electron/agent/moments-engine.js
 import { StickerManager } from "../dist-electron/electron/agent/sticker-manager.js";
 import { ProviderManager, isModelIncompatibleWithHarness } from "../dist-electron/electron/harness/provider-manager.js";
 import { agyModelHasBuiltInEffort } from "../dist-electron/electron/harness/agy-runner.js";
-import { AgentEngine, resolveEffectiveThreadOverride } from "../dist-electron/electron/agent/agent-engine.js";
 import {
+  AgentEngine,
+  isThreadAllowedRecurringReminders,
+  isThreadAllowedReminders,
+  resolveEffectiveThreadOverride,
+} from "../dist-electron/electron/agent/agent-engine.js";
+import {
+  dedupeTrailingEmoji,
   detectPersonaLeak,
   humanizeWeChatBubble,
   sanitizeSearchCitationsAndUrls,
@@ -1051,4 +1057,68 @@ test("Cross-harness override isolation & AGY built-in effort detection", () => {
   assert.equal(isModelIncompatibleWithHarness("gpt-6.3-astra", "agy"), true);
   assert.equal(isModelIncompatibleWithHarness("claude-opus-5-5-high", "agy"), false);
   assert.equal(isModelIncompatibleWithHarness("gemini-4-neon-xhigh", "codex"), true);
+});
+
+test("Per-contact reminder & recurring permissions + repeated trailing emoji deduplication", () => {
+  // 1. Selected-contacts scope allows ticked Guest and blocks unticked Friend
+  const selectedCfg = {
+    scheduledTasks: {
+      enabled: true,
+      allowFriendReminders: true,
+      reminderScope: "selected",
+      reminderThreads: ["wxid_chestnut", "wxid_guest_vip"],
+      allowFriendRecurring: true,
+      recurringScope: "selected",
+      recurringThreads: ["wxid_chestnut"],
+      maxFriendRecurringPerThread: 2,
+      maxFriendRemindersPerThread: 5,
+      missedGraceMinutes: 15,
+    },
+  };
+  assert.equal(isThreadAllowedReminders(selectedCfg, "wxid_owner", "owner"), true);
+  assert.equal(isThreadAllowedReminders(selectedCfg, "wxid_chestnut", "friend"), true);
+  assert.equal(isThreadAllowedReminders(selectedCfg, "wxid_other_friend", "friend"), false);
+  assert.equal(isThreadAllowedReminders(selectedCfg, "wxid_guest_vip", "guest"), true);
+  assert.equal(isThreadAllowedReminders(selectedCfg, "wxid_other_guest", "guest"), false);
+
+  assert.equal(isThreadAllowedRecurringReminders(selectedCfg, "wxid_chestnut", "friend"), true);
+  assert.equal(isThreadAllowedRecurringReminders(selectedCfg, "wxid_guest_vip", "guest"), false);
+  assert.equal(isThreadAllowedRecurringReminders(selectedCfg, "wxid_other_friend", "friend"), false);
+
+  // 2. all_friends scope allows all Friends plus explicitly whitelisted Guest
+  const allFriendsCfg = {
+    scheduledTasks: {
+      enabled: true,
+      allowFriendReminders: true,
+      reminderScope: "all_friends",
+      reminderThreads: ["wxid_guest_vip"],
+      allowFriendRecurring: true,
+      recurringScope: "all_allowed",
+      recurringThreads: [],
+      maxFriendRecurringPerThread: 2,
+      maxFriendRemindersPerThread: 5,
+      missedGraceMinutes: 15,
+    },
+  };
+  assert.equal(isThreadAllowedReminders(allFriendsCfg, "wxid_any_friend", "friend"), true);
+  assert.equal(isThreadAllowedReminders(allFriendsCfg, "wxid_guest_vip", "guest"), true);
+  assert.equal(isThreadAllowedReminders(allFriendsCfg, "wxid_random_guest", "guest"), false);
+  assert.equal(isThreadAllowedRecurringReminders(allFriendsCfg, "wxid_any_friend", "friend"), true);
+
+  // 3. Repeated trailing emoji deduplication stops 4x consecutive 👀 AI spam
+  const r1 = dedupeTrailingEmoji("明晚十点喊你看书 👀", []);
+  assert.equal(r1.text, "明晚十点喊你看书 👀");
+  assert.equal(r1.trailingEmoji, "👀");
+
+  const r2 = dedupeTrailingEmoji("后面再想个办法 👀", [r1.trailingEmoji]);
+  assert.equal(r2.text, "后面再想个办法");
+  assert.equal(r2.trailingEmoji, null);
+
+  // Collapses stacked identical emojis in one bubble
+  const r3 = dedupeTrailingEmoji("安排上 👀👀", []);
+  assert.equal(r3.text, "安排上 👀");
+
+  // Never strips an emoji-only reply to empty string
+  const r4 = dedupeTrailingEmoji("😂", ["😂"]);
+  assert.equal(r4.text, "😂");
 });

@@ -713,3 +713,59 @@ export function humanizeWeChatBubble(
 
   return out;
 }
+
+// Matches a trailing Unicode emoji cluster (including variation selectors, skin-tone modifiers & ZWJ sequences)
+const TRAILING_EMOJI_CLUSTER_RE =
+  /((?:\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*))$/u;
+
+export function extractTrailingEmoji(text: string): string | null {
+  const trimmed = (text || "").trimEnd();
+  if (!trimmed) return null;
+  const m = TRAILING_EMOJI_CLUSTER_RE.exec(trimmed);
+  return m ? m[1] : null;
+}
+
+/**
+ * Prevent robotic in-context emoji repetition (e.g. ending 4 consecutive replies with `👀`):
+ * - Collapses stacked identical trailing emojis (e.g. `明晚喊你 👀👀` -> `明晚喊你 👀`).
+ * - If the trailing emoji already appeared in `recentEmojis` (recent turns or an earlier bubble in the same turn),
+ *   strips it cleanly while preserving the text (never empties an emoji-only bubble).
+ */
+export function dedupeTrailingEmoji(
+  text: string,
+  recentEmojis: readonly string[]
+): { text: string; trailingEmoji: string | null } {
+  const raw = (text || "").trim();
+  if (!raw) return { text: raw, trailingEmoji: null };
+
+  const normalizeEmojiKey = (e: string) => e.replace(/\uFE0F/g, "");
+  const recentSet = new Set(recentEmojis.map(normalizeEmojiKey).filter(Boolean));
+
+  // First collapse stacked identical trailing emojis like "明晚喊你 👀👀" -> "明晚喊你 👀"
+  let out = raw;
+  let lastEmoji = extractTrailingEmoji(out);
+  if (!lastEmoji) return { text: out, trailingEmoji: null };
+
+  const key = normalizeEmojiKey(lastEmoji);
+  while (true) {
+    const withoutLast = out.slice(0, out.length - lastEmoji.length).trimEnd();
+    if (!withoutLast) break;
+    const prevEmoji = extractTrailingEmoji(withoutLast);
+    if (prevEmoji && normalizeEmojiKey(prevEmoji) === key) {
+      out = withoutLast;
+      lastEmoji = prevEmoji;
+    } else {
+      break;
+    }
+  }
+
+  // If this trailing emoji was already used recently, strip it (unless bubble is purely emoji)
+  if (recentSet.has(key)) {
+    const stripped = out.slice(0, out.length - lastEmoji.length).trimEnd();
+    if (stripped.length > 0) {
+      return { text: stripped, trailingEmoji: null };
+    }
+  }
+
+  return { text: out, trailingEmoji: lastEmoji };
+}
