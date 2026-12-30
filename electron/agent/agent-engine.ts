@@ -5429,9 +5429,10 @@ export class AgentEngine {
         seq,
         messageId,
         serverId: msg.serverId || null,
-        isActionable: false,
+        isActionable: true,
         isSelfTrigger: opts.isSelfTrigger,
-        content: "[对方发了一个表情包]",
+        content:
+          "[对方发了一个表情包（图片暂时未能加载，看不清画面；如果结合前文语境适合顺口接话或回个表情包就自然回复，不适合硬接直接输出 [[NO_REPLY]]，绝不要提加载失败或网络/技术原因）]",
         imagePaths: [],
         senderName: msg.senderName || null,
         quoteText: null,

@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -24,6 +25,7 @@ import type {
   ActivityEvent,
   AgentConfig,
   AppSnapshot,
+  CustomDesktopPetItem,
   DistillStyleRequest,
   FetchModelsRequest,
   HarnessDetection,
@@ -35,6 +37,7 @@ import type {
   MessageFileInfoResult,
   ProviderProfile,
   ScrapeDesktopWeChatRequest,
+  StickerDnsDiagnosticResult,
   ThreadMemoryEpisode,
   UpsertScheduledTaskInput,
   WeChatAccount,
@@ -886,6 +889,44 @@ function createWindow(): BrowserWindow {
   });
 
   return win;
+}
+
+function mimeForImageExt(ext: string): string | null {
+  const clean = ext.toLowerCase();
+  if (clean === ".png") return "image/png";
+  if (clean === ".jpg" || clean === ".jpeg") return "image/jpeg";
+  if (clean === ".webp") return "image/webp";
+  if (clean === ".gif") return "image/gif";
+  if (clean === ".svg") return "image/svg+xml";
+  return null;
+}
+
+function resolveSafeCustomAssetPath(filename: string): string | null {
+  if (!filename || typeof filename !== "string" || !store) return null;
+  const base = path.basename(filename.trim());
+  if (!base || base === "." || base === ".." || base.includes("/") || base.includes("\\")) {
+    return null;
+  }
+  const full = path.resolve(store.customAssetsDir, base);
+  if (!full.startsWith(path.resolve(store.customAssetsDir) + path.sep)) return null;
+  return full;
+}
+
+function readCustomAssetDataUrl(filename: string): string | null {
+  try {
+    const full = resolveSafeCustomAssetPath(filename);
+    if (!full || !fs.existsSync(full)) return null;
+    const lst = fs.lstatSync(full);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size <= 0 || lst.size > 16 * 1024 * 1024) {
+      return null;
+    }
+    const mime = mimeForImageExt(path.extname(full));
+    if (!mime) return null;
+    const buf = fs.readFileSync(full);
+    return `data:${mime};base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -2375,6 +2416,505 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  const pruneOrphanedCustomAssets = (): void => {
+    try {
+      if (!fs.existsSync(store.customAssetsDir)) return;
+      const cfg = store.getAgentConfig();
+      const referenced = new Set<string>();
+      if (cfg.customAppearance?.wallpaperFile) referenced.add(cfg.customAppearance.wallpaperFile);
+      for (const pet of cfg.desktopPet?.customPets || []) {
+        if (pet.idleImageFile) referenced.add(pet.idleImageFile);
+        if (pet.happyImageFile) referenced.add(pet.happyImageFile);
+        if (pet.sleepImageFile) referenced.add(pet.sleepImageFile);
+      }
+      const now = Date.now();
+      for (const entry of fs.readdirSync(store.customAssetsDir)) {
+        if (referenced.has(entry)) continue;
+        const full = resolveSafeCustomAssetPath(entry);
+        if (!full) continue;
+        try {
+          const st = fs.lstatSync(full);
+          if (st.isFile() && !st.isSymbolicLink() && now - st.mtimeMs > 30 * 60_000) {
+            fs.unlinkSync(full);
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  };
+  pruneOrphanedCustomAssets();
+
+  const cleanupUnreferencedCustomAsset = (filename: string | null | undefined): void => {
+    if (!filename) return;
+    const cfg = store.getAgentConfig();
+    if (cfg.customAppearance?.wallpaperFile === filename) return;
+    for (const pet of cfg.desktopPet?.customPets || []) {
+      if (
+        pet.idleImageFile === filename ||
+        pet.happyImageFile === filename ||
+        pet.sleepImageFile === filename
+      ) {
+        return;
+      }
+    }
+    const full = resolveSafeCustomAssetPath(filename);
+    if (full && fs.existsSync(full)) {
+      try {
+        fs.unlinkSync(full);
+      } catch {
+        // non-fatal cleanup
+      }
+    }
+  };
+
+  ipcMain.handle("studio:getCustomAssetDataUrl", async (_e, filename: string) => {
+    const dataUrl = readCustomAssetDataUrl(filename);
+    if (!dataUrl) {
+      return { ok: false, error: "资源文件不存在或格式不受支持" };
+    }
+    return { ok: true, dataUrl };
+  });
+
+  ipcMain.handle("studio:pickWallpaperImage", async (_e, providedPath?: string) => {
+    try {
+      let srcPath = typeof providedPath === "string" ? providedPath.trim() : "";
+      if (!srcPath) {
+        const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+          title: "选择自定义皮肤背景壁纸",
+          properties: ["openFile"],
+          filters: [{ name: "壁纸图片", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
+        });
+        if (picked.canceled || !picked.filePaths[0]) {
+          return { ok: false, canceled: true };
+        }
+        srcPath = picked.filePaths[0];
+      }
+      if (!fs.existsSync(srcPath) || !fs.statSync(srcPath).isFile()) {
+        return { ok: false, error: "所选文件不存在" };
+      }
+      const st = fs.statSync(srcPath);
+      if (st.size > 15 * 1024 * 1024) {
+        return { ok: false, error: "壁纸图片请小于 15 MB" };
+      }
+      const ext = path.extname(srcPath).toLowerCase() || ".png";
+      if (!mimeForImageExt(ext) || ext === ".svg") {
+        return { ok: false, error: "仅支持 PNG、JPG、WebP 或 GIF 壁纸" };
+      }
+      await fsp.mkdir(store.customAssetsDir, { recursive: true, mode: 0o700 });
+      const prevFile = store.getAgentConfig().customAppearance?.wallpaperFile;
+      const destFile = `wallpaper-${Date.now()}-${randomUUID().slice(0, 6)}${ext}`;
+      const destPath = path.join(store.customAssetsDir, destFile);
+      await fsp.copyFile(srcPath, destPath);
+      const curApp = store.getAgentConfig().customAppearance || {};
+      const updated = store.updateAgentConfig({
+        customAppearance: {
+          ...curApp,
+          wallpaperFile: destFile,
+        },
+      });
+      if (prevFile && prevFile !== destFile) {
+        cleanupUnreferencedCustomAsset(prevFile);
+      }
+      emitState({ agentConfig: updated });
+      const dataUrl = readCustomAssetDataUrl(destFile);
+      return { ok: true, file: destFile, dataUrl: dataUrl || undefined };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("studio:clearWallpaperImage", async () => {
+    const cur = store.getAgentConfig();
+    const prevFile = cur.customAppearance?.wallpaperFile;
+    const updated = store.updateAgentConfig({
+      customAppearance: {
+        ...(cur.customAppearance || {}),
+        wallpaperFile: null,
+      },
+    });
+    if (prevFile) {
+      cleanupUnreferencedCustomAsset(prevFile);
+    }
+    emitState({ agentConfig: updated });
+    return { ok: true, agentConfig: updated };
+  });
+
+  ipcMain.handle("studio:pickCustomPetImage", async (_e, providedPath?: string) => {
+    try {
+      let srcPath = typeof providedPath === "string" ? providedPath.trim() : "";
+      if (!srcPath) {
+        const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+          title: "选择自定义桌面灵宠形象（推荐使用透明底 PNG / GIF / WebP / SVG）",
+          properties: ["openFile"],
+          filters: [{ name: "灵宠图片", extensions: ["png", "webp", "gif", "svg", "jpg", "jpeg"] }],
+        });
+        if (picked.canceled || !picked.filePaths[0]) {
+          return { ok: false, canceled: true };
+        }
+        srcPath = picked.filePaths[0];
+      }
+      if (!fs.existsSync(srcPath) || !fs.statSync(srcPath).isFile()) {
+        return { ok: false, error: "所选文件不存在" };
+      }
+      const st = fs.statSync(srcPath);
+      if (st.size > 6 * 1024 * 1024) {
+        return { ok: false, error: "灵宠图片请小于 6 MB" };
+      }
+      const ext = path.extname(srcPath).toLowerCase() || ".png";
+      if (!mimeForImageExt(ext)) {
+        return { ok: false, error: "仅支持 PNG、WebP、GIF、SVG 或 JPG 图片" };
+      }
+      await fsp.mkdir(store.customAssetsDir, { recursive: true, mode: 0o700 });
+      const destFile = `pet-${Date.now()}-${randomUUID().slice(0, 6)}${ext}`;
+      const destPath = path.join(store.customAssetsDir, destFile);
+      await fsp.copyFile(srcPath, destPath);
+      const dataUrl = readCustomAssetDataUrl(destFile);
+      return { ok: true, file: destFile, dataUrl: dataUrl || undefined };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("studio:generateCustomPetImage", async (_e, rawPrompt: string) => {
+    const prompt = String(rawPrompt || "").trim();
+    if (!prompt) {
+      return { ok: false, error: "请先描述你想生成的灵宠形象" };
+    }
+    try {
+      const cfg = store.getAgentConfig();
+      if (cfg.imageGen?.enabled === false) {
+        return { ok: false, error: "生图能力当前已关闭，请先在「设置 → 生图与视觉」开启" };
+      }
+      let activeCodexProvider: ProviderProfile | undefined;
+      try {
+        activeCodexProvider = providerManager.getActiveProvider("codex", cfg.activeProviderIds);
+      } catch {
+        activeCodexProvider = undefined;
+      }
+      const toolsDir = path.join(store.workspaceDir, "tools");
+      const scriptPath = await imageGenService.ensureToolScript(
+        toolsDir,
+        cfg.imageGen,
+        activeCodexProvider
+      );
+      await fsp.mkdir(store.customAssetsDir, { recursive: true, mode: 0o700 });
+      const destFile = `pet-ai-${Date.now()}-${randomUUID().slice(0, 6)}.png`;
+      const destPath = path.join(store.customAssetsDir, destFile);
+      const removeDestQuietly = () => {
+        try {
+          if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      };
+
+      const runDetachedChild = (cmd: string, args: string[], timeoutMs: number): Promise<void> =>
+        new Promise((resolve, reject) => {
+          const child = spawn(cmd, args, {
+            detached: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let stderr = "";
+          child.stderr?.on("data", (chunk: Buffer) => {
+            if (stderr.length < 4096) stderr += chunk.toString("utf8");
+          });
+          let settled = false;
+          const finish = (err?: Error) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err) reject(err);
+            else resolve();
+          };
+          const timer = setTimeout(() => {
+            try {
+              if (child.pid) process.kill(-child.pid, "SIGKILL");
+            } catch {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // ignore
+              }
+            }
+            finish(new Error("AI 生图超时，请检查生图 API 配置后重试"));
+          }, timeoutMs);
+          child.on("error", (err) => finish(err));
+          child.on("close", (code) => {
+            if (code === 0) finish();
+            else finish(new Error((stderr || `生图进程退出码 ${code ?? "unknown"}`).trim().slice(0, 260)));
+          });
+        });
+
+      const fullPrompt = [
+        `Cute chibi desktop pet mascot sticker illustration of: ${prompt}.`,
+        "Centered full-body character with clean bold silhouette, expressive cute eyes, glossy soft shading, studio mascot icon style.",
+        "Pure solid white background (#FFFFFF) with generous margin around the character, NO text, NO watermark, NO frame, NO drop shadow on edges.",
+      ].join(" ");
+
+      try {
+        await runDetachedChild(
+          scriptPath,
+          [
+            "generate",
+            "--prompt",
+            fullPrompt,
+            "--size",
+            "1024x1024",
+            "--quality",
+            cfg.imageGen?.defaultQuality || "medium",
+            "--out",
+            destPath,
+            "--force",
+          ],
+          120_000
+        );
+      } catch (genErr) {
+        removeDestQuietly();
+        throw genErr;
+      }
+
+      if (!fs.existsSync(destPath) || fs.statSync(destPath).size === 0) {
+        removeDestQuietly();
+        return { ok: false, error: "生图完成但未输出图片文件" };
+      }
+
+      // Best-effort border flood-fill matting to convert solid white background into transparent PNG
+      const mattingPy = `
+import sys
+from collections import deque
+try:
+    from PIL import Image
+except Exception:
+    sys.exit(0)
+p = sys.argv[1]
+im = Image.open(p).convert("RGBA")
+im.thumbnail((512, 512), Image.LANCZOS)
+w, h = im.size
+px = im.load()
+corners = [px[0, 0], px[w - 1, 0], px[0, h - 1], px[w - 1, h - 1]]
+bg = tuple(int(sum(c[i] for c in corners) / 4) for i in range(3))
+def close_to_bg(c):
+    return abs(c[0] - bg[0]) + abs(c[1] - bg[1]) + abs(c[2] - bg[2]) <= 62
+visited = bytearray(w * h)
+q = deque()
+for x in range(w):
+    q.append((x, 0))
+    q.append((x, h - 1))
+for y in range(h):
+    q.append((0, y))
+    q.append((w - 1, y))
+while q:
+    x, y = q.popleft()
+    idx = y * w + x
+    if visited[idx]:
+        continue
+    visited[idx] = 1
+    c = px[x, y]
+    if close_to_bg(c):
+        px[x, y] = (c[0], c[1], c[2], 0)
+        if x > 0: q.append((x - 1, y))
+        if x + 1 < w: q.append((x + 1, y))
+        if y > 0: q.append((x, y - 1))
+        if y + 1 < h: q.append((x, y + 1))
+bbox = im.getbbox()
+if bbox:
+    im = im.crop(bbox)
+im.save(p, "PNG", optimize=True)
+`;
+      const venvPythonCandidate = path.join(
+        os.homedir(),
+        ".codex",
+        "skills",
+        "mlsys-imagegen",
+        ".venv",
+        "bin",
+        "python"
+      );
+      const mattingPython = fs.existsSync(venvPythonCandidate) ? venvPythonCandidate : "python3";
+      await runDetachedChild(mattingPython, ["-c", mattingPy, destPath], 15_000).catch(() => {});
+
+      const dataUrl = readCustomAssetDataUrl(destFile);
+      if (!dataUrl) {
+        removeDestQuietly();
+        return { ok: false, error: "读取生成的灵宠图片失败" };
+      }
+      return { ok: true, file: destFile, dataUrl };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle(
+    "studio:saveCustomDesktopPet",
+    async (
+      _e,
+      input: {
+        id?: string;
+        name: string;
+        description?: string;
+        idleImageFile: string;
+        happyImageFile?: string | null;
+        sleepImageFile?: string | null;
+        patLines?: string[];
+        selectAfterSave?: boolean;
+      }
+    ) => {
+      try {
+        const cleanName = String(input?.name || "").trim().slice(0, 28);
+        const idleFile = path.basename(String(input?.idleImageFile || "").trim());
+        if (!cleanName) return { ok: false, error: "请给灵宠起个名字" };
+        if (!idleFile || !readCustomAssetDataUrl(idleFile)) {
+          return { ok: false, error: "请先上传或生成灵宠主形象图片" };
+        }
+        const curCfg = store.getAgentConfig();
+        const basePet = curCfg.desktopPet ?? {
+          enabled: true,
+          character: "cyber-cat" as const,
+          size: "md" as const,
+          opacity: 1,
+          locked: false,
+          notifyIncoming: true,
+          notifyReminders: true,
+          showTaskStatus: true,
+          customPets: [],
+        };
+        const existingList = [...(basePet.customPets || [])];
+        const petId =
+          input?.id && existingList.some((p) => p.id === input.id)
+            ? input.id
+            : `custom-${randomUUID().slice(0, 8)}`;
+        const prevItem = existingList.find((p) => p.id === petId);
+        if (!prevItem && existingList.length >= 16) {
+          return { ok: false, error: "最多支持保存 16 个自定义灵宠，请先删除不常用的灵宠后再新增" };
+        }
+        const cleanHappy = input.happyImageFile ? path.basename(input.happyImageFile.trim()) : null;
+        const cleanSleep = input.sleepImageFile ? path.basename(input.sleepImageFile.trim()) : null;
+        const cleanPatLines = Array.isArray(input.patLines)
+          ? input.patLines
+              .map((s) => String(s || "").trim().slice(0, 80))
+              .filter(Boolean)
+              .slice(0, 8)
+          : undefined;
+        const nextItem: CustomDesktopPetItem = {
+          id: petId,
+          name: cleanName,
+          ...(input.description?.trim() ? { description: input.description.trim().slice(0, 80) } : {}),
+          idleImageFile: idleFile,
+          ...(cleanHappy && readCustomAssetDataUrl(cleanHappy) ? { happyImageFile: cleanHappy } : {}),
+          ...(cleanSleep && readCustomAssetDataUrl(cleanSleep) ? { sleepImageFile: cleanSleep } : {}),
+          ...(cleanPatLines && cleanPatLines.length > 0 ? { patLines: cleanPatLines } : {}),
+          createdAt: prevItem?.createdAt || Date.now(),
+        };
+        const nextList = prevItem
+          ? existingList.map((p) => (p.id === petId ? nextItem : p))
+          : [nextItem, ...existingList].slice(0, 16);
+        const updated = store.updateAgentConfig({
+          desktopPet: {
+            ...basePet,
+            customPets: nextList,
+            ...(input.selectAfterSave !== false ? { character: petId, enabled: true } : {}),
+          },
+        });
+        if (prevItem) {
+          for (const oldFile of [prevItem.idleImageFile, prevItem.happyImageFile, prevItem.sleepImageFile]) {
+            if (
+              oldFile &&
+              oldFile !== nextItem.idleImageFile &&
+              oldFile !== nextItem.happyImageFile &&
+              oldFile !== nextItem.sleepImageFile
+            ) {
+              cleanupUnreferencedCustomAsset(oldFile);
+            }
+          }
+        }
+        emitState({ agentConfig: updated });
+        emitActivity("success", "system", `已保存自定义桌面灵宠：${nextItem.name}`);
+        return { ok: true, pet: nextItem, agentConfig: updated };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle("studio:deleteCustomDesktopPet", async (_e, petId: string) => {
+    try {
+      const cleanId = String(petId || "").trim();
+      const curCfg = store.getAgentConfig();
+      const basePet = curCfg.desktopPet;
+      if (!basePet) return { ok: false, error: "灵宠配置不存在" };
+      const target = (basePet.customPets || []).find((p) => p.id === cleanId);
+      if (!target) return { ok: false, error: "未找到该自定义灵宠" };
+      const nextList = (basePet.customPets || []).filter((p) => p.id !== cleanId);
+      const nextChar = basePet.character === cleanId ? "cyber-cat" : basePet.character;
+      const updated = store.updateAgentConfig({
+        desktopPet: {
+          ...basePet,
+          character: nextChar,
+          customPets: nextList,
+        },
+      });
+      cleanupUnreferencedCustomAsset(target.idleImageFile);
+      cleanupUnreferencedCustomAsset(target.happyImageFile);
+      cleanupUnreferencedCustomAsset(target.sleepImageFile);
+      emitState({ agentConfig: updated });
+      emitActivity("info", "system", `已删除自定义桌面灵宠：${target.name}`);
+      return { ok: true, agentConfig: updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("studio:checkStickerDns", async (): Promise<StickerDnsDiagnosticResult> => {
+    const domains = ["emoji.qpic.cn", "vweixinf.tc.qq.com", "sgshort.wechat.com"];
+    const isFakeIpAddr = (addr: string): boolean => {
+      const s = addr.trim().toLowerCase();
+      if (/^198\.1[89]\./.test(s)) return true;
+      if (s.startsWith("2001:2::") || s.startsWith("fc00:") || s.startsWith("fd")) return true;
+      return false;
+    };
+    const checkedDomains: StickerDnsDiagnosticResult["checkedDomains"] = [];
+    for (const domain of domains) {
+      try {
+        const records = await dns.lookup(domain, { all: true });
+        const addresses = records.map((r) => r.address);
+        checkedDomains.push({
+          domain,
+          addresses,
+          isFakeIp: addresses.some(isFakeIpAddr),
+        });
+      } catch {
+        checkedDomains.push({ domain, addresses: [], isFakeIp: false });
+      }
+    }
+    const blockedByFakeIp = checkedDomains.some(
+      (d) => (d.domain.endsWith("qpic.cn") || d.domain.endsWith("qq.com")) && d.isFakeIp
+    );
+    const recommendedFilterYaml = [
+      "dns:",
+      "  fake-ip-filter:",
+      "    - '+.qpic.cn'",
+      "    - '+.qq.com'",
+      "    - '+.qlogo.cn'",
+      "    - '+.gtimg.cn'",
+      "    - '+.wechat.com'",
+      "    - '+.weixincdn.com'",
+    ].join("\n");
+    return {
+      ok: true,
+      blockedByFakeIp,
+      checkedDomains,
+      recommendedFilterYaml,
+    };
+  });
+
+  ipcMain.handle("studio:openDataDir", async () => {
+    await shell.openPath(store.baseDir);
+    return { ok: true, path: store.baseDir };
+  });
+
   ipcMain.on(
     "studio:reportActiveView",
     (_e, state: { tab?: string; threadId?: string | null }) => {
@@ -2591,6 +3131,7 @@ async function bootstrapServices(): Promise<void> {
     saveFocusTimer: (timer) => {
       store.saveStateJson("desktop-pet-timer.json", timer);
     },
+    resolveAssetDataUrl: (filename) => readCustomAssetDataUrl(filename),
     onFocusTimerCompleted: ({ label }) => {
       const cfg = store.getAgentConfig();
       if (cfg.notificationSound !== false) {

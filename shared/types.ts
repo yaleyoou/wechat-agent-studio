@@ -9,9 +9,46 @@ export type SandboxMode = "danger-full-access" | "workspace-write" | "read-only"
 
 export type UiSkinId = "obsidian" | "mist" | "jade" | "latte" | "nord" | "aurora";
 
-export type DesktopPetCharacterId = "cyber-cat" | "mochi-spirit" | "aurora-fox";
+export type BuiltinDesktopPetCharacterId = "cyber-cat" | "mochi-spirit" | "aurora-fox";
+
+export type DesktopPetCharacterId = BuiltinDesktopPetCharacterId | (string & {});
 
 export type DesktopPetSize = "sm" | "md" | "lg";
+
+export interface CustomDesktopPetItem {
+  id: string;
+  name: string;
+  description?: string;
+  /** Basename inside storeDir/custom-assets/ (PNG/WebP/GIF/SVG) */
+  idleImageFile: string;
+  /** Optional alternate image for happy / pat / message / reminder */
+  happyImageFile?: string | null;
+  /** Optional alternate image for nighttime sleeping */
+  sleepImageFile?: string | null;
+  /** Optional custom speech lines when patted */
+  patLines?: string[];
+  createdAt: number;
+}
+
+export interface CustomAppearanceConfig {
+  /** Basename inside storeDir/custom-assets/ */
+  wallpaperFile?: string | null;
+  /** "chat" applies wallpaper to ChatWorkbench canvas; "window" applies to whole app glass backdrop */
+  wallpaperScope?: "chat" | "window";
+  /** Backdrop blur radius in px (0..20, default 4) */
+  wallpaperBlur?: number;
+  /** Theme-matched scrim overlay opacity (0.15..0.92, default 0.62) */
+  wallpaperOverlayOpacity?: number;
+  /** Optional custom hex accent color override (e.g. "#ec4899") */
+  accentColor?: string | null;
+}
+
+export interface StickerDnsDiagnosticResult {
+  ok: boolean;
+  blockedByFakeIp: boolean;
+  checkedDomains: Array<{ domain: string; addresses: string[]; isFakeIp: boolean }>;
+  recommendedFilterYaml: string;
+}
 
 export interface DesktopPetConfig {
   enabled: boolean;
@@ -22,6 +59,7 @@ export interface DesktopPetConfig {
   notifyIncoming: boolean;
   notifyReminders: boolean;
   showTaskStatus: boolean;
+  customPets?: CustomDesktopPetItem[];
 }
 
 export interface MacPermissionsStatus {
@@ -563,6 +601,7 @@ export interface AgentConfig {
   humanRealism?: HumanRealismConfig;
   scheduledTasks?: ScheduledTasksConfig;
   uiSkin?: UiSkinId;
+  customAppearance?: CustomAppearanceConfig;
   desktopPet?: DesktopPetConfig;
 }
 
@@ -830,6 +869,39 @@ export interface StudioApi {
     label?: string
   ) => Promise<{ ok: boolean; active: boolean; endAt?: number; label?: string }>;
   resetDesktopPetPosition: () => Promise<{ ok: boolean }>;
+  pickWallpaperImage: (
+    filePath?: string
+  ) => Promise<{ ok: boolean; file?: string; dataUrl?: string; canceled?: boolean; error?: string }>;
+  clearWallpaperImage: () => Promise<{ ok: boolean; agentConfig?: AgentConfig }>;
+  getCustomAssetDataUrl: (
+    filename: string
+  ) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
+  pickCustomPetImage: (
+    filePath?: string
+  ) => Promise<{ ok: boolean; file?: string; dataUrl?: string; canceled?: boolean; error?: string }>;
+  generateCustomPetImage: (
+    prompt: string
+  ) => Promise<{ ok: boolean; file?: string; dataUrl?: string; error?: string }>;
+  saveCustomDesktopPet: (input: {
+    id?: string;
+    name: string;
+    description?: string;
+    idleImageFile: string;
+    happyImageFile?: string | null;
+    sleepImageFile?: string | null;
+    patLines?: string[];
+    selectAfterSave?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    pet?: CustomDesktopPetItem;
+    agentConfig?: AgentConfig;
+    error?: string;
+  }>;
+  deleteCustomDesktopPet: (
+    petId: string
+  ) => Promise<{ ok: boolean; agentConfig?: AgentConfig; error?: string }>;
+  checkStickerDns: () => Promise<StickerDnsDiagnosticResult>;
+  openDataDir: () => Promise<{ ok: boolean; path: string }>;
   reportActiveView: (state: { tab: string; threadId: string | null }) => void;
   setDockBadge: (count: number) => void;
   openLogsDir: () => Promise<{ ok: boolean; path: string }>;

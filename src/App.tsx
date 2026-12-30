@@ -8,11 +8,16 @@ import type {
   UiSkinId,
   WeChatChat,
 } from "@shared/types";
-import { UI_SKIN_MAP, resolveUiSkin } from "./themes";
+import { UI_SKIN_MAP, applyCustomAccentCssVars, resolveUiSkin } from "./themes";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { ChatWorkbench } from "./components/ChatWorkbench";
 import { ContactAvatar } from "./components/ContactAvatar";
 import { CommandPalette } from "./components/CommandPalette";
+import type { SettingsSectionId } from "./components/SettingsCenter";
+
+const SettingsCenter = lazy(() =>
+  import("./components/SettingsCenter").then((m) => ({ default: m.SettingsCenter })),
+);
 
 const WeChatAuthModal = lazy(() =>
   import("./components/WeChatAuthModal").then((m) => ({ default: m.WeChatAuthModal })),
@@ -279,6 +284,12 @@ export default function App() {
   const [pendingMemoryThreadId, setPendingMemoryThreadId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [settingsState, setSettingsState] = useState<{
+    open: boolean;
+    section: SettingsSectionId;
+    seq: number;
+  }>({ open: false, section: "general", seq: 0 });
+  const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
   const [subagentDrawer, setSubagentDrawer] = useState<{
     open: boolean;
     threadId?: string | null;
@@ -322,18 +333,57 @@ export default function App() {
     }, 3800);
   }, []);
 
-  // Apply skin & dark/light class to <html>
+  // Apply skin, dark/light class & optional custom accent color to <html>
+  const customAccent = snapshot.agentConfig.customAppearance?.accentColor || null;
   useEffect(() => {
     const meta = UI_SKIN_MAP[skin] || UI_SKIN_MAP.obsidian;
     document.documentElement.setAttribute("data-skin", meta.id);
     document.documentElement.classList.toggle("dark", meta.isDark);
+    applyCustomAccentCssVars(customAccent, meta.isDark);
     try {
       localStorage.setItem("was-skin", meta.id);
       localStorage.setItem("was-theme", meta.isDark ? "dark" : "light");
     } catch {
       // ignore storage errors
     }
-  }, [skin]);
+  }, [skin, customAccent]);
+
+  // Load persisted custom wallpaper data URL when wallpaperFile changes
+  const wallpaperFile = snapshot.agentConfig.customAppearance?.wallpaperFile || null;
+  const loadWallpaperUrl = useCallback(async (file: string | null) => {
+    if (!file || !window.studio?.getCustomAssetDataUrl) {
+      setWallpaperDataUrl(null);
+      return;
+    }
+    const res = await window.studio.getCustomAssetDataUrl(file).catch(() => null);
+    setWallpaperDataUrl(res?.ok && res.dataUrl ? res.dataUrl : null);
+  }, []);
+
+  useEffect(() => {
+    void loadWallpaperUrl(wallpaperFile);
+  }, [wallpaperFile, loadWallpaperUrl]);
+
+  const openSettingsSection = useCallback((section?: string) => {
+    const validSections: SettingsSectionId[] = [
+      "general",
+      "appearance",
+      "pet",
+      "notifications",
+      "shortcuts",
+      "reply",
+      "memory",
+      "image",
+      "system",
+    ];
+    const resolved: SettingsSectionId =
+      section && validSections.includes(section as SettingsSectionId)
+        ? (section as SettingsSectionId)
+        : "general";
+    setCommandPaletteOpen(false);
+    setAuthModalOpen(false);
+    setSubagentDrawer({ open: false, threadId: null });
+    setSettingsState((prev) => ({ open: true, section: resolved, seq: prev.seq + 1 }));
+  }, []);
 
   // Sync skin from persisted AgentConfig once initial snapshot has loaded (prevents default-snapshot flash)
   useEffect(() => {
@@ -471,6 +521,7 @@ export default function App() {
           const clean = (threadId || "").trim();
           if (!clean) return;
           navigateSeqRef.current += 1;
+          setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
           setActiveTab("chat");
           setExternalSelect({
             threadId: clean,
@@ -743,18 +794,19 @@ export default function App() {
   useEffect(() => {
     if (booting) return;
     window.studio?.reportActiveView?.({
-      tab: activeTab,
-      threadId: activeTab === "chat" ? activeThreadId : null,
+      tab: settingsState.open ? "settings" : activeTab,
+      threadId: activeTab === "chat" && !settingsState.open ? activeThreadId : null,
     });
-    if (activeTab === "chat" && activeThreadId) {
+    if (activeTab === "chat" && !settingsState.open && activeThreadId) {
       setIncomingPopups((prev) => prev.filter((p) => p.threadId !== activeThreadId));
     }
-  }, [booting, activeTab, activeThreadId]);
+  }, [booting, activeTab, activeThreadId, settingsState.open]);
 
   const handleOpenIncomingPopup = useCallback((item: IncomingBannerItem) => {
     setIncomingPopups((prev) => prev.filter((p) => p.id !== item.id));
     if (item.threadId) {
       navigateSeqRef.current += 1;
+      setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
       setActiveTab("chat");
       setExternalSelect({
         threadId: item.threadId,
@@ -817,7 +869,10 @@ export default function App() {
     [notify],
   );
 
-  // Global keyboard shortcuts: ⌘K Command Palette & ⌘1..⌘6 Tab Navigation
+  const authModalOpenRef = useRef(authModalOpen);
+  authModalOpenRef.current = authModalOpen;
+
+  // Global keyboard shortcuts: ⌘K Command Palette, ⌘, Settings Center & ⌘1..⌘6 Tab Navigation
   useEffect(() => {
     const TAB_ORDER: NavTab[] = ["chat", "harness", "memory", "automation", "stickers", "logs"];
     const onKeyDown = (e: KeyboardEvent) => {
@@ -825,7 +880,20 @@ export default function App() {
       const key = e.key.toLowerCase();
       if (key === "k") {
         e.preventDefault();
+        if (authModalOpenRef.current) return;
         setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      if (key === ",") {
+        e.preventDefault();
+        if (authModalOpenRef.current) return;
+        setCommandPaletteOpen(false);
+        setSubagentDrawer({ open: false, threadId: null });
+        setSettingsState((prev) =>
+          prev.open
+            ? { ...prev, open: false }
+            : { open: true, section: prev.section || "general", seq: prev.seq + 1 },
+        );
         return;
       }
       if (key >= "1" && key <= "6") {
@@ -833,9 +901,10 @@ export default function App() {
         const target = TAB_ORDER[idx];
         if (target) {
           e.preventDefault();
+          if (authModalOpenRef.current) return;
           setCommandPaletteOpen(false);
-          setAuthModalOpen(false);
           setSubagentDrawer({ open: false, threadId: null });
+          setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
           setActiveTab(target);
           setExternalSelect(null);
         }
@@ -896,11 +965,48 @@ export default function App() {
     void window.studio?.clearRecentLogs?.().catch(() => {});
   }, [snapshot.recentLogs]);
 
+  const windowWallpaperActive = Boolean(
+    wallpaperDataUrl && snapshot.agentConfig.customAppearance?.wallpaperScope === "window",
+  );
+
+  useEffect(() => {
+    if (windowWallpaperActive) {
+      document.documentElement.setAttribute("data-wallpaper", "window");
+    } else {
+      document.documentElement.removeAttribute("data-wallpaper");
+    }
+    return () => {
+      document.documentElement.removeAttribute("data-wallpaper");
+    };
+  }, [windowWallpaperActive]);
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-canvas text-primary">
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-canvas text-primary relative">
+      {/* Optional Full-Window Custom Wallpaper Backdrop */}
+      {windowWallpaperActive && wallpaperDataUrl && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-0 bg-cover bg-center bg-no-repeat scale-105"
+            style={{
+              backgroundImage: `url(${wallpaperDataUrl})`,
+              filter: `blur(${snapshot.agentConfig.customAppearance?.wallpaperBlur ?? 4}px)`,
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-0"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              opacity: snapshot.agentConfig.customAppearance?.wallpaperOverlayOpacity ?? 0.62,
+            }}
+          />
+        </>
+      )}
+
       {/* Browser Preview Banner when running outside Electron */}
       {!hasStudioApi && (
-        <div className="h-8 px-4 bg-[var(--amber-soft)] border-b border-hairline flex items-center justify-center gap-2 text-[12px] text-amber-tone shrink-0">
+        <div className="relative z-10 h-8 px-4 bg-[var(--amber-soft)] border-b border-hairline flex items-center justify-center gap-2 text-[12px] text-amber-tone shrink-0">
           <Info className="w-3.5 h-3.5 shrink-0" />
           <span>
             Browser Preview 模式 — 未检测到 Electron IPC（window.studio），当前仅展示界面与静态交互
@@ -908,8 +1014,47 @@ export default function App() {
         </div>
       )}
 
+      {/* Codex-Style Full-Screen Settings Center (kept separate while preserving ChatWorkbench state underneath) */}
+      {settingsState.open && (
+        <div className="relative flex-1 flex min-h-0 overflow-hidden">
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-muted gap-2 text-[13px] bg-canvas">
+                <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                <span>加载设置中心…</span>
+              </div>
+            }
+          >
+            <SettingsCenter
+              initialSection={settingsState.section}
+              sectionSeq={settingsState.seq}
+              isModalOpenOnTop={commandPaletteOpen || authModalOpen || subagentDrawer.open}
+              agentConfig={snapshot.agentConfig}
+              hubConfig={snapshot.hubConfig}
+              hubStatus={snapshot.hubStatus}
+              skin={skin}
+              wallpaperDataUrl={wallpaperDataUrl}
+              onBack={() => setSettingsState((prev) => ({ ...prev, open: false }))}
+              onSelectSkin={handleSelectSkin}
+              onUpdateAgentConfig={handleUpdateAgentConfig}
+              onOpenAuthModal={() => setAuthModalOpen(true)}
+              onJumpToHarness={() => {
+                setSettingsState((prev) => ({ ...prev, open: false }));
+                setActiveTab("harness");
+              }}
+              onRefreshWallpaper={(file) => void loadWallpaperUrl(file)}
+              onNotify={notify}
+            />
+          </Suspense>
+        </div>
+      )}
+
       {/* Main Split Frame */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div
+        className={`relative z-10 flex-1 flex min-h-0 overflow-hidden ${
+          settingsState.open ? "hidden" : ""
+        }`}
+      >
         <Sidebar
           activeTab={activeTab}
           onSelectTab={(tab) => {
@@ -934,6 +1079,7 @@ export default function App() {
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onOpenSubagentDrawer={() => handleOpenSubagentDrawer()}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenSettings={openSettingsSection}
           onRenameAccount={handleRenameAccount}
         />
 
@@ -953,7 +1099,7 @@ export default function App() {
                 }
               >
                 <ChatWorkbench
-                  isVisible={activeTab === "chat"}
+                  isVisible={activeTab === "chat" && !settingsState.open}
                   hubStatus={snapshot.hubStatus}
                   accounts={snapshot.accounts}
                   agentConfig={snapshot.agentConfig}
@@ -964,6 +1110,7 @@ export default function App() {
                   stickers={snapshot.stickers}
                   providers={snapshot.providers}
                   externalSelect={externalSelect}
+                  wallpaperDataUrl={wallpaperDataUrl}
                   onActiveThreadChange={setActiveThreadId}
                   onOpenPersonMemory={handleOpenPersonMemory}
                   onOpenSubagentDrawer={handleOpenSubagentDrawer}
@@ -1014,6 +1161,7 @@ export default function App() {
                     chats={chats}
                     scheduledTasks={snapshot.scheduledTasks || []}
                     onUpdateAgentConfig={handleUpdateAgentConfig}
+                    onOpenSettings={openSettingsSection}
                     onNotify={notify}
                   />
                 )}
@@ -1059,12 +1207,14 @@ export default function App() {
         onSelectTab={(tab) => {
           setAuthModalOpen(false);
           setSubagentDrawer({ open: false, threadId: null });
+          setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
           setActiveTab(tab);
           setExternalSelect(null);
         }}
         onJumpToThread={(tid) => {
           setAuthModalOpen(false);
           setSubagentDrawer({ open: false, threadId: null });
+          setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
           navigateSeqRef.current += 1;
           setActiveTab("chat");
           setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
@@ -1077,6 +1227,7 @@ export default function App() {
           setAuthModalOpen(false);
           handleOpenSubagentDrawer();
         }}
+        onOpenSettings={openSettingsSection}
         onToggleAgentRunning={handleToggleAgentRunning}
         onToggleDesktopPet={handleToggleDesktopPet}
         onPreviewPetReminder={() => void handlePreviewPetReminder()}
@@ -1110,6 +1261,7 @@ export default function App() {
             onClose={() => setSubagentDrawer({ open: false, threadId: null })}
             onJumpToThread={(tid) => {
               navigateSeqRef.current += 1;
+              setSettingsState((prev) => (prev.open ? { ...prev, open: false } : prev));
               setActiveTab("chat");
               setExternalSelect({ threadId: tid, seq: navigateSeqRef.current });
             }}

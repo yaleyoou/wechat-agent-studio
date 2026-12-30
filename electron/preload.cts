@@ -181,6 +181,29 @@ const api: StudioApi = {
   startDesktopPetTimer: (minutes: number, label?: string) =>
     ipcRenderer.invoke("studio:startDesktopPetTimer", minutes, label),
   resetDesktopPetPosition: () => ipcRenderer.invoke("studio:resetDesktopPetPosition"),
+  pickWallpaperImage: (filePath?: string) =>
+    ipcRenderer.invoke("studio:pickWallpaperImage", filePath),
+  clearWallpaperImage: () => ipcRenderer.invoke("studio:clearWallpaperImage"),
+  getCustomAssetDataUrl: (filename: string) =>
+    ipcRenderer.invoke("studio:getCustomAssetDataUrl", filename),
+  pickCustomPetImage: (filePath?: string) =>
+    ipcRenderer.invoke("studio:pickCustomPetImage", filePath),
+  generateCustomPetImage: (prompt: string) =>
+    ipcRenderer.invoke("studio:generateCustomPetImage", prompt),
+  saveCustomDesktopPet: (input: {
+    id?: string;
+    name: string;
+    description?: string;
+    idleImageFile: string;
+    happyImageFile?: string | null;
+    sleepImageFile?: string | null;
+    patLines?: string[];
+    selectAfterSave?: boolean;
+  }) => ipcRenderer.invoke("studio:saveCustomDesktopPet", input),
+  deleteCustomDesktopPet: (petId: string) =>
+    ipcRenderer.invoke("studio:deleteCustomDesktopPet", petId),
+  checkStickerDns: () => ipcRenderer.invoke("studio:checkStickerDns"),
+  openDataDir: () => ipcRenderer.invoke("studio:openDataDir"),
   reportActiveView: (state: { tab: string; threadId: string | null }) =>
     ipcRenderer.send("studio:reportActiveView", state),
   setDockBadge: (count: number) => ipcRenderer.send("studio:setDockBadge", count),

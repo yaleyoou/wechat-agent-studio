@@ -10,6 +10,7 @@ import {
   Power,
   QrCode,
   Search,
+  Settings,
   Smile,
   Sparkles,
   Terminal,
@@ -19,6 +20,7 @@ import {
 import type { AgentConfig, UiSkinId, WeChatChat } from "@shared/types";
 import { UI_SKINS } from "../themes";
 import { ContactAvatar } from "./ContactAvatar";
+import { formatLastMessagePreview } from "../utils/message-preview";
 import type { NavTab } from "./Sidebar";
 
 interface CommandPaletteProps {
@@ -32,6 +34,7 @@ interface CommandPaletteProps {
   onJumpToThread: (threadId: string) => void;
   onOpenAuthModal: () => void;
   onOpenSubagentDrawer: () => void;
+  onOpenSettings: (section?: string) => void;
   onToggleAgentRunning: (next: boolean) => void;
   onToggleDesktopPet: () => void;
   onPreviewPetReminder: () => void;
@@ -63,6 +66,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onJumpToThread,
   onOpenAuthModal,
   onOpenSubagentDrawer,
+  onOpenSettings,
   onToggleAgentRunning,
   onToggleDesktopPet,
   onPreviewPetReminder,
@@ -127,7 +131,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: `chat:${chat.id}`,
         group: "chats",
         title: displayName,
-        subtitle: chat.lastMessage?.text?.slice(0, 46) || chat.id,
+        subtitle: formatLastMessagePreview(chat.lastMessage).slice(0, 46) || chat.id,
         keywords: `${displayName} ${chat.displayName} ${chat.id} ${roleTag}`.toLowerCase(),
         hiddenByDefault: isHidden,
         icon: (
@@ -183,8 +187,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         tab: "automation",
-        title: "自动化与朋友圈",
-        sub: "定时任务、朋友圈互动、真人作息、生图与桌宠",
+        title: "自动化与日程",
+        sub: "定时提醒、主动聊天、朋友圈互动",
         shortcut: "⌘4",
         icon: <Sparkles className="w-4 h-4 text-accent" />,
       },
@@ -222,6 +226,43 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const petEnabled = agentConfig.desktopPet?.enabled !== false;
     list.push(
+      {
+        id: "act:settings",
+        group: "actions",
+        title: "打开设置中心",
+        subtitle: "常规、外观壁纸、自定义桌宠、通知、回复拟人与诊断",
+        shortcut: "⌘,",
+        keywords: "settings 设置 偏好 配置 选项",
+        icon: <Settings className="w-4 h-4 text-accent" />,
+        onSelect: () => {
+          onOpenSettings("general");
+          onClose();
+        },
+      },
+      {
+        id: "act:settings-appearance",
+        group: "actions",
+        title: "外观与自定义壁纸皮肤",
+        subtitle: "上传自定义壁纸、调节模糊遮罩、强调色与导入导出主题",
+        keywords: "appearance skin wallpaper 壁纸 皮肤 外观 强调色 主题",
+        icon: <Palette className="w-4 h-4 text-accent" />,
+        onSelect: () => {
+          onOpenSettings("appearance");
+          onClose();
+        },
+      },
+      {
+        id: "act:settings-pet",
+        group: "actions",
+        title: "桌面灵宠与自定义形象",
+        subtitle: "大舞台预览、上传 PNG/GIF 灵宠或 AI 一键生成新形象",
+        keywords: "pet 桌宠 灵宠 宠物 自定义 上传 ai生成",
+        icon: <Cat className="w-4 h-4 text-accent" />,
+        onSelect: () => {
+          onOpenSettings("pet");
+          onClose();
+        },
+      },
       {
         id: "act:subagents",
         group: "actions",

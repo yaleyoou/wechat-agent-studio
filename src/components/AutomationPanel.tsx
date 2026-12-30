@@ -106,6 +106,7 @@ interface AutomationPanelProps {
   chats: WeChatChat[];
   scheduledTasks?: ScheduledTask[];
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
+  onOpenSettings?: (section?: string) => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
@@ -328,9 +329,10 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
   chats,
   scheduledTasks = [],
   onUpdateAgentConfig,
+  onOpenSettings,
   onNotify,
 }) => {
-  const [subTab, setSubTab] = useState<AutoSubTab>("reply");
+  const [subTab, setSubTab] = useState<AutoSubTab>("schedule");
   const [draft, setDraft] = useState<AgentConfig>(agentConfig);
   const [saving, setSaving] = useState(false);
   const [showImgKey, setShowImgKey] = useState(false);
@@ -948,7 +950,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
       <header className="page-header px-6 border-b border-hairline flex items-center justify-between gap-4 titlebar-drag">
         <div className="no-drag flex items-center gap-2.5 min-w-0">
           <h2 className="text-[15px] font-semibold text-primary truncate">
-            自动化与朋友圈
+            自动化与日程
           </h2>
           {isDirty && (
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--amber-soft)] text-amber-tone text-[12px] font-medium">
@@ -959,6 +961,17 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0 no-drag">
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={() => onOpenSettings("reply")}
+              className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12px] text-muted hover:text-primary"
+              title="回复拟人、外观壁纸、桌面灵宠、生图与通知设置已统一收归设置中心 (⌘,)"
+            >
+              <span>回复 / 外观 / 桌宠设置</span>
+              <kbd className="ml-1 px-1 py-0.2 rounded bg-surface-2 font-mono text-[10.5px]">⌘,</kbd>
+            </button>
+          )}
           {isDirty && (
             <button
               type="button"
@@ -985,17 +998,15 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
         </div>
       </header>
 
-      {/* 4-Tab Segmented Navigation Strip */}
+      {/* Focused 3-Tab Automation Strip (general preferences live in Settings ⌘,) */}
       <div className="px-6 py-3 border-b border-hairline shrink-0">
         <div className="max-w-[820px] mx-auto">
           <div className="studio-segment">
             {(
               [
-                { id: "reply", label: "回复与权限" },
                 { id: "schedule", label: "定时任务" },
                 { id: "proactive", label: "主动聊天" },
                 { id: "moments", label: "朋友圈" },
-                { id: "desktop", label: "生图与桌面" },
               ] as Array<{ id: AutoSubTab; label: string }>
             ).map((t) => {
               const activeScheduledCount =

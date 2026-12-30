@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import type {
   AgentConfig,
+  CustomAppearanceConfig,
+  CustomDesktopPetItem,
   DesktopPetCharacterId,
   DesktopPetConfig,
   DesktopPetSize,
@@ -477,6 +479,13 @@ export function createDefaultAgentConfig(): AgentConfig {
     humanRealism,
     scheduledTasks,
     uiSkin: "obsidian",
+    customAppearance: {
+      wallpaperFile: null,
+      wallpaperScope: "chat",
+      wallpaperBlur: 4,
+      wallpaperOverlayOpacity: 0.62,
+      accentColor: null,
+    },
     desktopPet: {
       enabled: true,
       character: "cyber-cat",
@@ -486,6 +495,7 @@ export function createDefaultAgentConfig(): AgentConfig {
       notifyIncoming: true,
       notifyReminders: true,
       showTaskStatus: true,
+      customPets: [],
     },
   };
 }
@@ -499,6 +509,7 @@ export class AppStore {
   readonly stateDir: string;
   readonly workspaceDir: string;
   readonly hubDataDir: string;
+  readonly customAssetsDir: string;
   readonly memoryPath: string;
 
   private readonly hubConfigPath: string;
@@ -518,6 +529,8 @@ export class AppStore {
     this.stateDir = path.join(this.baseDir, "state");
     this.workspaceDir = path.join(this.baseDir, "workspace");
     this.hubDataDir = path.join(this.baseDir, "hub-data");
+    this.customAssetsDir = path.join(this.baseDir, "custom-assets");
+    ensurePrivateDir(this.customAssetsDir);
     this.memoryPath = path.join(this.baseDir, "memory.md");
 
     this.hubConfigPath = path.join(this.baseDir, "hub-config.json");
@@ -1041,6 +1054,61 @@ export class AppStore {
         patch.uiSkin !== undefined
           ? normalizeUiSkin(patch.uiSkin, normalizeUiSkin(base.uiSkin, "obsidian"))
           : normalizeUiSkin(base.uiSkin, "obsidian"),
+      customAppearance: (() => {
+        const baseApp: CustomAppearanceConfig = base.customAppearance ?? {
+          wallpaperFile: null,
+          wallpaperScope: "chat",
+          wallpaperBlur: 4,
+          wallpaperOverlayOpacity: 0.62,
+          accentColor: null,
+        };
+        const raw = patch.customAppearance;
+        const safeBasename = (v: unknown, fb: string | null | undefined): string | null => {
+          if (v === null || v === "") return null;
+          if (typeof v !== "string") return fb ?? null;
+          const clean = path.basename(v.trim());
+          if (!clean || clean === "." || clean === ".." || clean.includes("/") || clean.includes("\\")) {
+            return fb ?? null;
+          }
+          return clean.slice(0, 120);
+        };
+        const rawScope = raw?.wallpaperScope;
+        const wallpaperScope: "chat" | "window" =
+          rawScope === "window" || rawScope === "chat"
+            ? rawScope
+            : (baseApp.wallpaperScope ?? "chat");
+        const rawBlur = raw?.wallpaperBlur;
+        const wallpaperBlur =
+          typeof rawBlur === "number" && Number.isFinite(rawBlur)
+            ? Math.max(0, Math.min(20, Math.round(rawBlur)))
+            : (baseApp.wallpaperBlur ?? 4);
+        const rawOverlay = raw?.wallpaperOverlayOpacity;
+        const wallpaperOverlayOpacity =
+          typeof rawOverlay === "number" && Number.isFinite(rawOverlay)
+            ? Math.max(0.15, Math.min(0.92, Math.round(rawOverlay * 100) / 100))
+            : (baseApp.wallpaperOverlayOpacity ?? 0.62);
+        let accentColor: string | null = baseApp.accentColor ?? null;
+        if (raw && "accentColor" in raw) {
+          if (raw.accentColor === null || raw.accentColor === "") {
+            accentColor = null;
+          } else if (
+            typeof raw.accentColor === "string" &&
+            /^#[0-9a-fA-F]{6}$/.test(raw.accentColor.trim())
+          ) {
+            accentColor = raw.accentColor.trim().toLowerCase();
+          }
+        }
+        return {
+          wallpaperFile:
+            raw && "wallpaperFile" in raw
+              ? safeBasename(raw.wallpaperFile, baseApp.wallpaperFile)
+              : (baseApp.wallpaperFile ?? null),
+          wallpaperScope,
+          wallpaperBlur,
+          wallpaperOverlayOpacity,
+          accentColor,
+        };
+      })(),
       desktopPet: (() => {
         const basePet: DesktopPetConfig = base.desktopPet ?? {
           enabled: true,
@@ -1051,12 +1119,73 @@ export class AppStore {
           notifyIncoming: true,
           notifyReminders: true,
           showTaskStatus: true,
+          customPets: [],
         };
+        const safeAssetName = (v: unknown): string | null => {
+          if (typeof v !== "string") return null;
+          const clean = path.basename(v.trim());
+          if (!clean || clean === "." || clean === ".." || clean.includes("/") || clean.includes("\\")) {
+            return null;
+          }
+          return clean.slice(0, 120);
+        };
+        const normalizeCustomPets = (rawList: unknown): CustomDesktopPetItem[] => {
+          if (!Array.isArray(rawList)) return basePet.customPets ? [...basePet.customPets] : [];
+          const seen = new Set<string>();
+          const out: CustomDesktopPetItem[] = [];
+          for (const item of rawList) {
+            if (!item || typeof item !== "object") continue;
+            const obj = item as Record<string, unknown>;
+            const id = typeof obj.id === "string" ? obj.id.trim().slice(0, 48) : "";
+            const name = typeof obj.name === "string" ? obj.name.trim().slice(0, 28) : "";
+            const idleImageFile = safeAssetName(obj.idleImageFile);
+            if (!id || !name || !idleImageFile || seen.has(id)) continue;
+            if (id === "cyber-cat" || id === "mochi-spirit" || id === "aurora-fox") continue;
+            seen.add(id);
+            const happyImageFile = safeAssetName(obj.happyImageFile);
+            const sleepImageFile = safeAssetName(obj.sleepImageFile);
+            const patLines = Array.isArray(obj.patLines)
+              ? obj.patLines
+                  .map((s) => (typeof s === "string" ? s.trim().slice(0, 80) : ""))
+                  .filter(Boolean)
+                  .slice(0, 8)
+              : undefined;
+            out.push({
+              id,
+              name,
+              ...(typeof obj.description === "string" && obj.description.trim()
+                ? { description: obj.description.trim().slice(0, 80) }
+                : {}),
+              idleImageFile,
+              ...(happyImageFile ? { happyImageFile } : {}),
+              ...(sleepImageFile ? { sleepImageFile } : {}),
+              ...(patLines && patLines.length > 0 ? { patLines } : {}),
+              createdAt:
+                typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt)
+                  ? obj.createdAt
+                  : Date.now(),
+            });
+            if (out.length >= 16) break;
+          }
+          return out;
+        };
+        const customPets =
+          patch.desktopPet?.customPets !== undefined
+            ? normalizeCustomPets(patch.desktopPet.customPets)
+            : normalizeCustomPets(basePet.customPets);
+        const validCustomIds = new Set(customPets.map((p) => p.id));
         const rawChar = patch.desktopPet?.character;
-        const character: DesktopPetCharacterId =
-          rawChar === "cyber-cat" || rawChar === "mochi-spirit" || rawChar === "aurora-fox"
-            ? rawChar
-            : basePet.character;
+        const isValidChar = (c: unknown): c is DesktopPetCharacterId =>
+          typeof c === "string" &&
+          (c === "cyber-cat" ||
+            c === "mochi-spirit" ||
+            c === "aurora-fox" ||
+            validCustomIds.has(c));
+        const character: DesktopPetCharacterId = isValidChar(rawChar)
+          ? rawChar
+          : isValidChar(basePet.character)
+            ? basePet.character
+            : "cyber-cat";
         const rawSize = patch.desktopPet?.size;
         const size: DesktopPetSize =
           rawSize === "sm" || rawSize === "md" || rawSize === "lg" ? rawSize : basePet.size;
@@ -1089,6 +1218,7 @@ export class AppStore {
             typeof patch.desktopPet?.showTaskStatus === "boolean"
               ? patch.desktopPet.showTaskStatus
               : basePet.showTaskStatus,
+          customPets,
         };
       })(),
     };

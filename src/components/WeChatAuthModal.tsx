@@ -515,7 +515,7 @@ export const WeChatAuthModal: React.FC<WeChatAuthModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--bg-backdrop)] backdrop-blur-[2px] animate-fade-up"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-[var(--bg-backdrop)] backdrop-blur-[2px] animate-fade-up"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) handleRequestClose();
       }}

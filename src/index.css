@@ -310,6 +310,21 @@ html[data-skin="aurora"] {
   box-shadow: var(--shadow-card);
 }
 
+/* Global frosted-glass wallpaper mode (when customAppearance.wallpaperScope === "window") */
+html[data-wallpaper="window"] .bg-canvas {
+  background-color: color-mix(in srgb, var(--bg-canvas) 35%, transparent);
+}
+html[data-wallpaper="window"] .bg-sidebar {
+  background-color: color-mix(in srgb, var(--bg-sidebar) 72%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+html[data-wallpaper="window"] .studio-card {
+  background-color: color-mix(in srgb, var(--bg-surface) 84%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
 /* Segmented controls (macOS / Linear style) */
 .studio-segment {
   display: inline-flex;

@@ -286,6 +286,15 @@ const PET_HTML = `<!doctype html>
     transform-origin: 50% 84%;
     animation: idle-breathe 3.4s ease-in-out infinite;
   }
+  .custom-pet-img {
+    width: 96%;
+    height: 96%;
+    object-fit: contain;
+    border-radius: 18px;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
 
   /* State animations */
   .state-sleeping .mascot-svg {
@@ -700,6 +709,7 @@ const PET_HTML = `<!doctype html>
     const statusText = document.getElementById("statusText");
 
     let currentChar = "";
+    let customPetState = null;
     let locked = false;
     let showTaskStatus = true;
     let runtime = { inFlightCount: 0, subagentCount: 0, latestStep: "", sleeping: false };
@@ -746,6 +756,30 @@ const PET_HTML = `<!doctype html>
         canvas.classList.add("state-working");
       } else if (runtime.sleeping) {
         canvas.classList.add("state-sleeping");
+      }
+
+      // Sync custom image pet alternate state frames (happy / reminder / message / sleep)
+      if (customPetState) {
+        const imgEl = svgMount.querySelector(".custom-pet-img");
+        if (imgEl) {
+          let desiredSrc = customPetState.idleDataUrl;
+          if (
+            (tempState === "happy" || tempState === "message" || tempState === "reminder") &&
+            customPetState.happyDataUrl
+          ) {
+            desiredSrc = customPetState.happyDataUrl;
+          } else if (
+            !tempState &&
+            runtime.sleeping &&
+            !(showTaskStatus && (runtime.inFlightCount > 0 || runtime.subagentCount > 0)) &&
+            customPetState.sleepDataUrl
+          ) {
+            desiredSrc = customPetState.sleepDataUrl;
+          }
+          if (imgEl.getAttribute("src") !== desiredSrc) {
+            imgEl.setAttribute("src", desiredSrc);
+          }
+        }
       }
 
       const totalBusy = (runtime.inFlightCount || 0) + (runtime.subagentCount || 0);
@@ -952,10 +986,14 @@ const PET_HTML = `<!doctype html>
       spawnHearts("💛");
       setTempState("happy", 1400);
       if (bubble.classList.contains("hidden")) {
-        const line = PAT_LINES[Math.floor(Math.random() * PAT_LINES.length)];
+        const pool =
+          customPetState && Array.isArray(customPetState.patLines) && customPetState.patLines.length > 0
+            ? customPetState.patLines
+            : PAT_LINES;
+        const line = pool[Math.floor(Math.random() * pool.length)];
         showBubble({
           kind: "pat",
-          tag: "灵宠互动",
+          tag: (customPetState && customPetState.name) || "灵宠互动",
           title: "",
           body: line,
           durationMs: 3600,
@@ -1023,12 +1061,31 @@ const PET_HTML = `<!doctype html>
 
     // External API called from Electron main process
     window.__petApplyConfig = (cfg) => {
-      const charId = Object.prototype.hasOwnProperty.call(CHARACTER_SVGS, cfg.character)
-        ? cfg.character
-        : "cyber-cat";
-      if (charId !== currentChar) {
-        currentChar = charId;
-        svgMount.innerHTML = CHARACTER_SVGS[charId];
+      if (cfg.customPetRender && cfg.customPetRender.idleDataUrl) {
+        const renderKey =
+          "custom:" +
+          cfg.customPetRender.id +
+          ":" +
+          (cfg.customPetRender.imageKey || cfg.customPetRender.idleDataUrl.length);
+        customPetState = cfg.customPetRender;
+        if (renderKey !== currentChar) {
+          currentChar = renderKey;
+          svgMount.innerHTML = "";
+          const img = document.createElement("img");
+          img.className = "mascot-svg custom-pet-img";
+          img.alt = cfg.customPetRender.name || "自定义灵宠";
+          img.src = cfg.customPetRender.idleDataUrl;
+          svgMount.appendChild(img);
+        }
+      } else {
+        customPetState = null;
+        const charId = Object.prototype.hasOwnProperty.call(CHARACTER_SVGS, cfg.character)
+          ? cfg.character
+          : "cyber-cat";
+        if (charId !== currentChar) {
+          currentChar = charId;
+          svgMount.innerHTML = CHARACTER_SVGS[charId];
+        }
       }
       document.documentElement.style.setProperty("--pet-stage", (cfg.stagePx || 106) + "px");
       document.documentElement.style.setProperty("--pet-opacity", String(cfg.opacity ?? 1));
@@ -1132,6 +1189,7 @@ export class DesktopPetManager {
   private readonly savePosition: (pos: DesktopPetPosition) => void;
   private readonly loadFocusTimer?: () => DesktopPetFocusTimer | null;
   private readonly saveFocusTimer?: (timer: DesktopPetFocusTimer | null) => void;
+  private readonly resolveAssetDataUrl?: (filename: string) => string | null;
   private readonly onFocusTimerCompleted?: (info: { label: string; durationMinutes: number }) => void;
   private readonly onOpenMain: () => void;
   private readonly onOpenThread: (threadId: string) => void;
@@ -1225,6 +1283,7 @@ export class DesktopPetManager {
     savePosition: (pos: DesktopPetPosition) => void;
     loadFocusTimer?: () => DesktopPetFocusTimer | null;
     saveFocusTimer?: (timer: DesktopPetFocusTimer | null) => void;
+    resolveAssetDataUrl?: (filename: string) => string | null;
     onFocusTimerCompleted?: (info: { label: string; durationMinutes: number }) => void;
     onOpenMain: () => void;
     onOpenThread: (threadId: string) => void;
@@ -1237,6 +1296,7 @@ export class DesktopPetManager {
     this.savePosition = opts.savePosition;
     this.loadFocusTimer = opts.loadFocusTimer;
     this.saveFocusTimer = opts.saveFocusTimer;
+    this.resolveAssetDataUrl = opts.resolveAssetDataUrl;
     this.onFocusTimerCompleted = opts.onFocusTimerCompleted;
     this.onOpenMain = opts.onOpenMain;
     this.onOpenThread = opts.onOpenThread;
@@ -1407,8 +1467,39 @@ export class DesktopPetManager {
     if (targetWin.isDestroyed()) return;
     const dims = this.getWindowDims();
     const isLight = this.uiSkin === "mist" || this.uiSkin === "latte";
+    let customPetRender: {
+      id: string;
+      name: string;
+      imageKey: string;
+      idleDataUrl: string;
+      happyDataUrl?: string | null;
+      sleepDataUrl?: string | null;
+      patLines?: string[];
+    } | null = null;
+    const matchedCustom = (this.config.customPets || []).find(
+      (p) => p.id === this.config.character
+    );
+    if (matchedCustom && this.resolveAssetDataUrl) {
+      const idleDataUrl = this.resolveAssetDataUrl(matchedCustom.idleImageFile);
+      if (idleDataUrl) {
+        customPetRender = {
+          id: matchedCustom.id,
+          name: matchedCustom.name,
+          imageKey: `${matchedCustom.idleImageFile}|${matchedCustom.happyImageFile || ""}|${matchedCustom.sleepImageFile || ""}`,
+          idleDataUrl,
+          happyDataUrl: matchedCustom.happyImageFile
+            ? this.resolveAssetDataUrl(matchedCustom.happyImageFile)
+            : null,
+          sleepDataUrl: matchedCustom.sleepImageFile
+            ? this.resolveAssetDataUrl(matchedCustom.sleepImageFile)
+            : null,
+          patLines: matchedCustom.patLines,
+        };
+      }
+    }
     const renderCfg = {
       character: this.config.character,
+      customPetRender,
       stagePx: dims.stagePx,
       opacity: this.config.opacity,
       locked: this.config.locked,
@@ -1586,6 +1677,17 @@ export class DesktopPetManager {
             checked: this.config.character === "aurora-fox",
             click: () => setChar("aurora-fox"),
           },
+          ...((this.config.customPets || []).length > 0
+            ? [
+                { type: "separator" as const },
+                ...(this.config.customPets || []).map((cp) => ({
+                  label: `✨ ${cp.name}`,
+                  type: "radio" as const,
+                  checked: this.config.character === cp.id,
+                  click: () => setChar(cp.id),
+                })),
+              ]
+            : []),
         ],
       },
       {

@@ -68,6 +68,7 @@ import type {
 import { HARNESS_LABELS } from "./Sidebar";
 import { ModelCombobox } from "./ModelCombobox";
 import { ContactAvatar, isAvatarEligible, refreshContactAvatar } from "./ContactAvatar";
+import { formatLastMessagePreview } from "../utils/message-preview";
 
 export type RbacRoleState = "ignore" | ThreadRole;
 
@@ -160,6 +161,7 @@ interface ChatWorkbenchProps {
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onOpenAuthModal: () => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
+  wallpaperDataUrl?: string | null;
 }
 
 type ChatFilterTab = "all" | "direct" | "group";
@@ -225,29 +227,6 @@ function formatDateObj(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${m}/${day} ${hh}:${mm}`;
-}
-
-function formatLastMessagePreview(last?: WeChatChat["lastMessage"]): string {
-  if (!last) return "暂无消息";
-  const text = (last.text || "").trim();
-  if (text) return text;
-  switch (last.type) {
-    case 3:
-      return "[图片]";
-    case 34:
-      return "[语音]";
-    case 43:
-    case 62:
-      return "[视频]";
-    case 47:
-      return "[表情包]";
-    case 49:
-      return "[链接 / 文件]";
-    case 10000:
-      return "[系统提示]";
-    default:
-      return "[消息]";
-  }
 }
 
 function getPreviewableMediaKind(msg: WeChatMessage): "image" | "sticker" | null {
@@ -454,6 +433,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   onUpdateAgentConfig,
   onOpenAuthModal,
   onNotify,
+  wallpaperDataUrl = null,
 }) => {
   const [filterTab, setFilterTab] = useState<ChatFilterTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -3179,21 +3159,42 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               </div>
             )}
 
-            {/* Message Timeline */}
-            <div
-              ref={timelineContainerRef}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (el.clientHeight === 0) return;
-                const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-                isNearBottomRef.current = near;
-                setShowScrollBottom((prev) => (prev === !near ? prev : !near));
-                if (near) {
-                  setUnreadBelowCount((prev) => (prev === 0 ? 0 : 0));
-                }
-              }}
-              className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-5"
-            >
+            {/* Message Timeline (with optional Telegram/WeChat-style custom chat wallpaper layer) */}
+            <div className="flex-1 min-h-0 relative flex flex-col overflow-hidden">
+              {wallpaperDataUrl && (agentConfig.customAppearance?.wallpaperScope ?? "chat") === "chat" && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat scale-105"
+                    style={{
+                      backgroundImage: `url(${wallpaperDataUrl})`,
+                      filter: `blur(${agentConfig.customAppearance?.wallpaperBlur ?? 4}px)`,
+                    }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      opacity: agentConfig.customAppearance?.wallpaperOverlayOpacity ?? 0.62,
+                    }}
+                  />
+                </>
+              )}
+              <div
+                ref={timelineContainerRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  if (el.clientHeight === 0) return;
+                  const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+                  isNearBottomRef.current = near;
+                  setShowScrollBottom((prev) => (prev === !near ? prev : !near));
+                  if (near) {
+                    setUnreadBelowCount((prev) => (prev === 0 ? 0 : 0));
+                  }
+                }}
+                className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden px-6 py-5"
+              >
               {nextCursor && !loadingMessages && (
                 <div className="flex justify-center pb-4">
                   <button
@@ -3445,9 +3446,43 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                         </span>
                                       </button>
                                       {mediaPreview?.error && (
-                                        <div className="text-[12px] text-rose-tone max-w-[220px] truncate">
-                                          {mediaPreview.error}
-                                        </div>
+                                        mediaPreview.error.includes("sticker_source_dns_not_public") ? (
+                                          <div className="space-y-1 max-w-[260px]">
+                                            <div className="text-[11.5px] text-rose-tone leading-snug">
+                                              代理 Fake-IP 拦截了表情 CDN（需放行 qpic.cn / qq.com）
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={async () => {
+                                                const snippet = [
+                                                  "fake-ip-filter:",
+                                                  "  - '+.qpic.cn'",
+                                                  "  - '+.qq.com'",
+                                                  "  - '+.qlogo.cn'",
+                                                  "  - '+.gtimg.cn'",
+                                                  "  - '+.wechat.com'",
+                                                  "  - '+.weixincdn.com'",
+                                                ].join("\n");
+                                                try {
+                                                  await navigator.clipboard.writeText(snippet);
+                                                  onNotify(
+                                                    "success",
+                                                    "已复制 Clash fake-ip-filter 规则，添加到全局 DNS / 扩展脚本并重载后点击「重新加载表情」即可",
+                                                  );
+                                                } catch {
+                                                  onNotify("error", "复制规则失败");
+                                                }
+                                              }}
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-2 hover:bg-[var(--accent-soft)] text-[11px] text-accent border border-hairline transition-colors"
+                                            >
+                                              <span>复制 Clash 分流放行规则</span>
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <div className="text-[12px] text-rose-tone max-w-[220px] truncate">
+                                            {mediaPreview.error}
+                                          </div>
+                                        )
                                       )}
                                     </div>
                                   )}
@@ -3775,6 +3810,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 </div>
               )}
               <div ref={timelineEndRef} />
+              </div>
             </div>
 
             {/* Modern Minimal Composer */}

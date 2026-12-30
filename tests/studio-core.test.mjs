@@ -74,6 +74,46 @@ test("AppStore normalizes uiSkin, desktopPet, overnight hours, delay tuples, and
     assert.equal(updated.desktopPet?.size, "lg");
     assert.equal(updated.desktopPet?.opacity, 0.5);
 
+    // Custom wallpaper / accent appearance & custom desktop pet normalization + traversal guard
+    const customized = store.updateAgentConfig({
+      customAppearance: {
+        wallpaperFile: "../../etc/passwd",
+        wallpaperScope: "window",
+        wallpaperBlur: 99,
+        wallpaperOverlayOpacity: 0.01,
+        accentColor: "#EC4899",
+      },
+      desktopPet: {
+        ...updated.desktopPet,
+        character: "custom-orange-cat",
+        customPets: [
+          {
+            id: "custom-orange-cat",
+            name: "像素橘猫",
+            idleImageFile: "../evil/cat.png",
+            patLines: ["摸摸头", "喝水啦"],
+            createdAt: 100,
+          },
+        ],
+      },
+    });
+    assert.equal(customized.customAppearance?.wallpaperFile, "passwd");
+    assert.equal(customized.customAppearance?.wallpaperScope, "window");
+    assert.equal(customized.customAppearance?.wallpaperBlur, 20);
+    assert.equal(customized.customAppearance?.wallpaperOverlayOpacity, 0.15);
+    assert.equal(customized.customAppearance?.accentColor, "#ec4899");
+    assert.equal(customized.desktopPet?.character, "custom-orange-cat");
+    assert.equal(customized.desktopPet?.customPets?.[0]?.idleImageFile, "cat.png");
+
+    // Removing active custom pet falls back cleanly to "cyber-cat"
+    const afterPetDelete = store.updateAgentConfig({
+      desktopPet: {
+        ...customized.desktopPet,
+        customPets: [],
+      },
+    });
+    assert.equal(afterPetDelete.desktopPet?.character, "cyber-cat");
+
     // External providers.json edit keeps built-in *-system defaults
     const customProv = [
       {
@@ -488,6 +528,15 @@ test("AgentEngine.sanitizeExtractedMemoryLine, PET_TIMER RBAC, and nested QUOTE/
 
 test("PersonaGuard & Built CSS regression checks", () => {
   assert.equal(Boolean(detectPersonaLeak("我是 OpenAI 训练的 AI 语言模型")), true);
+  // Real-world third-person / message-attribution AI confessions (observed in live Guest chat)
+  assert.equal(Boolean(detectPersonaLeak("嗯，刚才是 AI 在回消息", "guest")), true);
+  assert.equal(Boolean(detectPersonaLeak("嗯，这条也是 AI 回的", "guest")), true);
+  assert.equal(Boolean(detectPersonaLeak("这边不是YxY本人", "guest")), true);
+  assert.equal(Boolean(detectPersonaLeak("确实挂了个AI自动回复", "guest")), true);
+  // Zero false positives on normal human chat mentioning AI or denying being AI
+  assert.equal(detectPersonaLeak("这张图是AI画的吧", "guest"), null);
+  assert.equal(detectPersonaLeak("才不是AI在回你呢，我刚洗完澡", "guest"), null);
+  assert.equal(detectPersonaLeak("我刚问了AI一下怎么配环境", "friend"), null);
   assert.equal(
     Boolean(
       detectPersonaLeak("等于 2460880616", "guest", {
