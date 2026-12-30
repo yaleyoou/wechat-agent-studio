@@ -81,6 +81,21 @@ function readJsonSafe<T>(filePath: string): T | null {
   }
 }
 
+function getFileSig(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "";
+  }
+}
+
+export interface ExternalStoreChanges {
+  agentConfigChanged: boolean;
+  providersChanged: boolean;
+  memoryChanged: boolean;
+}
+
 function normalizeStringArray(value: unknown, fallback: string[]): string[] {
   if (!Array.isArray(value)) return [...fallback];
   return value
@@ -431,6 +446,10 @@ export class AppStore {
   private hubConfig: HubConfig;
   private agentConfig: AgentConfig;
   private providers: ProviderProfile[];
+  private agentConfigSig = "";
+  private providersSig = "";
+  private memorySig = "";
+  private externalChangeListener: ((changes: ExternalStoreChanges) => void) | null = null;
 
   constructor(baseDir?: string) {
     this.baseDir = path.resolve(baseDir || defaultBaseDir());
@@ -447,6 +466,9 @@ export class AppStore {
     this.hubConfig = this.loadOrInitHubConfig();
     this.providers = this.loadOrInitProviders();
     this.agentConfig = this.loadOrInitAgentConfig();
+    this.providersSig = getFileSig(this.providersPath);
+    this.agentConfigSig = getFileSig(this.agentConfigPath);
+    this.memorySig = getFileSig(this.memoryPath);
   }
 
   private ensureDirectories(): void {
@@ -946,9 +968,117 @@ export class AppStore {
     this.saveStateJson<HubPersistedState>("hub-state.json", { selectedAccountId: normalized });
   }
 
+  // --- External Disk Hot-Sync (e.g. Owner CLI / external editor edits) ---
+
+  syncExternalChanges(notify = false): ExternalStoreChanges {
+    const changes: ExternalStoreChanges = {
+      agentConfigChanged: false,
+      providersChanged: false,
+      memoryChanged: false,
+    };
+
+    const nextCfgSig = getFileSig(this.agentConfigPath);
+    if (nextCfgSig && nextCfgSig !== this.agentConfigSig) {
+      const saved = readJsonSafe<Partial<AgentConfig>>(this.agentConfigPath);
+      if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+        const merged = this.mergeAgentConfig(createDefaultAgentConfig(), saved);
+        this.agentConfigSig = nextCfgSig;
+        if (JSON.stringify(this.agentConfig) !== JSON.stringify(merged)) {
+          this.agentConfig = merged;
+          changes.agentConfigChanged = true;
+        }
+      }
+    }
+
+    const nextProvSig = getFileSig(this.providersPath);
+    if (nextProvSig && nextProvSig !== this.providersSig) {
+      const saved = readJsonSafe<ProviderProfile[]>(this.providersPath);
+      if (Array.isArray(saved) && saved.length > 0) {
+        const valid = saved.filter((item) => Boolean(item && typeof item.id === "string" && item.id.trim()));
+        if (valid.length > 0) {
+          this.providersSig = nextProvSig;
+          if (JSON.stringify(this.providers) !== JSON.stringify(valid)) {
+            this.providers = valid;
+            changes.providersChanged = true;
+          }
+        }
+      }
+    }
+
+    const nextMemSig = getFileSig(this.memoryPath);
+    if (nextMemSig !== this.memorySig) {
+      this.memorySig = nextMemSig;
+      changes.memoryChanged = true;
+    }
+
+    if (
+      notify &&
+      this.externalChangeListener &&
+      (changes.agentConfigChanged || changes.providersChanged || changes.memoryChanged)
+    ) {
+      const listener = this.externalChangeListener;
+      queueMicrotask(() => listener(changes));
+    }
+
+    return changes;
+  }
+
+  watchExternalFiles(onChange: (changes: ExternalStoreChanges) => void): () => void {
+    this.externalChangeListener = onChange;
+    let debounceTimer: NodeJS.Timeout | null = null;
+    let watcher: fs.FSWatcher | null = null;
+
+    const triggerCheck = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        const changes = this.syncExternalChanges(false);
+        if (changes.agentConfigChanged || changes.providersChanged || changes.memoryChanged) {
+          onChange(changes);
+        }
+      }, 150);
+    };
+
+    try {
+      watcher = fs.watch(this.baseDir, { persistent: false }, (_eventType, filename) => {
+        const name = typeof filename === "string" ? filename : "";
+        if (
+          !name ||
+          name === "agent-config.json" ||
+          name === "providers.json" ||
+          name === "memory.md"
+        ) {
+          triggerCheck();
+        }
+      });
+      watcher.on("error", () => {
+        // Non-fatal; synchronous mtime checks in getAgentConfig() still provide fallback sync
+      });
+    } catch {
+      // Non-fatal
+    }
+
+    return () => {
+      if (this.externalChangeListener === onChange) {
+        this.externalChangeListener = null;
+      }
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      try {
+        watcher?.close();
+      } catch {
+        // ignore
+      }
+      watcher = null;
+    };
+  }
+
   // --- Agent Config ---
 
   getAgentConfig(): AgentConfig {
+    this.syncExternalChanges(true);
     return structuredClone(this.agentConfig);
   }
 
@@ -956,19 +1086,23 @@ export class AppStore {
     const next = this.mergeAgentConfig(createDefaultAgentConfig(), config);
     this.agentConfig = next;
     writeFileAtomic(this.agentConfigPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+    this.agentConfigSig = getFileSig(this.agentConfigPath);
     return structuredClone(next);
   }
 
   updateAgentConfig(patch: Partial<AgentConfig>): AgentConfig {
+    this.syncExternalChanges(false);
     const next = this.mergeAgentConfig(this.agentConfig, patch);
     this.agentConfig = next;
     writeFileAtomic(this.agentConfigPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+    this.agentConfigSig = getFileSig(this.agentConfigPath);
     return structuredClone(next);
   }
 
   // --- Providers ---
 
   getProviders(): ProviderProfile[] {
+    this.syncExternalChanges(true);
     return structuredClone(this.providers);
   }
 
@@ -977,6 +1111,7 @@ export class AppStore {
   }
 
   getProvider(id: string): ProviderProfile | undefined {
+    this.syncExternalChanges(true);
     const found = this.providers.find((p) => p.id === id);
     return found ? structuredClone(found) : undefined;
   }
@@ -985,12 +1120,14 @@ export class AppStore {
     const next = structuredClone(providers);
     this.providers = next;
     writeFileAtomic(this.providersPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+    this.providersSig = getFileSig(this.providersPath);
     return structuredClone(next);
   }
 
   upsertProvider(
     profile: Omit<ProviderProfile, "createdAt" | "updatedAt"> & { createdAt?: number }
   ): ProviderProfile {
+    this.syncExternalChanges(false);
     const now = Date.now();
     const existingIdx = this.providers.findIndex((p) => p.id === profile.id);
     const existing = existingIdx >= 0 ? this.providers[existingIdx] : undefined;
@@ -1009,10 +1146,12 @@ export class AppStore {
     }
     this.providers = next;
     writeFileAtomic(this.providersPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+    this.providersSig = getFileSig(this.providersPath);
     return structuredClone(saved);
   }
 
   deleteProvider(id: string): void {
+    this.syncExternalChanges(false);
     if (BUILTIN_PROVIDER_IDS.has(id)) {
       throw new Error(`Cannot delete built-in default provider: ${id}`);
     }
@@ -1020,6 +1159,7 @@ export class AppStore {
     if (!target) return;
     this.providers = this.providers.filter((p) => p.id !== id);
     writeFileAtomic(this.providersPath, JSON.stringify(this.providers, null, 2) + "\n", 0o600);
+    this.providersSig = getFileSig(this.providersPath);
 
     // Fallback active provider to harness system default if deleted one was selected.
     if (this.agentConfig.activeProviderIds[target.harness] === id) {
@@ -1037,7 +1177,9 @@ export class AppStore {
   getMemory(): string {
     try {
       if (!fs.existsSync(this.memoryPath)) return "";
-      return fs.readFileSync(this.memoryPath, "utf8");
+      const text = fs.readFileSync(this.memoryPath, "utf8");
+      this.memorySig = getFileSig(this.memoryPath);
+      return text;
     } catch {
       return "";
     }
@@ -1045,6 +1187,7 @@ export class AppStore {
 
   saveMemory(content: string): void {
     writeFileAtomic(this.memoryPath, String(content ?? ""), 0o600);
+    this.memorySig = getFileSig(this.memoryPath);
   }
 
   // --- State JSON Helpers ---

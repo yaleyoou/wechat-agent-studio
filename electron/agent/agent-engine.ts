@@ -1541,6 +1541,7 @@ export class AgentEngine {
         "=== 当前会话权限级别：主人 (owner) ===",
         ...fullAccessLines,
         `- 可按主人明确要求使用 wx CLI 查阅其他聊天记录/朋友圈或跨会话发送消息；${wxHint}`,
+        `- **直接修改软件配置（实时热同步）**：本软件主配置文件位于 \`${path.join(this.storeDir, "agent-config.json")}\`（含 \`threadRoles\`、\`allowDirectThreads\`、\`allowGroupThreads\`、\`threadAliases\` 等），你按主人要求修改并保存后，桌面端界面与运行内存会在 200ms 内自动热同步生效，无需重启。`,
         "- **写入/修改全局记忆（仅主人可用）**：除 `/remember <内容>`、`/memory`、`/reset` 快捷命令外，当主人在自然聊天中明确要求你「记住/写入记忆/改一下记忆/删掉某条记忆」时，直接在回复末尾附带以下控制标记（系统会自动写入 memory.md、同步所有会话，并在发送到微信前剥离标记，绝不暴露给聊天框）：",
         "  - 新增记忆：`[[REMEMBER:精炼明确的记忆内容]]`（可多条）",
         "  - 修改或删除已有记忆：`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 替换后内容（留空表示删除）[[/MEMORY_PATCH]]`",

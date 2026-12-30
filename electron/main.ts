@@ -2083,6 +2083,8 @@ function registerIpcHandlers(): void {
   });
 }
 
+let stopStoreWatcher: (() => void) | null = null;
+
 async function bootstrapServices(): Promise<void> {
   store = new AppStore();
   hydrateRecentLogsFromDisk();
@@ -2122,6 +2124,34 @@ async function bootstrapServices(): Promise<void> {
 
   registerIpcHandlers();
   setupTray();
+
+  stopStoreWatcher = store.watchExternalFiles((changes) => {
+    const patch: Partial<AppSnapshot> = {};
+    const changedFiles: string[] = [];
+    if (changes.agentConfigChanged) {
+      patch.agentConfig = store.getAgentConfig();
+      patch.agentState = agentEngine.getRuntimeState();
+      changedFiles.push("agent-config.json");
+    }
+    if (changes.providersChanged) {
+      patch.providers = store.listProviders();
+      patch.agentState = agentEngine.getRuntimeState();
+      changedFiles.push("providers.json");
+    }
+    if (changes.memoryChanged) {
+      patch.memoryText = store.getMemory();
+      changedFiles.push("memory.md");
+    }
+    if (changedFiles.length > 0) {
+      emitState(patch);
+      emitActivity(
+        "info",
+        "system",
+        "检测到配置或记忆文件外部变更，已实时热同步",
+        changedFiles.join("、")
+      );
+    }
+  });
 
   try {
     powerMonitor.on("resume", () => {
@@ -2197,6 +2227,12 @@ app.on("before-quit", (event) => {
   if (shuttingDown) return;
   shuttingDown = true;
   event.preventDefault();
+  try {
+    stopStoreWatcher?.();
+    stopStoreWatcher = null;
+  } catch {
+    // ignore
+  }
   try {
     notificationBanner?.destroy();
     notificationBanner = null;
