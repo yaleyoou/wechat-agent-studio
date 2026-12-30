@@ -1470,6 +1470,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                             onChange={(e) => {
                               const val = e.target.value as HarnessId | "";
                               const nextHarness = val || agentConfig.activeHarness;
+                              const changedHarness = nextHarness !== effectiveHarness;
                               const keepProvider =
                                 ov?.providerId &&
                                 providers.some(
@@ -1480,6 +1481,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                               updateRoleOverride(item.key, {
                                 harness: val || undefined,
                                 providerId: keepProvider ? ov?.providerId : undefined,
+                                ...(changedHarness ? { model: undefined, reasoningEffort: undefined } : {}),
                               });
                             }}
                             className="studio-input w-full h-9 px-2.5 text-[13px]"
@@ -1678,6 +1680,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                             onChange={(e) => {
                               const val = e.target.value as HarnessId | "";
                               const nextHarness = val || agentConfig.activeHarness;
+                              const changedHarness = nextHarness !== subHarness;
                               const keepProvider =
                                 subOv?.providerId &&
                                 providers.some(
@@ -1688,6 +1691,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                               updateSubagentDefaults({
                                 harness: val || undefined,
                                 providerId: keepProvider ? subOv?.providerId : undefined,
+                                ...(changedHarness ? { model: undefined, reasoningEffort: undefined } : {}),
                               });
                             }}
                             className="studio-input w-full h-9 px-2.5 text-[13px]"

@@ -4577,8 +4577,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         key={h}
                         type="button"
                         onClick={() => {
-                          setOverrideHarness(h);
-                          setOverrideProviderId("");
+                          if (h !== overrideHarness) {
+                            setOverrideHarness(h);
+                            setOverrideProviderId("");
+                            setOverrideModel("");
+                            setOverrideEffort("");
+                          }
                         }}
                         className={`py-1.5 px-2 rounded-lg border text-[12px] font-medium transition-colors ${
                           overrideHarness === h

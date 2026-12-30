@@ -41,6 +41,25 @@ export interface ProviderManagerOptions {
 
 const SYSTEM_DEFAULT_IDS = new Set<string>(["codex-system", "claude-system", "agy-system"]);
 
+export function isModelIncompatibleWithHarness(
+  model: string | undefined,
+  harness: HarnessId
+): boolean {
+  const m = (model || "").trim().toLowerCase();
+  if (!m) return false;
+  if (harness === "agy") {
+    // Antigravity OAuth CLI only accepts Gemini / Orchestrator / AGY-hosted Claude IDs
+    return /^(?:gpt-|o[134](?:$|-)|codex|deepseek|qwen|kimi|glm-|llama|mistral)/i.test(m);
+  }
+  if (harness === "codex") {
+    return /^(?:gemini-(?:4-|helium|pro-orchestrator)|claude-(?:opus|sonnet|haiku)-\d)/i.test(m);
+  }
+  if (harness === "claude") {
+    return /^(?:gemini-(?:4-|helium|pro-orchestrator))/i.test(m);
+  }
+  return false;
+}
+
 export function createDefaultProviders(now = Date.now()): ProviderProfile[] {
   return [
     {
@@ -810,14 +829,21 @@ export class ProviderManager implements IProviderManager {
       reasoningEffortOverride?: "low" | "medium" | "high" | "xhigh";
     }
   ): Promise<HarnessRunResult> {
+    const candidateOverride = req.providerIdOverride
+      ? this.getProvider(req.providerIdOverride)
+      : undefined;
     const baseProvider =
-      (req.providerIdOverride ? this.getProvider(req.providerIdOverride) : undefined) ||
+      (candidateOverride && candidateOverride.harness === harness ? candidateOverride : undefined) ||
       this.getActiveProvider(harness, activeIds);
     const provider: ProviderProfile = cloneProfile(baseProvider);
-    if (req.modelOverride && req.modelOverride.trim()) {
-      provider.model = req.modelOverride.trim();
+    const incomingModel = req.modelOverride?.trim() || "";
+    const droppedStaleModel = Boolean(
+      incomingModel && isModelIncompatibleWithHarness(incomingModel, harness)
+    );
+    if (incomingModel && !droppedStaleModel) {
+      provider.model = incomingModel;
     }
-    if (req.reasoningEffortOverride) {
+    if (req.reasoningEffortOverride && !(droppedStaleModel && harness === "agy")) {
       provider.reasoningEffort = req.reasoningEffortOverride;
     }
     const runner = this.runners[harness];

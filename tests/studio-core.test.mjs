@@ -21,8 +21,9 @@ import {
 import { ProactiveScheduler } from "../dist-electron/electron/agent/proactive-scheduler.js";
 import { MomentsEngine } from "../dist-electron/electron/agent/moments-engine.js";
 import { StickerManager } from "../dist-electron/electron/agent/sticker-manager.js";
-import { ProviderManager } from "../dist-electron/electron/harness/provider-manager.js";
-import { AgentEngine } from "../dist-electron/electron/agent/agent-engine.js";
+import { ProviderManager, isModelIncompatibleWithHarness } from "../dist-electron/electron/harness/provider-manager.js";
+import { agyModelHasBuiltInEffort } from "../dist-electron/electron/harness/agy-runner.js";
+import { AgentEngine, resolveEffectiveThreadOverride } from "../dist-electron/electron/agent/agent-engine.js";
 import {
   detectPersonaLeak,
   humanizeWeChatBubble,
@@ -1010,4 +1011,44 @@ test("MemoryManager prompt budgeting prioritizes newest episodes over long manua
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Cross-harness override isolation & AGY built-in effort detection", () => {
+  // Exact production bug: role:owner has Codex model/effort, while thread switches to AGY
+  const cfg = {
+    activeHarness: "agy",
+    threadOverrides: {
+      "role:owner": { model: "gpt-6.3-astra", reasoningEffort: "medium" },
+      "role:friend": { harness: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+      wxid_owner: { harness: "agy", providerId: "agy-system" },
+    },
+  };
+
+  // Thread override switching to AGY must NEVER inherit role:owner's Codex model or effort
+  const ownerThread = resolveEffectiveThreadOverride(cfg, "wxid_owner", "owner");
+  assert.equal(ownerThread.harness, "agy");
+  assert.equal(ownerThread.providerIdOverride, "agy-system");
+  assert.equal(ownerThread.modelOverride, undefined);
+  assert.equal(ownerThread.reasoningEffortOverride, undefined);
+
+  // Another owner thread (e.g. filehelper) inheriting global activeHarness="agy" must drop stale Codex model/effort
+  const filehelper = resolveEffectiveThreadOverride(cfg, "filehelper", "owner");
+  assert.equal(filehelper.harness, "agy");
+  assert.equal(filehelper.modelOverride, undefined);
+  assert.equal(filehelper.reasoningEffortOverride, undefined);
+
+  // Friend pinned to codex must keep its Codex model/effort untouched
+  const friendThread = resolveEffectiveThreadOverride(cfg, "wxid_friend", "friend");
+  assert.equal(friendThread.harness, "codex");
+  assert.equal(friendThread.modelOverride, "gpt-6.2-sol");
+  assert.equal(friendThread.reasoningEffortOverride, "medium");
+
+  // AGY model built-in effort detection prevents `--model gemini-4-neon-xhigh --effort medium` conflicts
+  assert.equal(agyModelHasBuiltInEffort("gemini-4-neon-xhigh"), true);
+  assert.equal(agyModelHasBuiltInEffort("claude-opus-5-5-high"), true);
+  assert.equal(agyModelHasBuiltInEffort("gemini-pro-orchestrator-neon"), true);
+  assert.equal(agyModelHasBuiltInEffort("gemini-4-neon"), false);
+  assert.equal(isModelIncompatibleWithHarness("gpt-6.3-astra", "agy"), true);
+  assert.equal(isModelIncompatibleWithHarness("claude-opus-5-5-high", "agy"), false);
+  assert.equal(isModelIncompatibleWithHarness("gemini-4-neon-xhigh", "codex"), true);
 });

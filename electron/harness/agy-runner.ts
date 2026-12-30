@@ -290,6 +290,21 @@ function looksLikeSharedServerError(text: string): boolean {
   );
 }
 
+export function agyModelHasBuiltInEffort(model: string | undefined): boolean {
+  const clean = (model || "").trim().toLowerCase();
+  if (!clean) return false;
+  return /(?:-(?:none|low|medium|high|xhigh|max)|orchestrator)$/i.test(clean) || clean.includes("orchestrator");
+}
+
+function looksLikeEffortConflictError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("conflicts with --effort") ||
+    lower.includes("--effort is not supported") ||
+    (lower.includes("invalid model selection") && lower.includes("--effort"))
+  );
+}
+
 export class AgyRunner implements IHarnessRunner {
   readonly harness: HarnessId = "agy";
 
@@ -350,7 +365,8 @@ export class AgyRunner implements IHarnessRunner {
   private buildArgs(
     req: HarnessRunRequest,
     resumeSessionId: string | null,
-    useNoServer: boolean
+    useNoServer: boolean,
+    omitEffort = false
   ): string[] {
     const mode =
       req.sandboxMode === "danger-full-access"
@@ -377,10 +393,11 @@ export class AgyRunner implements IHarnessRunner {
     } else if (req.sandboxMode === "read-only") {
       args.push("--sandbox");
     }
-    if (req.provider.model?.trim()) {
-      args.push("--model", req.provider.model.trim());
+    const cleanModel = req.provider.model?.trim() || "";
+    if (cleanModel) {
+      args.push("--model", cleanModel);
     }
-    if (req.provider.reasoningEffort) {
+    if (!omitEffort && req.provider.reasoningEffort && !agyModelHasBuiltInEffort(cleanModel)) {
       args.push("--effort", req.provider.reasoningEffort);
     }
     if (resumeSessionId) {
@@ -402,9 +419,10 @@ export class AgyRunner implements IHarnessRunner {
     req: HarnessRunRequest,
     env: NodeJS.ProcessEnv,
     resumeSessionId: string | null,
-    useNoServer: boolean
+    useNoServer: boolean,
+    omitEffort = false
   ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
-    const args = this.buildArgs(req, resumeSessionId, useNoServer);
+    const args = this.buildArgs(req, resumeSessionId, useNoServer, omitEffort);
     const res = await spawnCommand(binaryPath, args, {
       cwd: req.workspaceDir,
       env,
@@ -445,12 +463,32 @@ export class AgyRunner implements IHarnessRunner {
     env: NodeJS.ProcessEnv,
     resumeSessionId: string | null
   ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
+    let omitEffort = false;
     try {
-      return await this.runOnce(binaryPath, req, env, resumeSessionId, false);
+      return await this.runOnce(binaryPath, req, env, resumeSessionId, false, omitEffort);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("超时") && !msg.includes("ABORTED_BY_USER") && looksLikeSharedServerError(msg)) {
-        return await this.runOnce(binaryPath, req, env, resumeSessionId, true);
+      if (msg.includes("超时") || msg.includes("ABORTED_BY_USER")) {
+        throw err;
+      }
+      if (!omitEffort && looksLikeEffortConflictError(msg)) {
+        omitEffort = true;
+        try {
+          return await this.runOnce(binaryPath, req, env, resumeSessionId, false, true);
+        } catch (retryErr) {
+          const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          if (
+            !retryMsg.includes("超时") &&
+            !retryMsg.includes("ABORTED_BY_USER") &&
+            looksLikeSharedServerError(retryMsg)
+          ) {
+            return await this.runOnce(binaryPath, req, env, resumeSessionId, true, true);
+          }
+          throw retryErr;
+        }
+      }
+      if (looksLikeSharedServerError(msg)) {
+        return await this.runOnce(binaryPath, req, env, resumeSessionId, true, omitEffort);
       }
       throw err;
     }

@@ -30,6 +30,7 @@ import type {
   WeChatMessage,
 } from "../../shared/types.js";
 import type { IImageGenService, IProviderManager } from "../harness/interface.js";
+import { isModelIncompatibleWithHarness } from "../harness/provider-manager.js";
 import type { IHubManager, IWeChatClient, MediaDownloadResult, WeChatSseEvent } from "../wechat/interface.js";
 import {
   createActivityEvent,
@@ -280,6 +281,62 @@ class RateLimiter {
     this.timestamps.push(now);
     return true;
   }
+}
+
+export interface ResolvedThreadModelRouting {
+  harness: HarnessId;
+  providerIdOverride?: string;
+  modelOverride?: string;
+  reasoningEffortOverride?: "low" | "medium" | "high" | "xhigh";
+}
+
+/**
+ * Resolve per-thread > per-role > global harness/provider/model/effort routing safely:
+ * - A per-thread override replaces the role override instead of bleeding stale model/effort
+ *   fields from the role override across different harnesses (e.g. role:owner Codex -> thread AGY).
+ * - If a role override omitted `harness` (inheriting global `activeHarness`) and global default
+ *   later switched to another harness, unmistakable foreign model IDs are dropped cleanly.
+ */
+export function resolveEffectiveThreadOverride(
+  cfg: Pick<AgentConfig, "activeHarness" | "threadOverrides">,
+  threadId: string,
+  role: ThreadRole
+): ResolvedThreadModelRouting {
+  const threadOverride = cfg.threadOverrides?.[threadId];
+  const roleOverride = cfg.threadOverrides?.[`role:${role}`];
+  const hasThreadOverride = Boolean(
+    threadOverride &&
+      (threadOverride.harness ||
+        threadOverride.providerId?.trim() ||
+        threadOverride.model?.trim() ||
+        threadOverride.reasoningEffort)
+  );
+  const source = hasThreadOverride ? threadOverride : roleOverride;
+  const harness: HarnessId =
+    source?.harness ||
+    (!hasThreadOverride ? undefined : !source?.providerId?.trim() ? roleOverride?.harness : undefined) ||
+    cfg.activeHarness;
+
+  const rawProviderId = source?.providerId?.trim() || undefined;
+  const rawModel = source?.model?.trim() || undefined;
+  const rawEffort = (source?.reasoningEffort || undefined) as
+    | "low"
+    | "medium"
+    | "high"
+    | "xhigh"
+    | undefined;
+
+  const staleModel = Boolean(rawModel && isModelIncompatibleWithHarness(rawModel, harness));
+  const modelOverride = staleModel ? undefined : rawModel;
+  const reasoningEffortOverride =
+    staleModel && harness === "agy" ? undefined : rawEffort;
+
+  return {
+    harness,
+    ...(rawProviderId ? { providerIdOverride: rawProviderId } : {}),
+    ...(modelOverride ? { modelOverride } : {}),
+    ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
+  };
 }
 
 export class AgentEngine {
@@ -1354,12 +1411,10 @@ export class AgentEngine {
     displayTarget: string;
   } {
     const subDef = cfg.subagentDefaults;
-    const threadOverride = cfg.threadOverrides?.[threadId];
-    const roleOverride = cfg.threadOverrides?.[`role:${role}`];
+    const inheritedRouting = resolveEffectiveThreadOverride(cfg, threadId, role);
     const subEffortOverride =
       (subDef?.reasoningEffort ||
-        threadOverride?.reasoningEffort ||
-        roleOverride?.reasoningEffort ||
+        inheritedRouting.reasoningEffortOverride ||
         undefined) as "low" | "medium" | "high" | "xhigh" | undefined;
 
     let providers: ProviderProfile[] = [];
@@ -1450,11 +1505,7 @@ export class AgentEngine {
 
         // Model not in cached lists: infer harness from prefix or fall back cleanly
         let inferredHarness: HarnessId =
-          reqHarness ||
-          subDef?.harness ||
-          threadOverride?.harness ||
-          roleOverride?.harness ||
-          cfg.activeHarness;
+          reqHarness || subDef?.harness || inheritedRouting.harness;
         if (!reqHarness) {
           if (/^claude/i.test(reqModel)) inferredHarness = "claude";
           else if (/^gemini/i.test(reqModel)) inferredHarness = "agy";
@@ -1486,23 +1537,28 @@ export class AgentEngine {
         (subDef.harness || subDef.providerId || subDef.model?.trim() || subDef.reasoningEffort)
     );
     if (hasSubDef && subDef) {
-      const harness: HarnessId =
-        subDef.harness ||
-        threadOverride?.harness ||
-        roleOverride?.harness ||
-        cfg.activeHarness;
+      const harness: HarnessId = subDef.harness || inheritedRouting.harness;
 
       let providerIdOverride: string | undefined;
       if (subDef.providerId) {
         const valid = providers.some((p) => p.id === subDef.providerId && p.harness === harness);
         if (valid) providerIdOverride = subDef.providerId;
-      } else if (!subDef.harness) {
-        providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
+      } else if (!subDef.harness && inheritedRouting.providerIdOverride) {
+        const valid = providers.some(
+          (p) => p.id === inheritedRouting.providerIdOverride && p.harness === harness
+        );
+        if (valid) providerIdOverride = inheritedRouting.providerIdOverride;
       }
 
+      const rawSubModel =
+        subDef.model?.trim() || (subDef.harness ? undefined : inheritedRouting.modelOverride);
       const modelOverride =
-        subDef.model?.trim() ||
-        (subDef.harness ? undefined : threadOverride?.model || roleOverride?.model);
+        rawSubModel && !isModelIncompatibleWithHarness(rawSubModel, harness)
+          ? rawSubModel
+          : undefined;
+      const effectiveEffort =
+        subDef.reasoningEffort ||
+        (subDef.harness ? undefined : inheritedRouting.reasoningEffortOverride);
       const effectiveProvider =
         providers.find((p) => p.id === (providerIdOverride || cfg.activeProviderIds?.[harness])) ||
         null;
@@ -1512,16 +1568,20 @@ export class AgentEngine {
         harness,
         ...(providerIdOverride ? { providerIdOverride } : {}),
         ...(modelOverride ? { modelOverride } : {}),
-        ...(subEffortOverride ? { reasoningEffortOverride: subEffortOverride } : {}),
-        displayTarget: [harness, shownModel, subEffortOverride].filter(Boolean).join(" · "),
+        ...(effectiveEffort ? { reasoningEffortOverride: effectiveEffort } : {}),
+        displayTarget: [harness, shownModel, effectiveEffort].filter(Boolean).join(" · "),
       };
     }
 
     // 3. Inherit current thread/role/global default
-    const harness: HarnessId =
-      threadOverride?.harness || roleOverride?.harness || cfg.activeHarness;
-    const providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
-    const modelOverride = threadOverride?.model || roleOverride?.model;
+    const harness: HarnessId = inheritedRouting.harness;
+    const providerIdOverride =
+      inheritedRouting.providerIdOverride &&
+      providers.some((p) => p.id === inheritedRouting.providerIdOverride && p.harness === harness)
+        ? inheritedRouting.providerIdOverride
+        : undefined;
+    const modelOverride = inheritedRouting.modelOverride;
+    const effectiveEffort = inheritedRouting.reasoningEffortOverride;
     const effectiveProvider =
       providers.find((p) => p.id === (providerIdOverride || cfg.activeProviderIds?.[harness])) ||
       null;
@@ -1531,8 +1591,8 @@ export class AgentEngine {
       harness,
       ...(providerIdOverride ? { providerIdOverride } : {}),
       ...(modelOverride ? { modelOverride } : {}),
-      ...(subEffortOverride ? { reasoningEffortOverride: subEffortOverride } : {}),
-      displayTarget: [harness, shownModel, subEffortOverride].filter(Boolean).join(" · "),
+      ...(effectiveEffort ? { reasoningEffortOverride: effectiveEffort } : {}),
+      displayTarget: [harness, shownModel, effectiveEffort].filter(Boolean).join(" · "),
     };
   }
 
@@ -2916,24 +2976,20 @@ export class AgentEngine {
     await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
     await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
 
-    // Resolve per-thread -> per-role -> global harness/provider/model/effort override
-    const threadOverride = cfg.threadOverrides?.[threadId];
-    const roleOverride = cfg.threadOverrides?.[`role:${role}`];
-    const harness = threadOverride?.harness || roleOverride?.harness || cfg.activeHarness;
-    const providerIdOverride = threadOverride?.providerId || roleOverride?.providerId;
-    const modelOverride = threadOverride?.model || roleOverride?.model;
-    const reasoningEffortOverride =
-      (threadOverride?.reasoningEffort || roleOverride?.reasoningEffort || undefined) as
-        | "low"
-        | "medium"
-        | "high"
-        | "xhigh"
-        | undefined;
+    // Resolve per-thread -> per-role -> global harness/provider/model/effort override safely
+    const routing = resolveEffectiveThreadOverride(cfg, threadId, role);
+    const harness = routing.harness;
+    const providerIdOverride = routing.providerIdOverride;
+    const modelOverride = routing.modelOverride;
+    const reasoningEffortOverride = routing.reasoningEffortOverride;
 
     let activeProviderId = providerIdOverride || cfg.activeProviderIds?.[harness] || "";
     try {
+      const overrideProv = providerIdOverride
+        ? this.providerManager.getProvider(providerIdOverride)
+        : undefined;
       const provider =
-        (providerIdOverride ? this.providerManager.getProvider(providerIdOverride) : undefined) ||
+        (overrideProv && overrideProv.harness === harness ? overrideProv : undefined) ||
         this.providerManager.getActiveProvider(harness, cfg.activeProviderIds);
       activeProviderId = provider.id;
     } catch {
@@ -5791,10 +5847,10 @@ export class AgentEngine {
       }
 
       const role = resolveThreadRole(cfg, cleanId, false);
-      const roleOv = cfg.threadOverrides?.[`role:${role}`] || cfg.threadOverrides?.["role:friend"];
-      const harness = roleOv?.harness || cfg.activeHarness;
-      const providerIdOverride = roleOv?.providerId;
-      const modelOverride = roleOv?.model;
+      const memRouting = resolveEffectiveThreadOverride(cfg, cleanId, role);
+      const harness = memRouting.harness;
+      const providerIdOverride = memRouting.providerIdOverride;
+      const modelOverride = memRouting.modelOverride;
 
       const existingManualBlock = rec.manualNotes
         ? `【已有的手动固定备注（请勿重复提取里面已写明的内容）】\n${rec.manualNotes.slice(0, 1200)}`
