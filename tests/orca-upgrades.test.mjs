@@ -1034,6 +1034,34 @@ test("Native typing indicator: Owner 1:1 lights up across generation & bubbles, 
       1,
       `Expected single attempt then stop on ticket_unavailable, got ${JSON.stringify(typingCalls)}`
     );
+
+    // E) Pre-debounce typing lights up INSIDE a long debounce window and cleans up if aborted
+    typingCalls.length = 0;
+    forceTicketUnavailable = false;
+    const longDebounceCfg = { ...cfg, debounceMs: 500 };
+    engine["bufferForDebounce"](longDebounceCfg, "wxid_owner", {
+      seq: 5,
+      messageId: "m_owner_4",
+      serverId: "s_5",
+      createdAtMs: Date.now(),
+      isActionable: true,
+      isSelfTrigger: false,
+      content: "在干嘛呢",
+      imagePaths: [],
+      senderName: "YxY",
+      quoteText: null,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(
+      typingCalls.some((c) => c.tid === "wxid_owner" && c.active === true),
+      "Typing must pre-light during debounce before waiting out the full debounce window"
+    );
+    engine.abortThreadTurn("wxid_owner");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(
+      typingCalls.some((c) => c.tid === "wxid_owner" && c.active === false),
+      "Aborting during debounce must cleanly clear pre-lit typing indicator"
+    );
   } finally {
     engine.shutdownLocalServices();
   }

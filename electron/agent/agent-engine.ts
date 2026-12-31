@@ -572,6 +572,7 @@ export class AgentEngine {
   private assistantProgress: AssistantLiveProgress | null = null;
   private assistantProgressEmitTimer: NodeJS.Timeout | null = null;
   private readonly debounceBuffers = new Map<string, DebounceEntry>();
+  private readonly pendingDebounceTyping = new Map<string, TypingSessionHandle>();
   private readonly latestThreadSeq = new Map<string, number>();
   private readonly suppressedPriorReply = new Set<string>();
   private readonly suppressedIncomingItems = new Map<string, Array<{ ref: string; preview: string }>>();
@@ -1034,6 +1035,7 @@ export class AgentEngine {
       }
     }
     this.debounceBuffers.clear();
+    this.clearPendingDebounceTyping();
     for (const ctrl of this.threadAbortControllers.values()) {
       ctrl.abort();
     }
@@ -1121,6 +1123,7 @@ export class AgentEngine {
       }
     }
     this.debounceBuffers.clear();
+    this.clearPendingDebounceTyping();
 
     for (const ctrl of this.threadAbortControllers.values()) {
       ctrl.abort();
@@ -2587,6 +2590,7 @@ export class AgentEngine {
       this.debounceBuffers.delete(threadId);
       aborted = true;
     }
+    this.clearPendingDebounceTyping(threadId);
     const ctrl = this.threadAbortControllers.get(threadId);
     if (ctrl) {
       ctrl.abort();
@@ -5734,7 +5738,7 @@ export class AgentEngine {
       return noop;
     }
 
-    const heartbeatMs = Math.max(1_500, opts.heartbeatMs ?? 4_500);
+    const heartbeatMs = Math.max(1_500, opts.heartbeatMs ?? 4_000);
     const maxDurationMs = Math.max(10_000, opts.maxDurationMs ?? 90_000);
     const createdAt = Date.now();
     let startTimer: NodeJS.Timeout | null = null;
@@ -6431,6 +6435,21 @@ export class AgentEngine {
     return rawBody;
   }
 
+  private clearPendingDebounceTyping(threadId?: string): void {
+    if (threadId) {
+      const sess = this.pendingDebounceTyping.get(threadId);
+      if (sess) {
+        this.pendingDebounceTyping.delete(threadId);
+        void sess.stop();
+      }
+      return;
+    }
+    for (const sess of this.pendingDebounceTyping.values()) {
+      void sess.stop();
+    }
+    this.pendingDebounceTyping.clear();
+  }
+
   private bufferForDebounce(cfg: AgentConfig, threadId: string, item: DebounceItem): void {
     if (item.seq && item.isActionable) {
       this.latestThreadSeq.set(threadId, Math.max(this.latestThreadSeq.get(threadId) || 0, item.seq));
@@ -6454,6 +6473,54 @@ export class AgentEngine {
     entry.items.push(item);
     if (isNewBuffer) {
       this.emitRuntimeState();
+    }
+
+    // Pre-light native 1:1 WeChat typing indicator inside the debounce window so it lands well
+    // inside WeChat's strict 10-second mobile display window even when debounceMs is 4–6 seconds.
+    if (
+      item.isActionable &&
+      !item.isSelfTrigger &&
+      !cfg.dryRun &&
+      cfg.humanRealism?.typingIndicatorEnabled !== false &&
+      !this.pendingDebounceTyping.has(threadId) &&
+      !this.isThreadPaused(cfg, threadId) &&
+      !threadId.endsWith("@chatroom") &&
+      threadId !== "filehelper" &&
+      !isAssistantThreadId(threadId)
+    ) {
+      const role = resolveThreadRole(cfg, threadId, false);
+      const hr = cfg.humanRealism;
+      const inSleepSilence =
+        role !== "owner" &&
+        Boolean(hr?.sleepWindowEnabled) &&
+        this.isInBeijingSleepWindow(hr?.sleepHoursBeijing || [1.5, 8.5]);
+      const incomingAgeMs =
+        typeof item.createdAtMs === "number" && Number.isFinite(item.createdAtMs)
+          ? Math.max(0, now - item.createdAtMs)
+          : 0;
+      if (!inSleepSilence && incomingAgeMs <= 25_000) {
+        const isZeroReplyDelay =
+          Array.isArray(cfg.replyDelayMs) && cfg.replyDelayMs[0] === 0 && cfg.replyDelayMs[1] === 0;
+        const preDelayMs = isZeroReplyDelay
+          ? 0
+          : role === "owner"
+            ? randomInRange([650, 1250], 650, 1250)
+            : randomInRange([1100, 2100], 1100, 2100);
+        const preTyping = this.createTypingSession(
+          this.hubManager.getClient(),
+          this.hubManager.getActiveAccountId(),
+          threadId,
+          {
+            enabled: true,
+            initialDelayMs: preDelayMs,
+            heartbeatMs: 4_000,
+          }
+        );
+        if (preTyping.enabled) {
+          this.pendingDebounceTyping.set(threadId, preTyping);
+          preTyping.start();
+        }
+      }
     }
 
     const flush = () => {
@@ -6481,6 +6548,28 @@ export class AgentEngine {
   }
 
   private async processBatch(threadId: string, items: DebounceItem[]): Promise<void> {
+    const handedOffTyping = this.pendingDebounceTyping.get(threadId) || null;
+    if (handedOffTyping) {
+      this.pendingDebounceTyping.delete(threadId);
+    }
+    let typingOwnershipTransferred = false;
+    try {
+      await this.processBatchInternal(threadId, items, handedOffTyping, () => {
+        typingOwnershipTransferred = true;
+      });
+    } finally {
+      if (handedOffTyping && !typingOwnershipTransferred) {
+        await handedOffTyping.stop();
+      }
+    }
+  }
+
+  private async processBatchInternal(
+    threadId: string,
+    items: DebounceItem[],
+    handedOffTyping: TypingSessionHandle | null,
+    claimTypingOwnership: () => void
+  ): Promise<void> {
     const releaseSeen = () => {
       for (const it of items) {
         if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
@@ -6772,27 +6861,32 @@ export class AgentEngine {
       : role === "owner"
         ? randomInRange([250, 650], 250, 650)
         : randomInRange([650, 1450], 650, 1450);
-    const typingSession = this.createTypingSession(
-      this.hubManager.getClient(),
-      expectedAccountId,
-      threadId,
-      {
-        enabled:
-          !cfg.dryRun &&
-          !isSelfTrigger &&
-          !isGroupChat &&
-          cfg.humanRealism?.typingIndicatorEnabled !== false &&
-          incomingAgeMs <= 45_000,
-        initialDelayMs: typingInitialDelayMs,
-      }
-    );
+    const typingEnabledNow =
+      !cfg.dryRun &&
+      !isSelfTrigger &&
+      !isGroupChat &&
+      cfg.humanRealism?.typingIndicatorEnabled !== false &&
+      incomingAgeMs <= 45_000;
+    const typingSession =
+      handedOffTyping && handedOffTyping.enabled && typingEnabledNow
+        ? handedOffTyping
+        : this.createTypingSession(this.hubManager.getClient(), expectedAccountId, threadId, {
+            enabled: typingEnabledNow,
+            initialDelayMs: typingInitialDelayMs,
+            heartbeatMs: 4_000,
+          });
+    if (typingSession === handedOffTyping) {
+      claimTypingOwnership();
+    }
 
     const slowAckDelayMs = Number(cfg.slowAckDelayMs ?? 25_000);
     let slowAckTimer: NodeJS.Timeout | null = null;
     let slowAckSentAt = 0;
 
     try {
-      typingSession.start();
+      if (typingSession !== handedOffTyping) {
+        typingSession.start();
+      }
 
       if (
         slowAckDelayMs > 0 &&
