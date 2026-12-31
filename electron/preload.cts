@@ -158,6 +158,9 @@ const api: StudioApi = {
   getContextTelemetry: (threadId: string) =>
     ipcRenderer.invoke("studio:getContextTelemetry", threadId),
   deleteThreadMemory: (threadId: string) => ipcRenderer.invoke("studio:deleteThreadMemory", threadId),
+  listMemoryHistory: (scope: string) => ipcRenderer.invoke("studio:listMemoryHistory", scope),
+  undoMemoryHistory: (scope: string, rowId: string) =>
+    ipcRenderer.invoke("studio:undoMemoryHistory", scope, rowId),
   resetSession: (threadId?: string) => ipcRenderer.invoke("studio:resetSession", threadId),
   listScheduledTasks: () => ipcRenderer.invoke("studio:listScheduledTasks"),
   upsertScheduledTask: (input: UpsertScheduledTaskInput) =>
@@ -204,11 +207,25 @@ const api: StudioApi = {
   resetDesktopPetPosition: () => ipcRenderer.invoke("studio:resetDesktopPetPosition"),
 
   // Local Full-Access Personal Assistant
-  listAssistantMessages: () => ipcRenderer.invoke("studio:listAssistantMessages"),
+  listAssistantSessions: () => ipcRenderer.invoke("studio:listAssistantSessions"),
+  createAssistantSession: (title?: string) =>
+    ipcRenderer.invoke("studio:createAssistantSession", title),
+  renameAssistantSession: (sessionId: string, title: string) =>
+    ipcRenderer.invoke("studio:renameAssistantSession", sessionId, title),
+  deleteAssistantSession: (sessionId: string) =>
+    ipcRenderer.invoke("studio:deleteAssistantSession", sessionId),
+  forkAssistantSession: (fromSessionId: string, upToMessageId: string, title?: string) =>
+    ipcRenderer.invoke("studio:forkAssistantSession", fromSessionId, upToMessageId, title),
+  rewindAssistantMessage: (sessionId: string, messageId: string) =>
+    ipcRenderer.invoke("studio:rewindAssistantMessage", sessionId, messageId),
+  listAssistantMessages: (sessionId?: string) =>
+    ipcRenderer.invoke("studio:listAssistantMessages", sessionId),
   sendAssistantMessage: (req: SendAssistantMessageRequest) =>
     ipcRenderer.invoke("studio:sendAssistantMessage", req),
-  clearAssistantHistory: () => ipcRenderer.invoke("studio:clearAssistantHistory"),
-  abortAssistantTurn: () => ipcRenderer.invoke("studio:abortAssistantTurn"),
+  clearAssistantHistory: (sessionId?: string) =>
+    ipcRenderer.invoke("studio:clearAssistantHistory", sessionId),
+  abortAssistantTurn: (sessionId?: string) =>
+    ipcRenderer.invoke("studio:abortAssistantTurn", sessionId),
   pickAssistantAttachments: () => ipcRenderer.invoke("studio:pickAssistantAttachments"),
   saveAssistantClipboardImage: (dataUrl: string, filename?: string) =>
     ipcRenderer.invoke("studio:saveAssistantClipboardImage", dataUrl, filename),
@@ -223,6 +240,17 @@ const api: StudioApi = {
   snoozeMemo: (id: string, minutes: number) =>
     ipcRenderer.invoke("studio:snoozeMemo", id, minutes),
   deleteMemo: (id: string) => ipcRenderer.invoke("studio:deleteMemo", id),
+  dispatchMemoAsTask: (memoId: string, opts?: { repoPath?: string; useWorktree?: boolean }) =>
+    ipcRenderer.invoke("studio:dispatchMemoAsTask", memoId, opts),
+  answerNeedsYou: (memoId: string, answer: string) =>
+    ipcRenderer.invoke("studio:answerNeedsYou", memoId, answer),
+  followUpSubagent: (subId: string, prompt: string) =>
+    ipcRenderer.invoke("studio:followUpSubagent", subId, prompt),
+  getHarnessUsage: (forceRefresh?: boolean) =>
+    ipcRenderer.invoke("studio:getHarnessUsage", forceRefresh),
+  runLookAround: () => ipcRenderer.invoke("studio:runLookAround"),
+  dismissLookAroundSuggestion: (id: string) =>
+    ipcRenderer.invoke("studio:dismissLookAroundSuggestion", id),
   pickWallpaperImage: (filePath?: string) =>
     ipcRenderer.invoke("studio:pickWallpaperImage", filePath),
   clearWallpaperImage: () => ipcRenderer.invoke("studio:clearWallpaperImage"),

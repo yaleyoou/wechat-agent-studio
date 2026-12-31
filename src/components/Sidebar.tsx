@@ -22,6 +22,7 @@ import type {
   AgentConfig,
   AgentRuntimeState,
   HarnessId,
+  HarnessUsageSnapshot,
   HubConfig,
   HubStatus,
   ProviderProfile,
@@ -29,6 +30,7 @@ import type {
   WeChatAccount,
 } from "@shared/types";
 import { UI_SKINS, UI_SKIN_MAP } from "../themes";
+import { QuotaStatusChip } from "./QuotaStatusChip";
 
 export type NavTab =
   | "chat"
@@ -54,6 +56,8 @@ interface SidebarProps {
   agentConfig: AgentConfig;
   agentState: AgentRuntimeState;
   providers: ProviderProfile[];
+  harnessUsage?: HarnessUsageSnapshot[];
+  onRefreshUsage?: (force?: boolean) => Promise<void>;
   unreadTotal: number;
   pendingMemoCount?: number;
   stickerCount: number;
@@ -79,6 +83,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accounts,
   agentConfig,
   agentState,
+  harnessUsage,
+  onRefreshUsage,
   unreadTotal,
   pendingMemoCount = 0,
   errorLogCount,
@@ -272,6 +278,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Compact Codex-Style Bottom Dock (zero bottom-edge clipping on 13" screens) */}
       <div className="px-2.5 pb-2.5 pt-2 space-y-1.5 border-t border-hairline shrink-0">
+        {/* Live Multi-Engine Quota Status Bar */}
+        <QuotaStatusChip usage={harnessUsage} onRefresh={onRefreshUsage} />
+
         {/* Compact Status & Controls Strip */}
         <div className="flex items-center gap-1.5">
           <button

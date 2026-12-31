@@ -5,6 +5,7 @@ import {
   Clock,
   Columns2,
   Copy,
+  History,
   Loader2,
   Pin,
   Plus,
@@ -32,6 +33,7 @@ import { ContactAvatar } from "./ContactAvatar";
 import { ContextMonitorTab } from "./ContextMonitorTab";
 import { NumericInput } from "./NumericInput";
 import { StyleDistillerModal } from "./StyleDistillerModal";
+import { MemoryHistoryModal } from "./MemoryHistoryModal";
 
 interface MemoryPersonaPanelProps {
   memoryText: string;
@@ -254,6 +256,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
   const [distillerOpen, setDistillerOpen] = useState(false);
+  const [historyModal, setHistoryModal] = useState<{ scope: string; label: string } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const snippetMenuRef = useRef<HTMLDivElement | null>(null);
@@ -908,6 +911,16 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
               <button
                 type="button"
+                onClick={() => setHistoryModal({ scope: "global", label: "全局人设 (memory.md)" })}
+                className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"
+                title="查看全局记忆变更历史并支持一键撤销"
+              >
+                <History className="w-3.5 h-3.5 text-muted" />
+                <span>变更历史</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setSplitPreview((v) => !v)}
                 className={`studio-btn h-8 px-3 text-[12.5px] border ${
                   splitPreview
@@ -940,6 +953,23 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
               {selectedPersonId && (
                 <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chat = chats.find((c) => c.id === selectedPersonId);
+                      const label =
+                        agentConfig.threadAliases?.[selectedPersonId] ||
+                        chat?.displayName ||
+                        selectedPersonId;
+                      setHistoryModal({ scope: selectedPersonId, label });
+                    }}
+                    className="studio-btn studio-btn-secondary h-8 px-2.5 text-[12.5px]"
+                    title="查看该联系人专属记忆变更历史并支持一键撤销"
+                  >
+                    <History className="w-3.5 h-3.5 text-muted" />
+                    <span>历史</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => void handleConsolidatePerson(false)}
@@ -1913,6 +1943,32 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             lastSavedMemoryRef.current = merged;
           }
           return ok;
+        }}
+        onNotify={onNotify}
+      />
+
+      <MemoryHistoryModal
+        open={Boolean(historyModal)}
+        scope={historyModal?.scope || "global"}
+        scopeLabel={historyModal?.label || "全局人设"}
+        onClose={() => setHistoryModal(null)}
+        onUndone={async ({ memoryText: restoredText, threadId }) => {
+          if (typeof restoredText === "string") {
+            setDraft(restoredText);
+            lastSavedMemoryRef.current = restoredText;
+          }
+          if (threadId && window.studio?.getThreadMemory) {
+            const refreshed = await window.studio.getThreadMemory(threadId);
+            setThreadMemories((prev) => ({ ...prev, [threadId]: refreshed }));
+            if (selectedPersonIdRef.current === threadId) {
+              setPersonDraft({
+                manualNotes: refreshed.manualNotes || "",
+                autoFacts: [...(refreshed.autoFacts || [])],
+                pinnedFacts: [...(refreshed.pinnedFacts || [])],
+                episodes: [...(refreshed.episodes || [])],
+              });
+            }
+          }
         }}
         onNotify={onNotify}
       />

@@ -907,6 +907,8 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     scheduledTasks: agentEngine.listScheduledTasks(),
     memos: agentEngine.listMemos(),
     assistantMessages: agentEngine.listAssistantMessages(),
+    assistantSessions: agentEngine.listAssistantSessions(),
+    lookAroundSuggestions: agentEngine.listLookAroundSuggestions(),
     petFocusTimer: desktopPet?.getFocusTimerSnapshot() ?? { active: false },
     petBoardState: petBoard?.getState() ?? DEFAULT_PET_BOARD_STATE,
     recentLogs: recentLogs.slice(-150),
@@ -2040,8 +2042,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle("studio:getMemory", async () => store.getMemory());
 
   ipcMain.handle("studio:saveMemory", async (_e, content: string) => {
-    store.saveMemory(content);
-    emitActivity("success", "system", "全局记忆已保存并热同步");
+    await agentEngine.saveMemory(content);
     emitState({ memoryText: store.getMemory() });
     return { ok: true };
   });
@@ -2173,6 +2174,14 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("studio:deleteThreadMemory", async (_e, threadId: string) =>
     agentEngine.deleteThreadMemory(threadId)
+  );
+
+  ipcMain.handle("studio:listMemoryHistory", async (_e, scope: string) =>
+    agentEngine.listMemoryHistory(scope)
+  );
+
+  ipcMain.handle("studio:undoMemoryHistory", async (_e, scope: string, rowId: string) =>
+    agentEngine.undoMemoryHistory(scope, rowId)
   );
 
   ipcMain.handle("studio:resetSession", async (_e, threadId?: string) => {
@@ -2522,21 +2531,48 @@ function registerIpcHandlers(): void {
   });
 
   // Local Full-Access Personal Assistant (independent of WeChat)
-  ipcMain.handle("studio:listAssistantMessages", async () => {
-    return agentEngine.listAssistantMessages();
+  ipcMain.handle("studio:listAssistantSessions", async () => {
+    return agentEngine.listAssistantSessions();
+  });
+
+  ipcMain.handle("studio:createAssistantSession", async (_e, title?: string) => {
+    return agentEngine.createAssistantSession(title);
+  });
+
+  ipcMain.handle("studio:renameAssistantSession", async (_e, sessionId: string, title: string) => {
+    return agentEngine.renameAssistantSession(sessionId, title);
+  });
+
+  ipcMain.handle("studio:deleteAssistantSession", async (_e, sessionId: string) => {
+    return agentEngine.deleteAssistantSession(sessionId);
+  });
+
+  ipcMain.handle(
+    "studio:forkAssistantSession",
+    async (_e, fromSessionId: string, upToMessageId: string, title?: string) => {
+      return agentEngine.forkAssistantSession(fromSessionId, upToMessageId, title);
+    }
+  );
+
+  ipcMain.handle("studio:rewindAssistantMessage", async (_e, sessionId: string, messageId: string) => {
+    return agentEngine.rewindAssistantMessage(sessionId, messageId);
+  });
+
+  ipcMain.handle("studio:listAssistantMessages", async (_e, sessionId?: string) => {
+    return agentEngine.listAssistantMessages(sessionId);
   });
 
   ipcMain.handle("studio:sendAssistantMessage", async (_e, req: SendAssistantMessageRequest) => {
     return agentEngine.sendAssistantMessage(req);
   });
 
-  ipcMain.handle("studio:clearAssistantHistory", async () => {
-    await agentEngine.clearAssistantHistory();
+  ipcMain.handle("studio:clearAssistantHistory", async (_e, sessionId?: string) => {
+    await agentEngine.clearAssistantHistory(sessionId);
     return { ok: true };
   });
 
-  ipcMain.handle("studio:abortAssistantTurn", async () => {
-    const aborted = agentEngine.abortThreadTurn(ASSISTANT_THREAD_ID);
+  ipcMain.handle("studio:abortAssistantTurn", async (_e, sessionId?: string) => {
+    const aborted = agentEngine.abortAssistantTurn(sessionId);
     return { ok: true, aborted };
   });
 
@@ -2648,6 +2684,33 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("studio:deleteMemo", async (_e, id: string) => {
     return { ok: agentEngine.deleteMemo(id) };
+  });
+
+  ipcMain.handle(
+    "studio:dispatchMemoAsTask",
+    async (_e, memoId: string, opts?: { repoPath?: string; useWorktree?: boolean }) => {
+      return agentEngine.dispatchMemoAsTask(memoId, opts);
+    }
+  );
+
+  ipcMain.handle("studio:answerNeedsYou", async (_e, memoId: string, answer: string) => {
+    return agentEngine.answerNeedsYou(memoId, answer);
+  });
+
+  ipcMain.handle("studio:followUpSubagent", async (_e, subId: string, prompt: string) => {
+    return agentEngine.followUpSubagent(subId, prompt);
+  });
+
+  ipcMain.handle("studio:getHarnessUsage", async (_e, forceRefresh?: boolean) => {
+    return agentEngine.getHarnessUsage(Boolean(forceRefresh));
+  });
+
+  ipcMain.handle("studio:runLookAround", async () => {
+    return agentEngine.runLookAround();
+  });
+
+  ipcMain.handle("studio:dismissLookAroundSuggestion", async (_e, id: string) => {
+    return agentEngine.dismissLookAroundSuggestion(id);
   });
 
   const pruneOrphanedCustomAssets = (): void => {
@@ -3423,6 +3486,20 @@ async function bootstrapServices(): Promise<void> {
           ts: Date.now(),
         });
       }
+    },
+    onNeedsYou: ({ memo }) => {
+      const cfg = store.getAgentConfig();
+      if (cfg.notificationSound !== false) {
+        playNotificationSound({ force: true });
+      }
+      syncPetMemoBadges();
+      petBoard?.pushSync();
+      void desktopPet?.notifyReminder({
+        title: `等你拍板：${memo.title}`,
+        content: memo.needsYou?.question || "后台任务暂停等待你的决定",
+        threadId: ASSISTANT_THREAD_ID,
+        mode: "subagent",
+      });
     },
     onAssistantBackgroundReply: (msg) => {
       const cfg = store.getAgentConfig();

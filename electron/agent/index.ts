@@ -33,6 +33,17 @@ export {
 } from "./context-telemetry.js";
 
 export {
+  MemoryHistoryStore,
+  computeTextLineDiff,
+  extractLineNumbers,
+  extractMemoryTokens,
+  findReaddBlockedLines,
+  numbersConflict,
+  ownerCoverage,
+  tokenDiceSimilarity,
+} from "./memory-history.js";
+
+export {
   MomentsEngine,
   type MomentsCheckOptions,
   type MomentsCheckResult,
@@ -53,3 +64,17 @@ export {
   type StealStickerResult,
   type StickerManagerOptions,
 } from "./sticker-manager.js";
+
+export {
+  AssistantSessionStore,
+  HOME_ASSISTANT_SESSION_ID,
+  isAssistantThreadId,
+  sessionIdFromAssistantThreadId,
+  threadIdForAssistantSession,
+} from "./assistant-sessions.js";
+
+export {
+  createSubagentWorktree,
+  removeSubagentWorktree,
+  type WorktreeCreateResult,
+} from "./worktree-helper.js";

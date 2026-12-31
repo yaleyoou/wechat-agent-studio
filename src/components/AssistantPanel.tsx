@@ -1,26 +1,33 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowUp,
   Bell,
   BookOpenText,
   Check,
   ChevronDown,
   ChevronUp,
+  Compass,
   Copy,
   Cpu,
   FileText,
   FolderOpen,
+  GitBranch,
+  GitFork,
+  HelpCircle,
   Image as ImageIcon,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
   Pause,
+  Pencil,
   Pin,
   Play,
   Plus,
   Repeat,
   RotateCcw,
+  Send,
   SlidersHorizontal,
   Smile,
   Sparkles,
@@ -30,6 +37,7 @@ import {
   Terminal,
   Timer,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import {
@@ -38,8 +46,10 @@ import {
   type AgentRuntimeState,
   type AssistantAttachment,
   type AssistantMessage,
+  type AssistantTopicSession,
   type DesktopPetFocusTimerSnapshot,
   type HarnessId,
+  type LookAroundSuggestion,
   type MemoColor,
   type MemoNote,
   type MemoRepeat,
@@ -61,6 +71,8 @@ interface AssistantPanelProps {
   agentState: AgentRuntimeState;
   providers: ProviderProfile[];
   messages: AssistantMessage[];
+  sessions?: AssistantTopicSession[];
+  lookAroundSuggestions?: LookAroundSuggestion[];
   memos: MemoNote[];
   scheduledTasks: ScheduledTask[];
   petFocusTimer?: DesktopPetFocusTimerSnapshot | null;
@@ -70,6 +82,12 @@ interface AssistantPanelProps {
   onOpenPetBoard: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => Promise<void>;
   onStartPetTimer: (minutes: number, label?: string) => Promise<void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
+}
+
+interface QueuedFollowUpItem {
+  id: string;
+  text: string;
+  attachments: AssistantAttachment[];
 }
 
 const MEMO_COLORS: Array<{ id: MemoColor; hex: string | null; label: string }> = [
@@ -865,6 +883,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   agentState,
   providers,
   messages,
+  sessions = [],
+  lookAroundSuggestions = [],
   memos,
   scheduledTasks,
   petFocusTimer,
@@ -875,6 +895,27 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   onStartPetTimer,
   onNotify,
 }) => {
+  // Multi-topic session state ("home" maps to __assistant__)
+  const [activeSessionId, setActiveSessionId] = useState<string>("home");
+  const [topicMessages, setTopicMessages] = useState<AssistantMessage[]>([]);
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renameSessionDraft, setRenameSessionDraft] = useState("");
+  const sessionMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Follow-up Queue / Hold state (Orca-inspired)
+  const [followUpQueue, setFollowUpQueue] = useState<QueuedFollowUpItem[]>([]);
+  const [queueHeld, setQueueHeld] = useState(false);
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueDraft, setEditingQueueDraft] = useState("");
+
+  // Read-only Look-around + Needs-you state
+  const [runningLookAround, setRunningLookAround] = useState(false);
+  const [localSuggestions, setLocalSuggestions] = useState<LookAroundSuggestion[]>(lookAroundSuggestions);
+  const [needsYouDrafts, setNeedsYouDrafts] = useState<Record<string, string>>({});
+  const [answeringMemoId, setAnsweringMemoId] = useState<string | null>(null);
+  const [dispatchingMemoId, setDispatchingMemoId] = useState<string | null>(null);
+
   const [composerText, setComposerText] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<AssistantAttachment[]>([]);
   const [sendingLocal, setSendingLocal] = useState(false);
@@ -933,15 +974,71 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const timerMinInputRef = useRef<HTMLInputElement | null>(null);
 
+  const activeSessionMeta = useMemo(
+    () =>
+      sessions.find((s) => s.id === activeSessionId) || {
+        id: "home",
+        threadId: ASSISTANT_THREAD_ID,
+        title: "总台对话",
+        isHome: true,
+        messageCount: messages.length,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    [sessions, activeSessionId, messages.length],
+  );
+  const activeSessionThreadId = activeSessionMeta.threadId || ASSISTANT_THREAD_ID;
+  const displayedMessages = activeSessionId === "home" ? messages : topicMessages;
+
   const isBusy =
-    sendingLocal || agentState.inFlightThreads.includes(ASSISTANT_THREAD_ID);
+    sendingLocal || agentState.inFlightThreads.includes(activeSessionThreadId);
   const activeAssistantSubagents = useMemo(
     () =>
       (agentState.activeSubagents || []).filter(
-        (s) => s.threadId === ASSISTANT_THREAD_ID,
+        (s) =>
+          s.threadId === ASSISTANT_THREAD_ID ||
+          s.threadId.startsWith(`${ASSISTANT_THREAD_ID}:`),
       ),
     [agentState.activeSubagents],
   );
+
+  // Sync Look-around suggestions pushed from main
+  useEffect(() => {
+    setLocalSuggestions(lookAroundSuggestions);
+  }, [lookAroundSuggestions]);
+
+  // Load messages when viewing a non-home topic session
+  const refreshTopicMessages = useCallback(async (sid: string) => {
+    if (sid === "home" || !window.studio?.listAssistantMessages) return;
+    try {
+      const list = await window.studio.listAssistantMessages(sid);
+      setTopicMessages(Array.isArray(list) ? list : []);
+    } catch {
+      // ignore load failure
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSessionId === "home") return;
+    if (sessions.length > 0 && !sessions.some((s) => s.id === activeSessionId)) {
+      setActiveSessionId("home");
+      return;
+    }
+    void refreshTopicMessages(activeSessionId);
+  }, [activeSessionId, sessions, refreshTopicMessages]);
+
+  // Close session popover on outside click
+  useEffect(() => {
+    if (!sessionMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
+        setSessionMenuOpen(false);
+        setRenamingSessionId(null);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [sessionMenuOpen]);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -960,12 +1057,17 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     return () => window.clearTimeout(t);
   }, [copiedMsgId]);
 
-  const liveProgress = agentState.assistantProgress || null;
+  const rawLiveProgress = agentState.assistantProgress || null;
+  const liveProgress =
+    rawLiveProgress &&
+    (!rawLiveProgress.threadId || rawLiveProgress.threadId === activeSessionThreadId)
+      ? rawLiveProgress
+      : null;
   const liveProgressCount = (liveProgress?.steps?.length || 0) + (liveProgress?.plan?.length || 0);
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, isBusy, liveProgressCount]);
+  }, [displayedMessages.length, isBusy, liveProgressCount, activeSessionId]);
 
   useEffect(() => {
     const el = composerRef.current;
@@ -1093,37 +1195,98 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     });
   }, []);
 
+  const dispatchPromptNow = useCallback(
+    async (text: string, atts: AssistantAttachment[], sessionIdOverride?: string) => {
+      if (!window.studio?.sendAssistantMessage) {
+        onNotify("warn", "当前环境暂不支持发送");
+        return false;
+      }
+      const targetSid = sessionIdOverride || activeSessionId;
+      setSendingLocal(true);
+      try {
+        const res = await window.studio.sendAssistantMessage({
+          text,
+          sessionId: targetSid,
+          attachments: atts.map((a) => ({ kind: a.kind, path: a.path, name: a.name })),
+          source: "studio",
+        });
+        if (targetSid !== "home") {
+          await refreshTopicMessages(targetSid);
+        }
+        if (!res.ok) {
+          if (res.error && res.error !== "已中止") {
+            onNotify("error", res.error);
+          }
+          // Hold queued follow-ups automatically on error or abort so they never fire blindly
+          setFollowUpQueue((q) => {
+            if (q.length > 0) setQueueHeld(true);
+            return q;
+          });
+          return false;
+        }
+        return true;
+      } catch (err) {
+        onNotify("error", `发送失败：${err instanceof Error ? err.message : String(err)}`);
+        setFollowUpQueue((q) => {
+          if (q.length > 0) setQueueHeld(true);
+          return q;
+        });
+        return false;
+      } finally {
+        setSendingLocal(false);
+        requestAnimationFrame(() => composerRef.current?.focus());
+      }
+    },
+    [activeSessionId, onNotify, refreshTopicMessages],
+  );
+
+  // Auto-dispatch next queued follow-up once the active turn finishes cleanly
+  useEffect(() => {
+    if (isBusy || queueHeld || followUpQueue.length === 0) return;
+    const [next, ...rest] = followUpQueue;
+    setFollowUpQueue(rest);
+    void dispatchPromptNow(next.text, next.attachments);
+  }, [isBusy, queueHeld, followUpQueue, dispatchPromptNow]);
+
   const handleSend = useCallback(async () => {
-    if (isBusy) return;
     const text = composerText.trim();
     const atts = pendingAttachments;
     if (!text && atts.length === 0) return;
-    if (!window.studio?.sendAssistantMessage) {
-      onNotify("warn", "当前环境暂不支持发送");
-      return;
-    }
     setComposerText("");
     setPendingAttachments([]);
-    setSendingLocal(true);
-    try {
-      const res = await window.studio.sendAssistantMessage({
-        text,
-        attachments: atts.map((a) => ({ kind: a.kind, path: a.path, name: a.name })),
-        source: "studio",
-      });
-      if (!res.ok && res.error && res.error !== "已中止") {
-        onNotify("error", res.error);
-      }
-    } catch (err) {
-      onNotify("error", `发送失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSendingLocal(false);
-      requestAnimationFrame(() => composerRef.current?.focus());
+
+    if (isBusy) {
+      // Queue follow-up cleanly while the active turn is still running
+      setFollowUpQueue((prev) => [
+        ...prev,
+        {
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          attachments: atts,
+        },
+      ]);
+      return;
     }
-  }, [composerText, isBusy, onNotify, pendingAttachments]);
+
+    await dispatchPromptNow(text, atts);
+  }, [composerText, dispatchPromptNow, isBusy, pendingAttachments]);
+
+  const handleSendAllQueued = useCallback(async () => {
+    if (isBusy || followUpQueue.length === 0) return;
+    const combinedText = followUpQueue
+      .map((q) => q.text.trim())
+      .filter(Boolean)
+      .join("\n\n");
+    const combinedAtts = followUpQueue.flatMap((q) => q.attachments).slice(0, 6);
+    setFollowUpQueue([]);
+    setQueueHeld(false);
+    if (!combinedText && combinedAtts.length === 0) return;
+    await dispatchPromptNow(combinedText, combinedAtts);
+  }, [dispatchPromptNow, followUpQueue, isBusy]);
 
   const handleAbort = async () => {
-    await window.studio?.abortAssistantTurn?.();
+    if (followUpQueue.length > 0) setQueueHeld(true);
+    await window.studio?.abortAssistantTurn?.(activeSessionId);
   };
 
   const handleClearChat = async () => {
@@ -1132,8 +1295,107 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       return;
     }
     setConfirmClear(false);
-    await window.studio?.clearAssistantHistory?.();
-    onNotify("info", "已清空对话");
+    await window.studio?.clearAssistantHistory?.(activeSessionId);
+    if (activeSessionId !== "home") {
+      setTopicMessages([]);
+    }
+    onNotify("info", "已清空当前专题对话");
+  };
+
+  const handleCreateTopic = async () => {
+    if (!window.studio?.createAssistantSession) return;
+    const created = await window.studio.createAssistantSession();
+    setActiveSessionId(created.id);
+    setTopicMessages([]);
+    setFollowUpQueue([]);
+    setQueueHeld(false);
+    setSessionMenuOpen(false);
+    onNotify("success", `已新建专题：${created.title}`);
+  };
+
+  const handleForkFromMessage = async (msgId: string) => {
+    if (!window.studio?.forkAssistantSession) return;
+    const res = await window.studio.forkAssistantSession(activeSessionId, msgId);
+    if (!res.ok || !res.session) {
+      onNotify("warn", res.error || "分叉失败");
+      return;
+    }
+    setActiveSessionId(res.session.id);
+    setTopicMessages(res.messages || []);
+    setFollowUpQueue([]);
+    setQueueHeld(false);
+    onNotify("success", `已从该回复分叉出新专题：${res.session.title}`);
+  };
+
+  const handleRewindMessage = async (msgId: string) => {
+    if (isBusy || !window.studio?.rewindAssistantMessage) return;
+    const res = await window.studio.rewindAssistantMessage(activeSessionId, msgId);
+    if (!res.ok) {
+      onNotify("warn", res.error || "回退失败");
+      return;
+    }
+    if (activeSessionId !== "home") {
+      setTopicMessages(res.messages || []);
+    }
+    if (res.rewoundText) {
+      prefillComposer(res.rewoundText);
+    }
+    onNotify("info", "已回退到此条提问，修改后回车重发");
+  };
+
+  const handleRunLookAround = async () => {
+    if (runningLookAround || !window.studio?.runLookAround) return;
+    setRunningLookAround(true);
+    try {
+      const list = await window.studio.runLookAround();
+      setLocalSuggestions(Array.isArray(list) ? list : []);
+      if (!list || list.length === 0) {
+        onNotify("info", "只读巡检完成：当前暂无待处理异常或临期事项");
+      } else {
+        setRightOpen(true);
+        setRightView("todo");
+      }
+    } catch (err) {
+      onNotify("error", `巡检失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRunningLookAround(false);
+    }
+  };
+
+  const handleAnswerNeedsYou = async (memoId: string, answer: string) => {
+    const clean = answer.trim();
+    if (!clean || answeringMemoId || !window.studio?.answerNeedsYou) return;
+    setAnsweringMemoId(memoId);
+    try {
+      const res = await window.studio.answerNeedsYou(memoId, clean);
+      if (res.ok) {
+        setNeedsYouDrafts((prev) => {
+          const next = { ...prev };
+          delete next[memoId];
+          return next;
+        });
+        onNotify("success", "已提交拍板决定，后台任务继续执行");
+      } else {
+        onNotify("warn", res.error || "提交失败");
+      }
+    } finally {
+      setAnsweringMemoId(null);
+    }
+  };
+
+  const handleDispatchMemo = async (memoId: string) => {
+    if (dispatchingMemoId || !window.studio?.dispatchMemoAsTask) return;
+    setDispatchingMemoId(memoId);
+    try {
+      const res = await window.studio.dispatchMemoAsTask(memoId);
+      if (res.ok) {
+        onNotify("success", `已派发后台执行 (${res.subId})`);
+      } else {
+        onNotify("warn", res.error || "派发失败");
+      }
+    } finally {
+      setDispatchingMemoId(null);
+    }
   };
 
   const handleCopyMessage = async (id: string, text: string) => {
@@ -1267,6 +1529,20 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   };
 
   const pendingMemos = useMemo(() => memos.filter((m) => !m.done), [memos]);
+  const needsYouMemos = useMemo(
+    () =>
+      pendingMemos.filter(
+        (m) => m.workStatus === "needs_you" && m.needsYou && !m.needsYou.answeredAt,
+      ),
+    [pendingMemos],
+  );
+  const regularPendingMemos = useMemo(
+    () =>
+      pendingMemos.filter(
+        (m) => !(m.workStatus === "needs_you" && m.needsYou && !m.needsYou.answeredAt),
+      ),
+    [pendingMemos],
+  );
   const doneMemos = useMemo(() => memos.filter((m) => m.done), [memos]);
   const activeSchedules = useMemo(
     () => scheduledTasks.filter((t) => t.enabled && t.status === "active"),
@@ -1332,12 +1608,142 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     <div className="flex-1 flex min-w-0 h-full bg-canvas overflow-hidden">
       {/* Main Personal Assistant Chat Column */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative">
-        {/* Minimal 52px Unified Header */}
+        {/* Minimal 52px Unified Header with Multi-Topic Session Switcher */}
         <header className="page-header px-5 border-b border-hairline flex items-center justify-between gap-3 titlebar-drag shrink-0">
-          <div className="no-drag flex items-center gap-2.5 min-w-0">
-            <h2 className="text-[14.5px] font-semibold text-primary truncate">
-              个人助手
-            </h2>
+          <div className="no-drag flex items-center gap-2 min-w-0">
+            <div className="relative" ref={sessionMenuRef}>
+              <button
+                type="button"
+                onClick={() => setSessionMenuOpen((v) => !v)}
+                className="h-8 px-2.5 -ml-1.5 rounded-lg hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-[14.5px] font-semibold text-primary max-w-[240px] transition-colors"
+                title="切换或新建专题对话"
+              >
+                <span className="truncate">{activeSessionMeta.title}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
+              </button>
+
+              {sessionMenuOpen && (
+                <div
+                  className="absolute left-0 top-full mt-1.5 w-[276px] rounded-2xl bg-surface border border-strong p-1.5 z-50 space-y-1 animate-fade-up"
+                  style={{ boxShadow: "var(--shadow-modal)" }}
+                >
+                  <div className="px-2 py-1 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-faint">助手专题会话</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateTopic()}
+                      className="h-6 px-2 rounded-md bg-[var(--accent-soft)] text-accent hover:brightness-105 text-[11.5px] font-medium inline-flex items-center gap-1 transition-all"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>新建专题</span>
+                    </button>
+                  </div>
+                  <div className="max-h-[280px] overflow-y-auto space-y-0.5">
+                    {(sessions.length > 0 ? sessions : [activeSessionMeta]).map((s) => {
+                      const active = s.id === activeSessionId;
+                      const isRenaming = renamingSessionId === s.id;
+                      return (
+                        <div
+                          key={s.id}
+                          className={`group flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl transition-colors ${
+                            active
+                              ? "bg-[var(--bg-active)] text-primary"
+                              : "text-secondary hover:bg-[var(--bg-hover)] hover:text-primary"
+                          }`}
+                        >
+                          {isRenaming ? (
+                            <form
+                              className="flex-1 flex items-center gap-1"
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (renameSessionDraft.trim()) {
+                                  await window.studio?.renameAssistantSession?.(
+                                    s.id,
+                                    renameSessionDraft.trim(),
+                                  );
+                                }
+                                setRenamingSessionId(null);
+                              }}
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                value={renameSessionDraft}
+                                onChange={(e) => setRenameSessionDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") setRenamingSessionId(null);
+                                }}
+                                className="studio-input flex-1 h-6 px-1.5 text-[12px]"
+                              />
+                              <button
+                                type="submit"
+                                className="w-6 h-6 rounded-md bg-accent text-[var(--accent-fg)] inline-flex items-center justify-center shrink-0"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                            </form>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveSessionId(s.id);
+                                  setFollowUpQueue([]);
+                                  setQueueHeld(false);
+                                  setSessionMenuOpen(false);
+                                }}
+                                className="flex-1 min-w-0 text-left"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[12.5px] font-medium truncate">
+                                    {s.title}
+                                  </span>
+                                  <span className="text-[10.5px] font-mono text-faint tabular-nums shrink-0">
+                                    {s.messageCount}
+                                  </span>
+                                </div>
+                                {s.lastPreview && (
+                                  <div className="text-[11px] text-faint truncate mt-0.5">
+                                    {s.lastPreview}
+                                  </div>
+                                )}
+                              </button>
+                              {!s.isHome && (
+                                <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenamingSessionId(s.id);
+                                      setRenameSessionDraft(s.title);
+                                    }}
+                                    className="w-6 h-6 rounded-md text-muted hover:text-primary hover:bg-surface-2 inline-flex items-center justify-center"
+                                    title="重命名"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await window.studio?.deleteAssistantSession?.(s.id);
+                                      if (activeSessionId === s.id) setActiveSessionId("home");
+                                    }}
+                                    className="w-6 h-6 rounded-md text-muted hover:text-rose-tone hover:bg-surface-2 inline-flex items-center justify-center"
+                                    title="删除专题"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {activeAssistantSubagents.length > 0 && (
               <button
                 type="button"
@@ -1351,6 +1757,30 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           </div>
 
           <div className="no-drag flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={runningLookAround}
+              onClick={() => void handleRunLookAround()}
+              className={`studio-btn h-8 px-2.5 text-[12px] ${
+                localSuggestions.length > 0
+                  ? "bg-[var(--accent-soft)] text-accent border border-[var(--accent-border)]"
+                  : "studio-btn-ghost text-muted hover:text-primary"
+              }`}
+              title="只读巡检建议：查看待拍板、临期便签、失败任务与即将触发日程（绝不修改文件或发送微信）"
+            >
+              {runningLookAround ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Compass className="w-3.5 h-3.5" />
+              )}
+              <span>巡检</span>
+              {localSuggestions.length > 0 && (
+                <span className="font-mono text-[10.5px] tabular-nums">
+                  {localSuggestions.length}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() =>
@@ -1373,13 +1803,13 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
             <button
               type="button"
               onClick={() => void handleClearChat()}
-              disabled={messages.length === 0 || isBusy}
+              disabled={displayedMessages.length === 0 || isBusy}
               className={`studio-btn h-8 px-2.5 text-[12px] ${
                 confirmClear
                   ? "bg-[var(--rose-soft)] text-rose-tone font-medium"
                   : "studio-btn-ghost text-muted hover:text-primary"
               }`}
-              title="清空对话"
+              title="清空当前对话"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{confirmClear ? "确认清空?" : "新对话"}</span>
@@ -1407,10 +1837,10 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
 
         {/* Message Timeline */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
-          {messages.length === 0 && !isBusy ? (
+          {displayedMessages.length === 0 && !isBusy ? (
             <div className="max-w-[660px] mx-auto h-full flex flex-col items-center justify-center gap-5 pb-10">
               <h3 className="text-[20px] font-medium tracking-[-0.02em] text-primary text-center">
-                今天想处理什么？
+                {activeSessionMeta.isHome ? "今天想处理什么？" : `专题 · ${activeSessionMeta.title}`}
               </h3>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {QUICK_STARTER_CHIPS.map((chip) => (
@@ -1428,7 +1858,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
             </div>
           ) : (
             <div className="max-w-[740px] mx-auto space-y-6 pb-4">
-              {messages.map((msg) => {
+              {displayedMessages.map((msg) => {
                 const isUser = msg.role === "user";
                 const isSystem = msg.role === "system";
                 if (isSystem) {
@@ -1496,6 +1926,17 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       </div>
                       <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-2 px-1 text-[11px] text-faint">
                         <span className="tabular-nums">{formatClock(msg.ts)}</span>
+                        {!isBusy && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRewindMessage(msg.id)}
+                            className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+                            title="回退到此处重新编辑发送"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            <span>回退</span>
+                          </button>
+                        )}
                         {msg.text && (
                           <button
                             type="button"
@@ -1615,6 +2056,15 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       {shortModel && <span className="font-mono">{shortModel}</span>}
                       <button
                         type="button"
+                        onClick={() => void handleForkFromMessage(msg.id)}
+                        className="inline-flex items-center gap-1 hover:text-primary transition-colors"
+                        title="保留截至此回复的全部上下文，分叉出新专题"
+                      >
+                        <GitFork className="w-3 h-3" />
+                        <span>分叉</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleCopyMessage(msg.id, msg.text)}
                         className="inline-flex items-center gap-1 hover:text-primary transition-colors"
                         title="复制消息"
@@ -1644,9 +2094,157 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           )}
         </div>
 
-        {/* Calm Floating Composer */}
+        {/* Calm Floating Composer with Running-Turn Follow-up Queue */}
         <div className="px-6 pb-5 pt-2 bg-canvas shrink-0 relative">
           <div className="max-w-[740px] mx-auto space-y-2">
+            {followUpQueue.length > 0 && (
+              <div className="rounded-xl bg-surface border border-hairline px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-secondary">
+                    <span>
+                      {queueHeld
+                        ? `队列已暂停（上轮中断/出错 · ${followUpQueue.length} 条待发）`
+                        : `待发追问队列 (${followUpQueue.length}) · 当前回合结束后自动发送`}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {queueHeld && !isBusy && (
+                      <button
+                        type="button"
+                        onClick={() => setQueueHeld(false)}
+                        className="px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-accent font-medium hover:brightness-105"
+                      >
+                        继续发送
+                      </button>
+                    )}
+                    {followUpQueue.length >= 1 && !isBusy && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSendAllQueued()}
+                        className="px-2 py-0.5 rounded-md bg-surface-2 hover:bg-surface-3 text-primary"
+                      >
+                        合并发送
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFollowUpQueue([]);
+                        setQueueHeld(false);
+                      }}
+                      className="text-muted hover:text-rose-tone"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  {followUpQueue.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-surface-2/70 text-[12px]"
+                    >
+                      <span className="text-[10.5px] font-mono text-faint shrink-0">
+                        #{idx + 1}
+                      </span>
+                      {editingQueueId === item.id ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingQueueDraft}
+                          onChange={(e) => setEditingQueueDraft(e.target.value)}
+                          onBlur={() => {
+                            if (editingQueueDraft.trim()) {
+                              setFollowUpQueue((prev) =>
+                                prev.map((q) =>
+                                  q.id === item.id ? { ...q, text: editingQueueDraft.trim() } : q,
+                                ),
+                              );
+                            }
+                            setEditingQueueId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (editingQueueDraft.trim()) {
+                                setFollowUpQueue((prev) =>
+                                  prev.map((q) =>
+                                    q.id === item.id
+                                      ? { ...q, text: editingQueueDraft.trim() }
+                                      : q,
+                                  ),
+                                );
+                              }
+                              setEditingQueueId(null);
+                            } else if (e.key === "Escape") {
+                              setEditingQueueId(null);
+                            }
+                          }}
+                          className="studio-input flex-1 h-6 px-1.5 text-[12px]"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingQueueId(item.id);
+                            setEditingQueueDraft(item.text);
+                          }}
+                          className="flex-1 text-left text-primary truncate hover:underline"
+                          title="点击编辑"
+                        >
+                          {item.text || "[附件]"}
+                        </button>
+                      )}
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFollowUpQueue((prev) => {
+                                const next = [...prev];
+                                [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                return next;
+                              })
+                            }
+                            className="w-5 h-5 rounded hover:bg-surface text-muted hover:text-primary inline-flex items-center justify-center"
+                            title="上移"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                        )}
+                        {idx < followUpQueue.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFollowUpQueue((prev) => {
+                                const next = [...prev];
+                                [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                return next;
+                              })
+                            }
+                            className="w-5 h-5 rounded hover:bg-surface text-muted hover:text-primary inline-flex items-center justify-center"
+                            title="下移"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFollowUpQueue((prev) => prev.filter((q) => q.id !== item.id))
+                          }
+                          className="w-5 h-5 rounded hover:bg-surface text-muted hover:text-rose-tone inline-flex items-center justify-center"
+                          title="移除"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {pendingAttachments.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {pendingAttachments.map((att, idx) => (
@@ -1687,7 +2285,11 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     void handleSend();
                   }
                 }}
-                placeholder="问问全权助手，⌘V 可贴图…"
+                placeholder={
+                  isBusy
+                    ? "正在生成中…可继续输入并回车加入追问队列"
+                    : "问问全权助手，⌘V 可贴图…"
+                }
                 className="w-full bg-transparent text-[13.5px] text-primary placeholder:text-faint outline-none resize-none leading-relaxed min-h-[40px] max-h-[160px]"
               />
 
@@ -1852,7 +2454,18 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                   )}
                 </div>
 
-                <div className="shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isBusy && (composerText.trim() || pendingAttachments.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSend()}
+                      className="h-8 px-2.5 rounded-full bg-surface-2 hover:bg-surface-3 border border-hairline text-[11.5px] font-medium text-primary inline-flex items-center gap-1 transition-colors"
+                      title="加入待发追问队列"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>排队</span>
+                    </button>
+                  )}
                   {isBusy ? (
                     <button
                       type="button"
@@ -2317,14 +2930,145 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           )}
 
           {/* List Area */}
-          <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5">
+          <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
+            {/* Read-Only Look-Around Suggestions Strip */}
+            {rightView === "todo" && localSuggestions.length > 0 && (
+              <div className="px-1.5 pb-1.5 space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-medium text-accent inline-flex items-center gap-1">
+                    <Compass className="w-3 h-3" />
+                    <span>巡检建议（只读）</span>
+                  </span>
+                </div>
+                {localSuggestions.map((s) => (
+                  <div
+                    key={s.id}
+                    className="p-2.5 rounded-xl bg-surface border border-hairline space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[12px] font-medium text-primary leading-snug">
+                        {s.title}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = await window.studio?.dismissLookAroundSuggestion?.(s.id);
+                          setLocalSuggestions(
+                            Array.isArray(next)
+                              ? next
+                              : localSuggestions.filter((item) => item.id !== s.id),
+                          );
+                        }}
+                        className="text-faint hover:text-primary shrink-0"
+                        title="忽略此建议"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-muted leading-snug line-clamp-2">
+                      {s.detail}
+                    </div>
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (s.kind === "memo" && s.targetId) {
+                            void handleDispatchMemo(s.targetId);
+                          } else if (s.promptToRun) {
+                            prefillComposer(s.promptToRun);
+                          }
+                        }}
+                        className="h-6 px-2 rounded-md bg-[var(--accent-soft)] text-accent text-[11px] font-medium hover:brightness-105"
+                      >
+                        {s.actionLabel}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Pinned Needs-You Decision Gate Cards */}
+            {rightView === "todo" && needsYouMemos.length > 0 && (
+              <div className="px-1.5 pb-1.5 space-y-1.5">
+                {needsYouMemos.map((m) => {
+                  const ny = m.needsYou!;
+                  const draftVal = needsYouDrafts[m.id] || "";
+                  return (
+                    <div
+                      key={m.id}
+                      className="p-2.5 rounded-xl bg-[var(--amber-soft)] border border-amber-500/35 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-tone">
+                            <HelpCircle className="w-3 h-3 shrink-0" />
+                            <span>等你拍板 · {m.title}</span>
+                          </div>
+                          <div className="text-[12px] text-primary leading-snug mt-1">
+                            {ny.question}
+                          </div>
+                        </div>
+                      </div>
+
+                      {ny.options && ny.options.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {ny.options.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              disabled={answeringMemoId === m.id}
+                              onClick={() => void handleAnswerNeedsYou(m.id, opt)}
+                              className="px-2 py-1 rounded-lg bg-surface hover:bg-surface-2 border border-hairline text-[11.5px] font-medium text-primary transition-colors"
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={draftVal}
+                          onChange={(e) =>
+                            setNeedsYouDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && draftVal.trim()) {
+                              e.preventDefault();
+                              void handleAnswerNeedsYou(m.id, draftVal);
+                            }
+                          }}
+                          placeholder="输入你的决定回车继续…"
+                          className="studio-input flex-1 h-7 px-2 text-[11.5px] bg-surface"
+                        />
+                        <button
+                          type="button"
+                          disabled={!draftVal.trim() || answeringMemoId === m.id}
+                          onClick={() => void handleAnswerNeedsYou(m.id, draftVal)}
+                          className="studio-btn studio-btn-primary h-7 px-2 text-[11px] shrink-0"
+                        >
+                          {answeringMemoId === m.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {rightView === "todo" && (
-              pendingMemos.length === 0 ? (
+              regularPendingMemos.length === 0 && needsYouMemos.length === 0 ? (
                 <div className="py-12 text-center text-[12px] text-faint space-y-1">
                   <p>暂无便签</p>
                 </div>
               ) : (
-                pendingMemos.map((m) => {
+                regularPendingMemos.map((m) => {
                   const isEditing = editingMemoId === m.id;
                   const overdue = Boolean(m.remindAt && m.remindAt <= nowMs);
                   const colorHex =
@@ -2530,6 +3274,39 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                             {m.content}
                           </div>
                         )}
+                        {(m.workStatus === "working" ||
+                          m.workStatus === "waiting" ||
+                          m.worktreeBranch) && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {m.workStatus === "working" && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenSubagentDrawer(ASSISTANT_THREAD_ID);
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--cyan-soft)] text-cyan-tone text-[10.5px] font-medium"
+                              >
+                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                <span>执行中</span>
+                              </button>
+                            )}
+                            {m.workStatus === "waiting" && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-surface-2 text-muted text-[10.5px]">
+                                待继续
+                              </span>
+                            )}
+                            {m.worktreeBranch && (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-2 text-faint font-mono text-[10px]"
+                                title={m.worktreePath || m.worktreeBranch}
+                              >
+                                <GitBranch className="w-2.5 h-2.5" />
+                                <span>{m.worktreeBranch}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-0.5 shrink-0 pt-[1px]">
@@ -2563,6 +3340,24 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                         )}
 
                         <div className="hidden group-hover:inline-flex group-focus-within:inline-flex items-center gap-0.5 pl-0.5">
+                          {m.workStatus !== "working" && (
+                            <button
+                              type="button"
+                              disabled={dispatchingMemoId === m.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDispatchMemo(m.id);
+                              }}
+                              className="w-6 h-6 rounded-md text-muted hover:text-emerald-tone hover:bg-[var(--bg-active)] inline-flex items-center justify-center transition-colors"
+                              title="一键派发后台 Subagent 执行"
+                            >
+                              {dispatchingMemoId === m.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Play className="w-3 h-3 fill-current" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {

@@ -6,6 +6,8 @@ import type {
   MemoNote,
   MemoRepeat,
   UpsertMemoInput,
+  WorkItemNeedsYou,
+  WorkItemStatus,
 } from "../../shared/types.js";
 import { createActivityEvent, loadJsonFile, saveJsonAtomic } from "./memory-manager.js";
 import { parseBeijingDateTime, parseDurationToMs } from "./scheduled-task-manager.js";
@@ -13,6 +15,61 @@ import { parseBeijingDateTime, parseDurationToMs } from "./scheduled-task-manage
 const MAX_STORED_MEMOS = 200;
 const VALID_COLORS = new Set<MemoColor>(["default", "amber", "sky", "emerald", "rose", "violet"]);
 const VALID_REPEATS = new Set<MemoRepeat>(["none", "daily", "weekdays", "weekly", "monthly"]);
+const VALID_WORK_STATUSES = new Set<WorkItemStatus>([
+  "planned",
+  "working",
+  "waiting",
+  "needs_you",
+  "done",
+  "canceled",
+]);
+
+export function normalizeWorkStatus(raw?: string | null): WorkItemStatus | undefined {
+  const s = (raw || "").trim().toLowerCase() as WorkItemStatus;
+  return VALID_WORK_STATUSES.has(s) ? s : undefined;
+}
+
+function normalizeNeedsYou(raw: unknown): WorkItemNeedsYou | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const question = typeof obj.question === "string" ? obj.question.trim().slice(0, 500) : "";
+  if (!question) return null;
+  const options = Array.isArray(obj.options)
+    ? obj.options
+        .map((o) => String(o || "").trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 6)
+    : undefined;
+  return {
+    questionId:
+      typeof obj.questionId === "string" && obj.questionId.trim()
+        ? obj.questionId.trim()
+        : `q-${crypto.randomBytes(3).toString("hex")}`,
+    question,
+    ...(options && options.length ? { options } : {}),
+    askedAt: typeof obj.askedAt === "number" && Number.isFinite(obj.askedAt) ? obj.askedAt : Date.now(),
+    ...(typeof obj.subId === "string" && obj.subId.trim() ? { subId: obj.subId.trim() } : {}),
+    ...(typeof obj.answeredText === "string" && obj.answeredText.trim()
+      ? { answeredText: obj.answeredText.trim().slice(0, 1000) }
+      : {}),
+    ...(typeof obj.answeredAt === "number" && Number.isFinite(obj.answeredAt)
+      ? { answeredAt: obj.answeredAt }
+      : {}),
+  };
+}
+
+function normalizeDependsOn(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list = Array.from(
+    new Set(
+      raw
+        .map((x) => (typeof x === "string" ? x.trim() : ""))
+        .filter(Boolean)
+        .slice(0, 10)
+    )
+  );
+  return list.length ? list : undefined;
+}
 
 export function normalizeMemoColor(raw?: string | null): MemoColor {
   const c = (raw || "").trim().toLowerCase() as MemoColor;
@@ -193,23 +250,43 @@ export class MemoManager {
     this.memos = Array.isArray(raw)
       ? raw
           .filter((m) => Boolean(m && typeof m.id === "string" && typeof m.title === "string"))
-          .map((m) => ({
-            id: m.id,
-            title: m.title.trim().slice(0, 120),
-            content: typeof m.content === "string" ? m.content.slice(0, 4000) : "",
-            ...(normalizeMemoEmoji(m.emoji) ? { emoji: normalizeMemoEmoji(m.emoji) } : {}),
-            done: Boolean(m.done),
-            doneAt: typeof m.doneAt === "number" ? m.doneAt : null,
-            pinned: Boolean(m.pinned),
-            color: normalizeMemoColor(m.color),
-            remindAt: typeof m.remindAt === "number" && Number.isFinite(m.remindAt) ? m.remindAt : null,
-            remindedAt:
-              typeof m.remindedAt === "number" && Number.isFinite(m.remindedAt) ? m.remindedAt : null,
-            repeat: normalizeMemoRepeat(m.repeat),
-            source: m.source === "assistant" || m.source === "pet" ? m.source : "manual",
-            createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now(),
-            updatedAt: typeof m.updatedAt === "number" ? m.updatedAt : Date.now(),
-          }))
+          .map((m) => {
+            const workStatus = normalizeWorkStatus(m.workStatus);
+            const dependsOn = normalizeDependsOn(m.dependsOn);
+            const needsYou = normalizeNeedsYou(m.needsYou);
+            return {
+              id: m.id,
+              title: m.title.trim().slice(0, 120),
+              content: typeof m.content === "string" ? m.content.slice(0, 4000) : "",
+              ...(normalizeMemoEmoji(m.emoji) ? { emoji: normalizeMemoEmoji(m.emoji) } : {}),
+              done: Boolean(m.done),
+              doneAt: typeof m.doneAt === "number" ? m.doneAt : null,
+              pinned: Boolean(m.pinned),
+              color: normalizeMemoColor(m.color),
+              remindAt: typeof m.remindAt === "number" && Number.isFinite(m.remindAt) ? m.remindAt : null,
+              remindedAt:
+                typeof m.remindedAt === "number" && Number.isFinite(m.remindedAt) ? m.remindedAt : null,
+              repeat: normalizeMemoRepeat(m.repeat),
+              source: m.source === "assistant" || m.source === "pet" ? m.source : "manual",
+              ...(workStatus ? { workStatus } : {}),
+              ...(typeof m.linkedSubagentId === "string" && m.linkedSubagentId.trim()
+                ? { linkedSubagentId: m.linkedSubagentId.trim() }
+                : {}),
+              ...(typeof m.linkedThreadId === "string" && m.linkedThreadId.trim()
+                ? { linkedThreadId: m.linkedThreadId.trim() }
+                : {}),
+              ...(typeof m.worktreePath === "string" && m.worktreePath.trim()
+                ? { worktreePath: m.worktreePath.trim() }
+                : {}),
+              ...(typeof m.worktreeBranch === "string" && m.worktreeBranch.trim()
+                ? { worktreeBranch: m.worktreeBranch.trim() }
+                : {}),
+              ...(dependsOn ? { dependsOn } : {}),
+              ...(needsYou ? { needsYou } : {}),
+              createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now(),
+              updatedAt: typeof m.updatedAt === "number" ? m.updatedAt : Date.now(),
+            };
+          })
       : [];
   }
 
@@ -286,6 +363,12 @@ export class MemoManager {
     return [...this.memos].sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
       if (!a.done) {
+        const aNeeds = a.workStatus === "needs_you" ? 1 : 0;
+        const bNeeds = b.workStatus === "needs_you" ? 1 : 0;
+        if (aNeeds !== bNeeds) return bNeeds - aNeeds;
+        const aWorking = a.workStatus === "working" ? 1 : 0;
+        const bWorking = b.workStatus === "working" ? 1 : 0;
+        if (aWorking !== bWorking) return bWorking - aWorking;
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         const aRem = a.remindAt ?? Number.MAX_SAFE_INTEGER;
         const bRem = b.remindAt ?? Number.MAX_SAFE_INTEGER;
@@ -326,6 +409,8 @@ export class MemoManager {
         if (typeof input.done === "boolean") {
           existing.done = input.done;
           existing.doneAt = input.done ? now : null;
+          if (input.done) existing.workStatus = "done";
+          else if (existing.workStatus === "done") existing.workStatus = "planned";
         }
         if (typeof input.pinned === "boolean") existing.pinned = input.pinned;
         if (input.color !== undefined) existing.color = normalizeMemoColor(input.color);
@@ -336,6 +421,30 @@ export class MemoManager {
         if (input.repeat !== undefined) {
           existing.repeat = normalizeMemoRepeat(input.repeat);
         }
+        if (input.workStatus !== undefined) {
+          const ws = normalizeWorkStatus(input.workStatus);
+          if (ws) existing.workStatus = ws;
+        }
+        if (input.linkedSubagentId !== undefined) {
+          existing.linkedSubagentId = input.linkedSubagentId || null;
+        }
+        if (input.linkedThreadId !== undefined) {
+          existing.linkedThreadId = input.linkedThreadId || null;
+        }
+        if (input.worktreePath !== undefined) {
+          existing.worktreePath = input.worktreePath || null;
+        }
+        if (input.worktreeBranch !== undefined) {
+          existing.worktreeBranch = input.worktreeBranch || null;
+        }
+        if (input.dependsOn !== undefined) {
+          const deps = normalizeDependsOn(input.dependsOn);
+          if (deps) existing.dependsOn = deps;
+          else delete existing.dependsOn;
+        }
+        if (input.needsYou !== undefined) {
+          existing.needsYou = normalizeNeedsYou(input.needsYou);
+        }
         existing.updatedAt = now;
         this.persistAndNotify();
         return { ...existing };
@@ -343,6 +452,9 @@ export class MemoManager {
     }
 
     const cleanEmoji = normalizeMemoEmoji(input.emoji);
+    const ws = normalizeWorkStatus(input.workStatus);
+    const deps = normalizeDependsOn(input.dependsOn);
+    const ny = normalizeNeedsYou(input.needsYou);
     const created: MemoNote = {
       id: `memo-${crypto.randomBytes(4).toString("hex")}`,
       title,
@@ -356,6 +468,13 @@ export class MemoManager {
       remindedAt: null,
       repeat: normalizeMemoRepeat(input.repeat),
       source: input.source || "manual",
+      ...(ws ? { workStatus: ws } : input.done ? { workStatus: "done" } : {}),
+      ...(input.linkedSubagentId ? { linkedSubagentId: input.linkedSubagentId } : {}),
+      ...(input.linkedThreadId ? { linkedThreadId: input.linkedThreadId } : {}),
+      ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+      ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
+      ...(deps ? { dependsOn: deps } : {}),
+      ...(ny ? { needsYou: ny } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -383,9 +502,88 @@ export class MemoManager {
     }
     target.done = nextDone;
     target.doneAt = nextDone ? now : null;
+    if (nextDone) {
+      target.workStatus = "done";
+      if (target.needsYou && !target.needsYou.answeredAt) {
+        target.needsYou = null;
+      }
+    } else if (target.workStatus === "done") {
+      target.workStatus = "planned";
+    }
     target.updatedAt = now;
     this.persistAndNotify();
     return { ...target };
+  }
+
+  setWorkItemPatch(
+    id: string,
+    patch: {
+      workStatus?: WorkItemStatus;
+      linkedSubagentId?: string | null;
+      linkedThreadId?: string | null;
+      worktreePath?: string | null;
+      worktreeBranch?: string | null;
+      dependsOn?: string[];
+      needsYou?: WorkItemNeedsYou | null;
+      done?: boolean;
+      appendContent?: string;
+    }
+  ): MemoNote | null {
+    const target = this.memos.find((m) => m.id === id);
+    if (!target) return null;
+    const now = Date.now();
+    if (patch.workStatus !== undefined) {
+      const ws = normalizeWorkStatus(patch.workStatus);
+      if (ws) target.workStatus = ws;
+    }
+    if (patch.linkedSubagentId !== undefined) target.linkedSubagentId = patch.linkedSubagentId;
+    if (patch.linkedThreadId !== undefined) target.linkedThreadId = patch.linkedThreadId;
+    if (patch.worktreePath !== undefined) target.worktreePath = patch.worktreePath;
+    if (patch.worktreeBranch !== undefined) target.worktreeBranch = patch.worktreeBranch;
+    if (patch.dependsOn !== undefined) {
+      const deps = normalizeDependsOn(patch.dependsOn);
+      if (deps) target.dependsOn = deps;
+      else delete target.dependsOn;
+    }
+    if (patch.needsYou !== undefined) {
+      target.needsYou = normalizeNeedsYou(patch.needsYou);
+    }
+    if (typeof patch.done === "boolean") {
+      target.done = patch.done;
+      target.doneAt = patch.done ? now : null;
+    }
+    if (patch.appendContent && patch.appendContent.trim()) {
+      const sep = target.content.trim() ? "\n\n" : "";
+      target.content = `${target.content.trim()}${sep}${patch.appendContent.trim()}`.slice(0, 4000);
+    }
+    target.updatedAt = now;
+    this.persistAndNotify();
+    return { ...target };
+  }
+
+  findPendingNeedsYou(threadId?: string): MemoNote[] {
+    return this.listMemos().filter((m) => {
+      if (m.done || m.workStatus !== "needs_you" || !m.needsYou || m.needsYou.answeredAt) {
+        return false;
+      }
+      if (threadId && m.linkedThreadId && m.linkedThreadId !== threadId) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  getUnmetDependencies(memoId: string): MemoNote[] {
+    const memo = this.getMemo(memoId);
+    if (!memo?.dependsOn?.length) return [];
+    const unmet: MemoNote[] = [];
+    for (const depId of memo.dependsOn) {
+      const dep = this.getMemo(depId);
+      if (dep && !dep.done) {
+        unmet.push({ ...dep });
+      }
+    }
+    return unmet;
   }
 
   snoozeMemo(id: string, minutes: number): MemoNote | null {

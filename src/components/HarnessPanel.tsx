@@ -1044,6 +1044,23 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
         <div className="flex items-center gap-2 shrink-0 no-drag">
           <button
             type="button"
+            onClick={() => {
+              const next = !agentConfig.autoFallbackProvider;
+              void onUpdateAgentConfig({ autoFallbackProvider: next });
+              onNotify("info", next ? "已开启限流自动切换备用源" : "已关闭限流自动切换备用源");
+            }}
+            className={`studio-btn h-8 px-2.5 text-[12px] border ${
+              agentConfig.autoFallbackProvider
+                ? "bg-[var(--emerald-soft)] border-emerald-500/35 text-emerald-tone font-medium"
+                : "studio-btn-secondary text-muted"
+            }`}
+            title="遇到 429 / 额度用尽时自动降级切换到同引擎或另一引擎的备用 Provider"
+          >
+            <span>限流自动降级：{agentConfig.autoFallbackProvider ? "开" : "关"}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleDetectHarnesses}
             disabled={detecting}
             className="studio-btn studio-btn-secondary h-8 px-3 text-[12.5px]"

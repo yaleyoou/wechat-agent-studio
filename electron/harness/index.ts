@@ -28,3 +28,9 @@ export {
 } from "./provider-manager.js";
 
 export { ImageGenService } from "./image-gen.js";
+
+export {
+  HarnessUsageTracker,
+  isRateLimitError,
+  parseAgyUsageOutput,
+} from "./usage-tracker.js";

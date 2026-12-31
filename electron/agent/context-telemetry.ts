@@ -8,7 +8,9 @@ import type {
   ContextTelemetryEvent,
   ContextTelemetrySummary,
   ContextTelemetryTurn,
+  HarnessId,
   ThreadRole,
+  WorkItemNeedsYou,
 } from "../../shared/types.js";
 import { loadJsonFile, safeId, saveJsonAtomic, saveTextAtomic } from "./memory-manager.js";
 
@@ -34,7 +36,7 @@ export interface PersistedSubagentRun {
   peerLabel: string;
   task: string;
   displayTarget: string;
-  status: "succeeded" | "failed" | "aborted";
+  status: "needs_you" | "succeeded" | "failed" | "aborted";
   startedAt: number;
   finishedAt: number;
   resultPreview: string;
@@ -42,6 +44,16 @@ export interface PersistedSubagentRun {
   outputPaths: string[];
   steps: string[];
   error?: string;
+  sessionId?: string | null;
+  harness?: HarnessId;
+  providerId?: string;
+  model?: string;
+  reasoningEffort?: string;
+  workspaceDir?: string;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  memoId?: string | null;
+  needsYou?: WorkItemNeedsYou | null;
 }
 
 function redactTelemetryText(text: string, maxChars = MAX_BLOCK_CONTENT_CHARS): string {
@@ -307,6 +319,14 @@ export class ContextTelemetryStore {
     if (this.normalizeAccountId(parsed.accountId) !== acc) return null;
     if (parsed.threadId !== scope.threadId) return null;
     return parsed;
+  }
+
+  getSubagentRunById(subId: string): PersistedSubagentRun | null {
+    const cleanId = (subId || "").trim();
+    if (!cleanId) return null;
+    const filePath = path.join(this.subagentRunsDir, `${safeId(cleanId)}.json`);
+    const parsed = loadJsonFile<PersistedSubagentRun | null>(filePath, null);
+    return parsed && parsed.subId ? parsed : null;
   }
 
   // --- Thread Artifacts (Truncated forwarded histories / long payloads) ---

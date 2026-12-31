@@ -85,6 +85,15 @@ export interface IProviderManager {
       providerIdOverride?: string;
       modelOverride?: string;
       reasoningEffortOverride?: "low" | "medium" | "high" | "xhigh";
+      fallbackOnRateLimit?: boolean;
+      fallbackPrompt?: string;
+      onRateLimit?: (info: { harness: HarnessId; providerId: string; message: string }) => void;
+      onFallback?: (info: {
+        harness: HarnessId;
+        fromProvider: string;
+        toProvider: string;
+        reason: string;
+      }) => void;
     }
   ): Promise<HarnessRunResult>;
   testProvider(providerId: string, workspaceDir: string): Promise<ProviderTestResult>;

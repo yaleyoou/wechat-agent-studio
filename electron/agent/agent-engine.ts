@@ -16,6 +16,7 @@ import {
   type AssistantMessage,
   type AssistantPlanStep,
   type AssistantProgressStep,
+  type AssistantTopicSession,
   type CompactMemoryResult,
   type ConsolidateMemoryResult,
   type ContextInjectedBlock,
@@ -25,8 +26,11 @@ import {
   type DistillStyleRequest,
   type DistillStyleResult,
   type HarnessId,
+  type HarnessUsageSnapshot,
   type IncomingNotificationPayload,
+  type LookAroundSuggestion,
   type MemoNote,
+  type MemoryHistoryRow,
   type ProviderProfile,
   type SandboxMode,
   type ScheduledTask,
@@ -40,16 +44,26 @@ import {
   type ThreadMemoryRecord,
   type ThreadRole,
   type ThreadTempState,
+  type UndoMemoryHistoryResult,
   type UpsertMemoInput,
   type UpsertScheduledTaskInput,
   type WeChatChatHistory,
   type WeChatChatHistoryItem,
   type WeChatMessage,
+  type WorkItemNeedsYou,
 } from "../../shared/types.js";
 import { withOwnerCapture, type OwnerCapture } from "../owner-capture.js";
 import type { IImageGenService, IProviderManager } from "../harness/interface.js";
 import { isModelIncompatibleWithHarness } from "../harness/provider-manager.js";
+import { HarnessUsageTracker } from "../harness/usage-tracker.js";
 import type { IHubManager, IWeChatClient, MediaDownloadResult, WeChatSseEvent } from "../wechat/interface.js";
+import {
+  AssistantSessionStore,
+  HOME_ASSISTANT_SESSION_ID,
+  isAssistantThreadId,
+  sessionIdFromAssistantThreadId,
+} from "./assistant-sessions.js";
+import { createSubagentWorktree } from "./worktree-helper.js";
 import {
   computeMemoryDeltaBlock,
   createActivityEvent,
@@ -120,6 +134,7 @@ export interface AgentEngineOptions {
   onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
   onMemoDue?: (memo: MemoNote) => void;
+  onNeedsYou?: (info: { memo: MemoNote; subId: string; threadId: string }) => void;
   onAssistantBackgroundReply?: (message: AssistantMessage) => void;
   getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
 }
@@ -182,12 +197,20 @@ interface ActiveSubagentTask {
   steps: SubagentStepEvent[];
   lastEmitAt: number;
   controller: AbortController;
+  sessionId?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  memoId?: string | null;
+  needsYou?: WorkItemNeedsYou | null;
 }
 
 interface ParsedDelegateTask {
   task: string;
   harness?: HarnessId;
   model?: string;
+  repoPath?: string;
+  useWorktree?: boolean;
+  memoId?: string;
 }
 
 const DEFAULT_SUBAGENT_LIMITS: SubagentLimitsConfig = {
@@ -231,14 +254,23 @@ function normalizeModelToken(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function parseDelegateSpec(rawSpec?: string): { harness?: HarnessId; model?: string } {
+function parseDelegateSpec(rawSpec?: string): {
+  harness?: HarnessId;
+  model?: string;
+  repoPath?: string;
+  useWorktree?: boolean;
+  memoId?: string;
+} {
   const spec = (rawSpec || "").trim();
   if (!spec) return {};
 
   let harness: HarnessId | undefined;
   let model: string | undefined;
+  let repoPath: string | undefined;
+  let useWorktree: boolean | undefined;
+  let memoId: string | undefined;
 
-  // Support key=value pairs separated by comma, semicolon, or whitespace
+  // Support key=value pairs separated by comma or semicolon
   const parts = spec.split(/[,;]+/).map((p) => p.trim()).filter(Boolean);
   let foundKv = false;
   for (const part of parts) {
@@ -252,6 +284,12 @@ function parseDelegateSpec(rawSpec?: string): { harness?: HarnessId; model?: str
         harness = normalizeHarnessAlias(val) || harness;
       } else if (key === "model" || key === "m") {
         model = val;
+      } else if (key === "repo" || key === "cwd" || key === "dir") {
+        repoPath = val;
+      } else if (key === "worktree" || key === "wt") {
+        useWorktree = /^(true|1|yes|y)$/i.test(val);
+      } else if (key === "memo" || key === "item") {
+        memoId = val;
       }
     }
   }
@@ -265,7 +303,13 @@ function parseDelegateSpec(rawSpec?: string): { harness?: HarnessId; model?: str
     }
   }
 
-  return { harness, model };
+  return {
+    ...(harness ? { harness } : {}),
+    ...(model ? { model } : {}),
+    ...(repoPath ? { repoPath } : {}),
+    ...(useWorktree !== undefined ? { useWorktree } : {}),
+    ...(memoId ? { memoId } : {}),
+  };
 }
 
 const HEAVY_TASK_SLOW_ACK_RE =
@@ -330,7 +374,9 @@ export function resolveEffectiveThreadOverride(
   threadId: string,
   role: ThreadRole
 ): ResolvedThreadModelRouting {
-  const threadOverride = cfg.threadOverrides?.[threadId];
+  const threadOverride =
+    cfg.threadOverrides?.[threadId] ||
+    (isAssistantThreadId(threadId) ? cfg.threadOverrides?.[ASSISTANT_THREAD_ID] : undefined);
   const roleOverride = cfg.threadOverrides?.[`role:${role}`];
   const hasThreadOverride = Boolean(
     threadOverride &&
@@ -472,10 +518,8 @@ export class AgentEngine {
   private readonly processedFile: string;
   private readonly msgRefsFile: string;
   private readonly friendSubagentDailyFile: string;
-  private readonly assistantHistoryFile: string;
   private readonly msgRefStore: Record<string, ThreadMsgRefBucket>;
   private readonly friendSubagentDaily: Record<string, Record<string, number>>;
-  private assistantMessages: AssistantMessage[] = [];
   private readonly getConfig: () => AgentConfig;
   private readonly onActivity?: (event: ActivityEvent) => void;
   private readonly onStateChanged?: (patch: Partial<AppSnapshot>) => void;
@@ -484,16 +528,22 @@ export class AgentEngine {
   private readonly onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   private readonly onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
   private readonly onMemoDue?: (memo: MemoNote) => void;
+  private readonly onNeedsYou?: (info: { memo: MemoNote; subId: string; threadId: string }) => void;
   private readonly onAssistantBackgroundReply?: (message: AssistantMessage) => void;
   private readonly getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
 
   public readonly memoryManager: MemoryManager;
   public readonly contextTelemetry: ContextTelemetryStore;
   public readonly memoManager: MemoManager;
+  public readonly assistantSessions: AssistantSessionStore;
+  public readonly usageTracker = new HarnessUsageTracker();
   public readonly stickerManager: StickerManager;
   public readonly momentsEngine: MomentsEngine;
   public readonly proactiveScheduler: ProactiveScheduler;
   public readonly scheduledTaskManager: ScheduledTaskManager;
+
+  private lookAroundSuggestions: LookAroundSuggestion[] = [];
+  private readonly dismissedSuggestionIds = new Set<string>();
 
   private readonly rateLimiter = new RateLimiter();
   private readonly processedList: string[];
@@ -548,7 +598,6 @@ export class AgentEngine {
     this.processedFile = path.join(this.stateDir, "processed.json");
     this.msgRefsFile = path.join(this.stateDir, "msg-refs.json");
     this.friendSubagentDailyFile = path.join(this.stateDir, "friend-subagent-daily.json");
-    this.assistantHistoryFile = path.join(this.stateDir, "assistant-history.json");
     const loadedRefs = loadJsonFile<Record<string, ThreadMsgRefBucket>>(this.msgRefsFile, {});
     this.msgRefStore =
       loadedRefs && typeof loadedRefs === "object" && !Array.isArray(loadedRefs) ? loadedRefs : {};
@@ -560,10 +609,6 @@ export class AgentEngine {
       loadedDaily && typeof loadedDaily === "object" && !Array.isArray(loadedDaily)
         ? loadedDaily
         : {};
-    const loadedAssistant = loadJsonFile<AssistantMessage[]>(this.assistantHistoryFile, []);
-    this.assistantMessages = Array.isArray(loadedAssistant)
-      ? loadedAssistant.filter((m) => Boolean(m && m.id && typeof m.text === "string")).slice(-200)
-      : [];
     this.getConfig = opts.getConfig;
     this.onActivity = opts.onActivity;
     this.onStateChanged = opts.onStateChanged;
@@ -572,8 +617,19 @@ export class AgentEngine {
     this.onTaskTriggered = opts.onTaskTriggered;
     this.onPetTimerCommand = opts.onPetTimerCommand;
     this.onMemoDue = opts.onMemoDue;
+    this.onNeedsYou = opts.onNeedsYou;
     this.onAssistantBackgroundReply = opts.onAssistantBackgroundReply;
     this.getPetFocusTimer = opts.getPetFocusTimer;
+
+    this.assistantSessions = new AssistantSessionStore({
+      stateDir: this.stateDir,
+      onChanged: ({ sessions, homeMessages }) => {
+        this.emitStatePatch({
+          assistantSessions: sessions,
+          assistantMessages: homeMessages,
+        });
+      },
+    });
 
     const loadedProcessed = loadJsonFile<unknown>(this.processedFile, []);
     this.processedList = Array.isArray(loadedProcessed)
@@ -743,6 +799,11 @@ export class AgentEngine {
         finishedAt: null,
         latestStep: s.latestStep,
         steps: s.steps.slice(-MAX_STEPS_PER_SUBAGENT),
+        ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+        ...(s.worktreePath ? { worktreePath: s.worktreePath } : {}),
+        ...(s.worktreeBranch ? { worktreeBranch: s.worktreeBranch } : {}),
+        ...(s.memoId ? { memoId: s.memoId } : {}),
+        ...(s.needsYou ? { needsYou: s.needsYou } : {}),
       })
     );
     return {
@@ -785,7 +846,7 @@ export class AgentEngine {
   }
 
   async saveMemory(content: string): Promise<{ ok: boolean }> {
-    await this.memoryManager.writeMemory(content);
+    await this.memoryManager.writeMemory(content, { by: "manual", reason: "手动编辑全局记忆" });
     this.emitStatePatch({ memoryText: content });
     this.emitActivity({
       level: "success",
@@ -794,6 +855,27 @@ export class AgentEngine {
       detail: `共 ${content.length} 字符，将在各会话下轮对话自动热同步`,
     });
     return { ok: true };
+  }
+
+  listMemoryHistory(scope: string): MemoryHistoryRow[] {
+    return this.memoryManager.listMemoryHistory(scope || "global");
+  }
+
+  async undoMemoryHistory(scope: string, rowId: string): Promise<UndoMemoryHistoryResult> {
+    const res = await this.memoryManager.undoMemoryHistory(scope || "global", rowId);
+    if (res.ok) {
+      if ((scope || "global") === "global" && typeof res.memoryText === "string") {
+        this.emitStatePatch({ memoryText: res.memoryText });
+      }
+      this.emitActivity({
+        level: "success",
+        category: "system",
+        title: `已撤销一条记忆变更 (${scope || "global"})`,
+        detail: `rowId=${rowId}`,
+        ...(scope && scope !== "global" ? { threadId: scope } : {}),
+      });
+    }
+    return res;
   }
 
   async distillSpeakingStyle(req: DistillStyleRequest): Promise<DistillStyleResult> {
@@ -1453,7 +1535,12 @@ export class AgentEngine {
   }
 
   private async getChatLabel(threadId: string): Promise<string> {
-    if (threadId === ASSISTANT_THREAD_ID) return "个人助手（本机桌面）";
+    if (isAssistantThreadId(threadId)) {
+      const sess = this.assistantSessions.resolveSession(
+        sessionIdFromAssistantThreadId(threadId)
+      );
+      return sess.isHome ? "个人助手（本机桌面）" : `个人助手 · ${sess.title}`;
+    }
     const alias = this.getConfig().threadAliases?.[threadId]?.trim();
     if (alias) return alias;
     const cached = this.chatMetaCache.get(threadId);
@@ -2519,14 +2606,25 @@ export class AgentEngine {
 
   private recordSubagentFinished(
     sub: ActiveSubagentTask,
-    status: "succeeded" | "failed" | "aborted",
-    extra?: { resultPreview?: string; error?: string }
+    status: "needs_you" | "succeeded" | "failed" | "aborted",
+    extra?: { resultPreview?: string; error?: string; needsYou?: WorkItemNeedsYou | null }
   ): void {
-    // Avoid double-recording if aborted then caught in finally
-    if (this.recentSubagents.some((r) => r.id === sub.id)) return;
+    // Allow updating a previous needs_you snapshot when the same subagent resumes & finishes
+    const existingIdx = this.recentSubagents.findIndex((r) => r.id === sub.id);
+    if (existingIdx >= 0) {
+      if (this.recentSubagents[existingIdx].status !== "needs_you") return;
+      this.recentSubagents.splice(existingIdx, 1);
+    }
     const finishedAt = Date.now();
     const finalSteps = sub.steps.slice(-MAX_STEPS_PER_SUBAGENT);
-    if (status === "succeeded") {
+    if (status === "needs_you") {
+      finalSteps.push({
+        ts: finishedAt,
+        kind: "status",
+        label: "等待主人拍板 (Needs you)",
+        detail: extra?.needsYou?.question?.slice(0, 140),
+      });
+    } else if (status === "succeeded") {
       finalSteps.push({
         ts: finishedAt,
         kind: "status",
@@ -2560,14 +2658,25 @@ export class AgentEngine {
       startedAt: sub.startedAt,
       finishedAt,
       latestStep:
-        status === "succeeded"
-          ? "已完成"
-          : status === "failed"
-            ? extra?.error?.slice(0, 80) || "执行失败"
-            : "已中止",
+        status === "needs_you"
+          ? `等你拍板：${(extra?.needsYou?.question || "").slice(0, 60)}`
+          : status === "succeeded"
+            ? "已完成"
+            : status === "failed"
+              ? extra?.error?.slice(0, 80) || "执行失败"
+              : "已中止",
       steps: finalSteps.slice(-MAX_STEPS_PER_SUBAGENT),
       ...(extra?.resultPreview ? { resultPreview: extra.resultPreview } : {}),
       ...(extra?.error ? { error: extra.error } : {}),
+      ...(sub.sessionId ? { sessionId: sub.sessionId } : {}),
+      ...(sub.worktreePath ? { worktreePath: sub.worktreePath } : {}),
+      ...(sub.worktreeBranch ? { worktreeBranch: sub.worktreeBranch } : {}),
+      ...(sub.memoId ? { memoId: sub.memoId } : {}),
+      ...(extra?.needsYou !== undefined
+        ? { needsYou: extra.needsYou }
+        : sub.needsYou
+          ? { needsYou: sub.needsYou }
+          : {}),
     };
     this.recentSubagents.unshift(snapshot);
     if (this.recentSubagents.length > MAX_RECENT_SUBAGENTS) {
@@ -3355,8 +3464,28 @@ export class AgentEngine {
   ) {
     const capture = this.ownerCapture;
     const [harness, providers, req] = args;
+    const cfg = this.getConfig();
+    const enrichedReq: Parameters<IProviderManager["runWithHarness"]>[2] = {
+      ...req,
+      fallbackOnRateLimit: req.fallbackOnRateLimit ?? Boolean(cfg.autoFallbackProvider),
+      onRateLimit: (info) => {
+        this.usageTracker.recordRateLimit(info.harness, info.message);
+        req.onRateLimit?.(info);
+      },
+      onFallback: (info) => {
+        this.emitActivity({
+          level: "warn",
+          category: "harness",
+          title: `触发限流自动降级切换：${info.fromProvider} → ${info.toProvider}`,
+          detail: info.reason,
+          threadId,
+          harness: info.harness,
+        });
+        req.onFallback?.(info);
+      },
+    };
     if (!capture || ctx.role !== "owner" || !ctx.unrestrictedMediaPaths || req.sandboxMode !== "danger-full-access") {
-      return this.providerManager.runWithHarness(...args);
+      return this.providerManager.runWithHarness(harness, providers, enrichedReq);
     }
     return withOwnerCapture(async target => {
       const current = this.getConfig();
@@ -3365,7 +3494,7 @@ export class AgentEngine {
       }
       return capture(target);
     }, req.signal, env => this.providerManager.runWithHarness(harness, providers, {
-      ...req, extraEnv: { ...req.extraEnv, ...env },
+      ...enrichedReq, extraEnv: { ...enrichedReq.extraEnv, ...env },
     }));
   }
 
@@ -4750,6 +4879,9 @@ export class AgentEngine {
           task,
           ...(spec.harness ? { harness: spec.harness } : {}),
           ...(spec.model ? { model: spec.model } : {}),
+          ...(spec.repoPath ? { repoPath: spec.repoPath } : {}),
+          ...(spec.useWorktree !== undefined ? { useWorktree: spec.useWorktree } : {}),
+          ...(spec.memoId ? { memoId: spec.memoId } : {}),
         });
       }
     }
@@ -4841,6 +4973,9 @@ export class AgentEngine {
         task: item.task,
         requestedHarness: item.harness,
         requestedModel: item.model,
+        repoPath: item.repoPath,
+        useWorktree: item.useWorktree,
+        memoId: item.memoId,
         originalMessageBlock: context.originalMessageBlock,
         imagePaths: context.imagePaths,
       });
@@ -4861,10 +4996,19 @@ export class AgentEngine {
     task: string;
     requestedHarness?: HarnessId;
     requestedModel?: string;
+    repoPath?: string;
+    useWorktree?: boolean;
+    memoId?: string;
+    resumeSessionId?: string | null;
+    existingSubId?: string;
+    overrideWorkspaceDir?: string;
+    existingWorktreePath?: string | null;
+    existingWorktreeBranch?: string | null;
+    followUpPrompt?: string;
     originalMessageBlock: string;
     imagePaths: string[];
     onFinished?: (outcome: { ok: boolean; summary: string }) => void;
-  }): Promise<void> {
+  }): Promise<string | void> {
     const {
       threadId,
       peerLabel,
@@ -4873,11 +5017,20 @@ export class AgentEngine {
       task,
       requestedHarness,
       requestedModel,
+      repoPath,
+      useWorktree,
+      resumeSessionId,
+      existingSubId,
+      overrideWorkspaceDir,
+      existingWorktreePath,
+      existingWorktreeBranch,
+      followUpPrompt,
       originalMessageBlock,
       imagePaths,
       onFinished,
     } = params;
-    const subId = `sub-${randomUUID().slice(0, 8)}`;
+    let memoId = params.memoId || null;
+    const subId = existingSubId || `sub-${randomUUID().slice(0, 8)}`;
     const controller = new AbortController();
     const stopSignal = this.stopAbortController?.signal;
     const onStopAbort = () => controller.abort();
@@ -4895,12 +5048,44 @@ export class AgentEngine {
     const { harness, providerIdOverride, modelOverride, reasoningEffortOverride, displayTarget } =
       resolved;
 
+    let runWorkspaceDir = overrideWorkspaceDir || existingWorktreePath || ctx.runWorkspaceDir;
+    let worktreePath: string | null = existingWorktreePath || null;
+    let worktreeBranch: string | null = existingWorktreeBranch || null;
+
+    if (role === "owner" && useWorktree && repoPath && !worktreePath) {
+      const wtRes = await createSubagentWorktree(
+        repoPath,
+        subId,
+        path.join(this.workspaceDir, "worktrees")
+      );
+      if (wtRes.ok && wtRes.worktreePath && wtRes.branch) {
+        worktreePath = wtRes.worktreePath;
+        worktreeBranch = wtRes.branch;
+        runWorkspaceDir = wtRes.worktreePath;
+      } else {
+        this.emitActivity({
+          level: "warn",
+          category: "harness",
+          title: `未能创建隔离 git worktree，已回退原目录执行`,
+          detail: wtRes.error || repoPath,
+          threadId,
+        });
+        if (fs.existsSync(repoPath)) {
+          runWorkspaceDir = path.resolve(repoPath);
+        }
+      }
+    } else if (role === "owner" && repoPath && !worktreePath && fs.existsSync(repoPath)) {
+      runWorkspaceDir = path.resolve(repoPath);
+    }
+
     const startedAt = Date.now();
     const initialStep: SubagentStepEvent = {
       ts: startedAt,
       kind: "status",
-      label: `已启动后台任务 (${displayTarget})`,
-      detail: task.slice(0, 180),
+      label: followUpPrompt
+        ? `继续执行后台任务 (${displayTarget})`
+        : `已启动后台任务 (${displayTarget})`,
+      detail: (followUpPrompt || task).slice(0, 180),
     };
     const activeTask: ActiveSubagentTask = {
       id: subId,
@@ -4917,8 +5102,21 @@ export class AgentEngine {
       steps: [initialStep],
       lastEmitAt: startedAt,
       controller,
+      sessionId: resumeSessionId || null,
+      worktreePath,
+      worktreeBranch,
+      memoId,
     };
     this.activeSubagents.set(subId, activeTask);
+    if (memoId) {
+      this.memoManager.setWorkItemPatch(memoId, {
+        workStatus: "working",
+        linkedSubagentId: subId,
+        linkedThreadId: threadId,
+        ...(worktreePath ? { worktreePath } : {}),
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+      });
+    }
     this.emitRuntimeState();
 
     const appendStep = (step: {
@@ -4946,15 +5144,23 @@ export class AgentEngine {
     this.emitActivity({
       level: "info",
       category: "harness",
-      title: `已派发后台 Subagent [${displayTarget}]：${peerLabel}`,
-      detail: `[${role}] ${task.slice(0, 120)}`,
+      title: `已派发后台 Subagent [${displayTarget}]：${peerLabel}${worktreeBranch ? ` (${worktreeBranch})` : ""}`,
+      detail: `[${role}] ${(followUpPrompt || task).slice(0, 120)}`,
       threadId,
       harness,
-      meta: { subId, role, harness, model: modelOverride || null, providerId: providerIdOverride || null },
+      meta: {
+        subId,
+        role,
+        harness,
+        model: modelOverride || null,
+        providerId: providerIdOverride || null,
+        worktreeBranch,
+        memoId,
+      },
     });
 
     try {
-      await fsp.mkdir(ctx.runWorkspaceDir, { recursive: true, mode: 0o700 });
+      await fsp.mkdir(runWorkspaceDir, { recursive: true, mode: 0o700 });
       await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
       await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
 
@@ -4983,23 +5189,40 @@ export class AgentEngine {
         isUpdate: false,
       });
 
-      const subagentPrompt = [
+      const worktreeNote = worktreeBranch
+        ? `- 隔离 Git Worktree：当前目录已在独立分支 \`${worktreeBranch}\` (\`${worktreePath}\`)，你可以放心修改代码与跑测试，绝不会影响主工作区。`
+        : "";
+
+      const fullStandalonePrompt = [
         instruction,
         "---",
         `[后台 Subagent 执行模式 | 当前时间: ${formatBeijingNow()} | 对方备注: ${peerLabel} | 会话ID: ${threadId} | 角色: ${role}]`,
-        "主聊天已经先告诉对方“稍等/弄完发你”了，现在由你在后台独立彻底完成下面的任务并直接给出最终交差回复：",
-        `- 委派任务：${task}`,
+        followUpPrompt
+          ? "这是主人在已有后台任务基础上的继续追问或拍板回复，请基于既有工作目录与上下文继续完成并交差："
+          : "主聊天已经先告诉对方“稍等/弄完发你”了，现在由你在后台独立彻底完成下面的任务并直接给出最终交差回复：",
+        `- 原始任务：${task}`,
+        followUpPrompt ? `- 主人最新补充/拍板：${followUpPrompt}` : "",
+        worktreeNote,
         `- 触发原始消息：\n${originalMessageBlock}`,
         ctx.allowMediaReturn ? `[本会话文件/图片输出目录: ${ctx.threadOutbox}]` : "",
         "要求：",
-        "1. 不要再重复说“稍等”“我马上去弄”之类的开场白，直接真正调用工具把活干完，再像 YxY 本人一样自然交差（例如“搞定啦 看看这版有感觉吗[[IMAGE:...]]”）。",
+        "1. 不要再重复说“稍等”“我马上去弄”之类的开场白，直接真正调用工具把活干完，再给出清晰结果（如有图片/文件附带 `[[IMAGE:<路径>]]` 或 `[[FILE:<路径>]]`）。",
         role !== "owner"
           ? "2. 严禁暴露任何工具/脚本/引擎名（如 imagegen、studio-imagegen、Subagent、Codex、后台等），严禁自称 AI、小助手或 YxY 的助手。"
-          : "",
+          : "2. 仅当遇到**必须主人拍板、无法自行做主的关键分叉**（如不可逆删除、高风险架构选型、二选一产品方案）时，输出 `[[ASK_OWNER(options=方案A|方案B):一句话说明要拍板的问题]]` 暂停等待主人决定；常规细节直接自己搞定，不要动不动打扰主人。",
         "3. 严禁再次输出 `[[DELEGATE:...]]`。",
       ]
         .filter(Boolean)
         .join("\n\n");
+
+      const subagentPrompt =
+        resumeSessionId && followUpPrompt
+          ? [
+              `[当前北京时间: ${formatBeijingNow()}]`,
+              followUpPrompt,
+              "请延续刚才的上下文与工作目录继续彻底完成并给出最终交付结果；仅当再次遇到必须主人拍板的关键分叉时才使用 `[[ASK_OWNER(options=...):...]]`。",
+            ].join("\n\n")
+          : fullStandalonePrompt;
 
       const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
       const subClaudeSystemPrompt =
@@ -5018,9 +5241,10 @@ export class AgentEngine {
             ? subLimits.friendTimeoutMinutes * 60_000
             : 0;
       const result = await this.runInteractiveHarness(threadId, isSelfTrigger, ctx, harness, cfg.activeProviderIds, {
-        workspaceDir: ctx.runWorkspaceDir,
+        workspaceDir: runWorkspaceDir,
         prompt: subagentPrompt,
-        sessionId: null,
+        fallbackPrompt: fullStandalonePrompt,
+        sessionId: resumeSessionId || null,
         imagePaths: validImages,
         sandboxMode: ctx.sandboxMode,
         networkAccess: ctx.networkAccess,
@@ -5035,7 +5259,124 @@ export class AgentEngine {
         ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
       });
 
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return subId;
+      activeTask.sessionId = result.sessionId || activeTask.sessionId || null;
+
+      // Check for Owner-only halfway decision gate: [[ASK_OWNER(options=A|B):问题]]
+      if (role === "owner") {
+        const askDir = scanControlDirectives(result.reply || "").find((d) => d.tag === "ASK_OWNER");
+        if (askDir && askDir.body.trim()) {
+          const questionText = askDir.body.trim().slice(0, 480);
+          let options: string[] = [];
+          if (askDir.spec) {
+            const optMatch = askDir.spec.match(/(?:options?|choices?|opts?)\s*=\s*(.+)$/i);
+            const rawOpts = optMatch ? optMatch[1] : askDir.spec;
+            options = rawOpts
+              .replace(/^["']|["']$/g, "")
+              .split(/[|｜/,，;；]+/)
+              .map((o) => o.trim())
+              .filter(Boolean)
+              .slice(0, 6);
+          }
+          const needsYou: WorkItemNeedsYou = {
+            questionId: `q-${randomUUID().slice(0, 6)}`,
+            question: questionText,
+            ...(options.length ? { options } : {}),
+            askedAt: Date.now(),
+            subId,
+          };
+          activeTask.needsYou = needsYou;
+
+          let linkedMemo: MemoNote | null = memoId ? this.memoManager.getMemo(memoId) : null;
+          if (linkedMemo) {
+            linkedMemo = this.memoManager.setWorkItemPatch(linkedMemo.id, {
+              workStatus: "needs_you",
+              linkedSubagentId: subId,
+              linkedThreadId: threadId,
+              ...(worktreePath ? { worktreePath } : {}),
+              ...(worktreeBranch ? { worktreeBranch } : {}),
+              needsYou,
+            });
+          } else {
+            linkedMemo = this.memoManager.upsertMemo({
+              title: task.slice(0, 60) || "后台任务待拍板",
+              content: `后台任务 [${subId}] 等待主人确认：\n${questionText}`,
+              pinned: true,
+              color: "amber",
+              source: "assistant",
+              workStatus: "needs_you",
+              linkedSubagentId: subId,
+              linkedThreadId: threadId,
+              ...(worktreePath ? { worktreePath } : {}),
+              ...(worktreeBranch ? { worktreeBranch } : {}),
+              needsYou,
+            });
+            memoId = linkedMemo.id;
+            activeTask.memoId = memoId;
+          }
+
+          const subAccountId = this.hubManager.getActiveAccountId() || "default";
+          this.recordSubagentFinished(activeTask, "needs_you", {
+            resultPreview: questionText,
+            needsYou,
+          });
+          void this.contextTelemetry.saveSubagentRun({
+            subId,
+            accountId: subAccountId,
+            threadId,
+            role,
+            peerLabel,
+            task,
+            displayTarget,
+            status: "needs_you",
+            startedAt,
+            finishedAt: Date.now(),
+            resultPreview: questionText,
+            fullReply: result.reply || "",
+            outputPaths: [],
+            steps: activeTask.steps.map((s) => `[${s.kind}] ${s.label}${s.detail ? `: ${s.detail}` : ""}`),
+            sessionId: activeTask.sessionId,
+            harness,
+            providerId: providerIdOverride,
+            model: modelOverride,
+            reasoningEffort: reasoningEffortOverride,
+            workspaceDir: runWorkspaceDir,
+            worktreePath,
+            worktreeBranch,
+            memoId,
+            needsYou,
+          });
+
+          const optionLines = options.length
+            ? `\n${options.map((opt, idx) => `${idx + 1}. ${opt}`).join("\n")}\n（直接回复序号或自定义回复即可继续执行）`
+            : "\n（请回复「答: 你的决定」或在个人助手卡片中回复即可继续执行）";
+          const notifyText = `⏸️ 后台任务「${task.slice(0, 42)}」需要你拍板：\n${questionText}${optionLines}`;
+          try {
+            await this.sendActions(
+              threadId,
+              `${subId}-ask`,
+              [{ kind: "text", text: notifyText }],
+              { keyPrefix: "subagent-ask", skipFirstDelay: true, role, isSubagentDelivery: true }
+            );
+          } catch {
+            // Non-fatal if WeChat send fails; card is still visible in Personal Assistant
+          }
+          if (linkedMemo) {
+            this.onNeedsYou?.({ memo: linkedMemo, subId, threadId });
+          }
+          this.emitActivity({
+            level: "warn",
+            category: "harness",
+            title: `后台任务等待拍板 (Needs you)：${task.slice(0, 48)}`,
+            detail: questionText,
+            threadId,
+            harness,
+            meta: { subId, memoId, options },
+          });
+          onFinished?.({ ok: true, summary: `等待拍板：${questionText.slice(0, 100)}` });
+          return subId;
+        }
+      }
 
       let rawText = sanitizeSearchCitationsAndUrls(
         (result.reply || "").replace(DELEGATE_TAG_REGEX, "").trim(),
@@ -5075,6 +5416,13 @@ export class AgentEngine {
       });
 
       if (!cleanedReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(cleanedReply)) {
+        if (memoId) {
+          this.memoManager.setWorkItemPatch(memoId, {
+            workStatus: "done",
+            done: true,
+            needsYou: null,
+          });
+        }
         this.emitActivity({
           level: "warn",
           category: "harness",
@@ -5085,7 +5433,7 @@ export class AgentEngine {
           meta: { subId, role },
         });
         onFinished?.({ ok: true, summary: "执行完成（无外发文本）" });
-        return;
+        return subId;
       }
 
       const actions = this.parseOutgoingActions(cleanedReply, undefined, {
@@ -5094,8 +5442,15 @@ export class AgentEngine {
         isSelfTrigger,
       });
       if (!actions.length) {
+        if (memoId) {
+          this.memoManager.setWorkItemPatch(memoId, {
+            workStatus: "done",
+            done: true,
+            needsYou: null,
+          });
+        }
         onFinished?.({ ok: true, summary: "执行完成（无外发内容）" });
-        return;
+        return subId;
       }
 
       await this.sendActions(threadId, subId, actions, {
@@ -5111,7 +5466,15 @@ export class AgentEngine {
         .filter((a): a is Extract<OutgoingAction, { kind: "image" | "file" }> => a.kind === "image" || a.kind === "file")
         .map((a) => a.filePath);
       const subAccountId = this.hubManager.getActiveAccountId() || "default";
-      this.recordSubagentFinished(activeTask, "succeeded", { resultPreview: preview });
+      if (memoId) {
+        this.memoManager.setWorkItemPatch(memoId, {
+          workStatus: "done",
+          done: true,
+          needsYou: null,
+          appendContent: `[后台执行完成 ${elapsedSec}s${worktreeBranch ? ` · 分支 ${worktreeBranch}` : ""}] ${preview}`,
+        });
+      }
+      this.recordSubagentFinished(activeTask, "succeeded", { resultPreview: preview, needsYou: null });
       void this.contextTelemetry.saveSubagentRun({
         subId,
         accountId: subAccountId,
@@ -5127,13 +5490,23 @@ export class AgentEngine {
         fullReply: cleanedReply,
         outputPaths,
         steps: activeTask.steps.map((s) => `[${s.kind}] ${s.label}${s.detail ? `: ${s.detail}` : ""}`),
+        sessionId: activeTask.sessionId,
+        harness,
+        providerId: providerIdOverride,
+        model: modelOverride,
+        reasoningEffort: reasoningEffortOverride,
+        workspaceDir: runWorkspaceDir,
+        worktreePath,
+        worktreeBranch,
+        memoId,
+        needsYou: null,
       });
       onFinished?.({ ok: true, summary: `已完成 (${elapsedSec}s)：${preview}` });
       const pathsHint = outputPaths.length ? ` | 产物: ${outputPaths.map((p) => path.basename(p)).join(", ")}` : "";
       this.pushSubagentNote(
         threadId,
         role === "owner"
-          ? `[后台任务完成 ref=${subId} (${displayTarget}, ${elapsedSec}s)「${task.slice(0, 50)}」：${preview.slice(0, 140)}${pathsHint}（如需详查可用 [[LOOKUP_SUBAGENT:${subId}]]）]`
+          ? `[后台任务完成 ref=${subId} (${displayTarget}, ${elapsedSec}s${worktreeBranch ? `, 分支=${worktreeBranch}` : ""})「${task.slice(0, 50)}」：${preview.slice(0, 140)}${pathsHint}（如需详查可用 [[LOOKUP_SUBAGENT:${subId}]]）]`
           : `[你刚才顺手帮对方弄完了「${task.slice(0, 50)}」并已发过去：${preview.slice(0, 120)}]`
       );
       this.emitActivity({
@@ -5143,11 +5516,17 @@ export class AgentEngine {
         detail: preview,
         threadId,
         harness,
-        meta: { subId, role, elapsedSec, harness, model: modelOverride || null },
+        meta: { subId, role, elapsedSec, harness, model: modelOverride || null, worktreeBranch, memoId },
       });
+      return subId;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const subAccountId = this.hubManager.getActiveAccountId() || "default";
+      if (memoId) {
+        this.memoManager.setWorkItemPatch(memoId, {
+          workStatus: "waiting",
+        });
+      }
       if (controller.signal.aborted || msg.includes("ABORTED_BY_USER")) {
         this.recordSubagentFinished(activeTask, "aborted", { error: "已中止" });
         void this.contextTelemetry.saveSubagentRun({
@@ -5166,9 +5545,18 @@ export class AgentEngine {
           outputPaths: [],
           steps: activeTask.steps.map((s) => `[${s.kind}] ${s.label}`),
           error: "已中止",
+          sessionId: activeTask.sessionId,
+          harness,
+          providerId: providerIdOverride,
+          model: modelOverride,
+          reasoningEffort: reasoningEffortOverride,
+          workspaceDir: runWorkspaceDir,
+          worktreePath,
+          worktreeBranch,
+          memoId,
         });
         onFinished?.({ ok: false, summary: "任务已被中止" });
-        return;
+        return subId;
       }
       this.recordSubagentFinished(activeTask, "failed", { error: msg.slice(0, 240) });
       void this.contextTelemetry.saveSubagentRun({
@@ -5187,6 +5575,15 @@ export class AgentEngine {
         outputPaths: [],
         steps: activeTask.steps.map((s) => `[${s.kind}] ${s.label}`),
         error: msg.slice(0, 400),
+        sessionId: activeTask.sessionId,
+        harness,
+        providerId: providerIdOverride,
+        model: modelOverride,
+        reasoningEffort: reasoningEffortOverride,
+        workspaceDir: runWorkspaceDir,
+        worktreePath,
+        worktreeBranch,
+        memoId,
       });
       onFinished?.({ ok: false, summary: `执行失败：${msg.slice(0, 140)}` });
       this.emitActivity({
@@ -5223,6 +5620,7 @@ export class AgentEngine {
       } catch {
         // ignore secondary send error
       }
+      return subId;
     } finally {
       stopSignal?.removeEventListener("abort", onStopAbort);
       this.activeSubagents.delete(subId);
@@ -5356,8 +5754,9 @@ export class AgentEngine {
         (act.kind === "text" &&
           (act.text.length > 100 || act.text.includes("```") || act.text.includes("\n"))));
 
-    // Local Personal Assistant delivery (100% independent of WeChat Hub!)
-    if (threadId === ASSISTANT_THREAD_ID) {
+    // Local Personal Assistant delivery (Home or Topic session — 100% independent of WeChat Hub!)
+    if (isAssistantThreadId(threadId)) {
+      const targetSessionId = sessionIdFromAssistantThreadId(threadId);
       const textParts: string[] = [];
       const attachments: AssistantAttachment[] = [];
       for (const act of actions) {
@@ -5369,16 +5768,19 @@ export class AgentEngine {
         }
       }
       if (textParts.length > 0 || attachments.length > 0) {
-        const savedMsg = this.appendAssistantMessage({
-          role: "assistant",
-          text: textParts.join("\n\n"),
-          attachments: attachments.length > 0 ? attachments : undefined,
-          source: isSubagentDelivery
-            ? "subagent"
-            : keyPrefix === "schedule"
-              ? "schedule"
-              : "studio",
-        });
+        const savedMsg = this.appendAssistantMessage(
+          {
+            role: "assistant",
+            text: textParts.join("\n\n"),
+            attachments: attachments.length > 0 ? attachments : undefined,
+            source: isSubagentDelivery
+              ? "subagent"
+              : keyPrefix === "schedule"
+                ? "schedule"
+                : "studio",
+          },
+          targetSessionId
+        );
         if (isSubagentDelivery) {
           this.onAssistantBackgroundReply?.(savedMsg);
         }
@@ -5827,6 +6229,54 @@ export class AgentEngine {
     const batchMaxSeq = Math.max(...items.map((it) => it.seq || 0));
     const isSelfTrigger = items.some((it) => it.isSelfTrigger);
     const role = resolveThreadRole(cfg, threadId, isSelfTrigger);
+
+    // Owner WeChat quick-reply interceptor for open Needs-you decision gates
+    if (role === "owner") {
+      const rawOwnerText = items
+        .map((it) => (it.content || "").trim())
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+      const pendingNeeds = this.memoManager
+        .findPendingNeedsYou(threadId)
+        .filter((m) => m.needsYou && Date.now() - m.needsYou.askedAt <= 6 * 60 * 60 * 1000);
+      if (pendingNeeds.length > 0 && rawOwnerText) {
+        const topNeeds = pendingNeeds[0];
+        const optsList = topNeeds.needsYou?.options || [];
+        let resolvedAnswer: string | null = null;
+        const numMatch = rawOwnerText.match(/^(?:选|回复|答)?\s*([1-6])(?:[.、。])?$/);
+        if (numMatch && optsList.length > 0) {
+          const idx = Number(numMatch[1]) - 1;
+          if (idx >= 0 && idx < optsList.length) {
+            resolvedAnswer = optsList[idx];
+          }
+        } else if (/^(?:答|选|回复|拍板|继续)[:：]\s*(.+)$/.test(rawOwnerText)) {
+          resolvedAnswer = rawOwnerText.replace(/^(?:答|选|回复|拍板|继续)[:：]\s*/, "").trim();
+        } else if (
+          optsList.some((o) => o.trim().toLowerCase() === rawOwnerText.toLowerCase())
+        ) {
+          resolvedAnswer = rawOwnerText;
+        }
+        if (resolvedAnswer) {
+          const res = await this.answerNeedsYou(topNeeds.id, resolvedAnswer);
+          if (res.ok) {
+            commitBatchProcessed();
+            await this.sendActions(
+              threadId,
+              `${seedId}-needs-ack`,
+              [
+                {
+                  kind: "text",
+                  text: `收到，已把你的决定「${resolvedAnswer}」传给后台任务「${topNeeds.title}」继续执行。`,
+                },
+              ],
+              { keyPrefix: "needs-you-ack", skipFirstDelay: true, role }
+            ).catch(() => {});
+            return;
+          }
+        }
+      }
+    }
 
     // Nighttime sleep window for Friend / Guest (Owner always remains 24/7 responsive)
     const hrCfg = cfg.humanRealism;
@@ -7327,8 +7777,26 @@ export class AgentEngine {
       }
 
       const existingNorms = new Set(keptFacts.map((f) => f.toLowerCase().replace(/\s+/g, "")));
+      const newCandidateFacts = rawAdds.filter(
+        (f) => !existingNorms.has(f.toLowerCase().replace(/\s+/g, ""))
+      );
+      const { allowed: guardedAdds, blocked: readdBlocked } =
+        await this.memoryManager.filterReaddBlockedFacts(
+          cleanId,
+          newCandidateFacts,
+          transcriptLines.join("\n")
+        );
+      if (readdBlocked.length > 0) {
+        this.emitActivity({
+          level: "info",
+          category: "system",
+          title: `防复活守卫已拦截 ${readdBlocked.length} 条近期删改过的旧记忆`,
+          detail: `${peerLabel}：已归档至 archive 保险箱 (${readdBlocked.join("；").slice(0, 140)})`,
+          threadId: cleanId,
+        });
+      }
       const addedFacts: string[] = [];
-      for (const f of rawAdds) {
+      for (const f of guardedAdds) {
         const norm = f.toLowerCase().replace(/\s+/g, "");
         if (!existingNorms.has(norm)) {
           existingNorms.add(norm);
@@ -7817,7 +8285,13 @@ export class AgentEngine {
           pinnedFacts: latestPinned,
           episodes: nextEpisodes,
         },
-        { maxFacts, maxEpisodes }
+        {
+          maxFacts,
+          maxEpisodes,
+          source: "auto",
+          historyBy: "compact",
+          historyReason: "智能归并整理记忆",
+        }
       );
 
       const afterFacts = savedRec.autoFacts.length;
@@ -7961,8 +8435,85 @@ export class AgentEngine {
     return this.memoManager.deleteMemo(id);
   }
 
-  listAssistantMessages(): AssistantMessage[] {
-    return [...this.assistantMessages];
+  listAssistantSessions(): AssistantTopicSession[] {
+    return this.assistantSessions.listSessions();
+  }
+
+  createAssistantSession(title?: string): AssistantTopicSession {
+    const created = this.assistantSessions.createSession(title);
+    this.emitActivity({
+      level: "info",
+      category: "system",
+      title: `已新建个人助手专题：${created.title}`,
+      threadId: created.threadId,
+    });
+    return created;
+  }
+
+  renameAssistantSession(sessionId: string, title: string): AssistantTopicSession | null {
+    return this.assistantSessions.renameSession(sessionId, title);
+  }
+
+  async deleteAssistantSession(sessionId: string): Promise<{ ok: boolean }> {
+    const res = await this.assistantSessions.deleteSession(sessionId);
+    if (res.ok && res.threadId) {
+      this.abortThreadTurn(res.threadId);
+      await this.memoryManager.resetSession(res.threadId).catch(() => {});
+    }
+    return { ok: res.ok };
+  }
+
+  forkAssistantSession(
+    fromSessionId: string,
+    upToMessageId: string,
+    title?: string
+  ): {
+    ok: boolean;
+    session?: AssistantTopicSession;
+    messages?: AssistantMessage[];
+    error?: string;
+  } {
+    const res = this.assistantSessions.forkSession(fromSessionId, upToMessageId, title);
+    if (res.ok && res.session) {
+      this.emitActivity({
+        level: "info",
+        category: "system",
+        title: `已分叉个人助手专题：${res.session.title}`,
+        threadId: res.session.threadId,
+      });
+    }
+    return res;
+  }
+
+  async rewindAssistantMessage(
+    sessionId: string,
+    messageId: string
+  ): Promise<{
+    ok: boolean;
+    rewoundText?: string;
+    messages?: AssistantMessage[];
+    error?: string;
+  }> {
+    const res = await this.assistantSessions.rewindMessage(sessionId, messageId);
+    if (res.ok && res.threadId) {
+      await this.memoryManager.resetSession(res.threadId).catch(() => {});
+      this.emitActivity({
+        level: "info",
+        category: "system",
+        title: "已回退个人助手消息并重置该分支上下文",
+        threadId: res.threadId,
+      });
+    }
+    return {
+      ok: res.ok,
+      rewoundText: res.rewoundText,
+      messages: res.messages,
+      error: res.error,
+    };
+  }
+
+  listAssistantMessages(sessionId?: string): AssistantMessage[] {
+    return this.assistantSessions.listMessages(sessionId);
   }
 
   private buildAssistantAttachment(
@@ -8003,38 +8554,26 @@ export class AgentEngine {
   }
 
   private appendAssistantMessage(
-    partial: Omit<AssistantMessage, "id" | "ts"> & { id?: string; ts?: number }
+    partial: Omit<AssistantMessage, "id" | "ts"> & { id?: string; ts?: number },
+    sessionId: string = HOME_ASSISTANT_SESSION_ID
   ): AssistantMessage {
-    const msg: AssistantMessage = {
-      id: partial.id || `asst-${Date.now()}-${randomUUID().slice(0, 6)}`,
-      role: partial.role,
-      text: partial.text,
-      ts: partial.ts ?? Date.now(),
-      ...(partial.harness ? { harness: partial.harness } : {}),
-      ...(partial.model ? { model: partial.model } : {}),
-      ...(partial.attachments?.length ? { attachments: partial.attachments } : {}),
-      ...(partial.actions?.length ? { actions: partial.actions } : {}),
-      ...(partial.thinkingTrace ? { thinkingTrace: partial.thinkingTrace } : {}),
-      ...(partial.source ? { source: partial.source } : {}),
-    };
-    this.assistantMessages = [...this.assistantMessages, msg].slice(-200);
-    const snapshot = this.listAssistantMessages();
-    this.emitStatePatch({ assistantMessages: snapshot });
-    saveJsonAtomic(this.assistantHistoryFile, this.assistantMessages).catch(() => {});
-    return msg;
+    return this.assistantSessions.appendMessage(sessionId, partial).message;
   }
 
-  async clearAssistantHistory(): Promise<void> {
-    this.assistantMessages = [];
-    this.emitStatePatch({ assistantMessages: [] });
-    await saveJsonAtomic(this.assistantHistoryFile, []).catch(() => {});
-    await this.memoryManager.resetSession(ASSISTANT_THREAD_ID).catch(() => {});
+  async clearAssistantHistory(sessionId?: string): Promise<void> {
+    const targetThreadId = await this.assistantSessions.clearSession(sessionId);
+    await this.memoryManager.resetSession(targetThreadId).catch(() => {});
     this.emitActivity({
       level: "info",
       category: "system",
       title: "已开启全新的个人助手对话",
-      threadId: ASSISTANT_THREAD_ID,
+      threadId: targetThreadId,
     });
+  }
+
+  abortAssistantTurn(sessionId?: string): boolean {
+    const resolved = this.assistantSessions.resolveSession(sessionId);
+    return this.abortThreadTurn(resolved.threadId);
   }
 
   private buildPersonalAssistantSystemContext(
@@ -8132,7 +8671,7 @@ export class AgentEngine {
       "   - 若主人明确要求到点发微信给某好友，加 `target=好友备注名或wxid`；否则省略 `target` 默认发到本机个人助手并摇响灵宠金铃！",
       "   - 取消定时任务：`[[CANCEL_SCHEDULE:任务ID或关键词]]`",
       "4. **派发耗时后台 Subagent 任务（不阻塞当前对话，完成后自动回传到本助手窗口）**：",
-      "   - `[[DELEGATE:完整任务目标与交付要求]]`（可指定模型：`[[DELEGATE(harness=codex, model=gpt-6.3-astra):...]]`）",
+      "   - `[[DELEGATE:完整任务目标与交付要求]]`（可指定模型/隔离代码分支：`[[DELEGATE(harness=codex, model=gpt-6.3-astra, repo=/path/to/repo, worktree=true):...]]`）",
       "   - 中止后台任务：`[[CANCEL_SUBAGENT:任务ID或all]]`",
       "5. **展示本地生成图片或交付文件**：",
       "   - 图片：`[[IMAGE:/绝对路径/xxx.png]]`；任意文件：`[[FILE:/绝对路径/xxx.pdf]]`",
@@ -8261,6 +8800,10 @@ export class AgentEngine {
       return { ok: false, error: "消息内容不能为空" };
     }
 
+    const session = this.assistantSessions.resolveSession(req.sessionId);
+    const targetSessionId = session.id;
+    const targetThreadId = session.threadId;
+
     await this.ensureDirectories();
     const userAttachments: AssistantAttachment[] = [];
     const imagePaths: string[] = [];
@@ -8277,21 +8820,24 @@ export class AgentEngine {
       }
     }
 
-    const userMessage = this.appendAssistantMessage({
-      role: "user",
-      text: cleanText || (userAttachments.length > 0 ? "[已发送附件]" : ""),
-      attachments: userAttachments.length > 0 ? userAttachments : undefined,
-      source: req.source || "studio",
-    });
+    const userMessage = this.appendAssistantMessage(
+      {
+        role: "user",
+        text: cleanText || (userAttachments.length > 0 ? "[已发送附件]" : ""),
+        attachments: userAttachments.length > 0 ? userAttachments : undefined,
+        source: req.source || "studio",
+      },
+      targetSessionId
+    );
 
     const cfg = this.getConfig();
     const role: ThreadRole = "owner";
-    const ctx = this.getThreadIsolationContext(cfg, ASSISTANT_THREAD_ID, role);
+    const ctx = this.getThreadIsolationContext(cfg, targetThreadId, role);
     await fsp.mkdir(ctx.runWorkspaceDir, { recursive: true, mode: 0o700 });
     await fsp.mkdir(ctx.threadInbox, { recursive: true, mode: 0o700 });
     await fsp.mkdir(ctx.threadOutbox, { recursive: true, mode: 0o700 });
 
-    const routing = resolveEffectiveThreadOverride(cfg, ASSISTANT_THREAD_ID, role);
+    const routing = resolveEffectiveThreadOverride(cfg, targetThreadId, role);
     const harness = routing.harness;
     const providerIdOverride = routing.providerIdOverride;
     const modelOverride = routing.modelOverride;
@@ -8317,28 +8863,30 @@ export class AgentEngine {
       ? `${activeProviderId}@${modelOverride}`
       : activeProviderId;
 
-    return this.enqueueThread(ASSISTANT_THREAD_ID, async () => {
+    return this.enqueueThread(targetThreadId, async () => {
       const controller = new AbortController();
-      this.inFlightThreads.add(ASSISTANT_THREAD_ID);
-      this.threadAbortControllers.set(ASSISTANT_THREAD_ID, controller);
+      this.inFlightThreads.add(targetThreadId);
+      this.threadAbortControllers.set(targetThreadId, controller);
       this.emitRuntimeState();
 
       try {
         const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
         const systemCtx = this.buildPersonalAssistantSystemContext(cfg, ctx, imageGenNotice);
         const memoryContent = this.memoryManager.readMemory().trim();
+        const topicHint = session.isHome ? "" : `\n## 当前专题会话\n- 专题名：${session.title} (${session.id})`;
         const fullSystemBlock = [
           systemCtx,
+          topicHint,
           memoryContent ? `\n## 主人全局记忆参考 (memory.md)\n${memoryContent.slice(0, 3500)}` : "",
         ]
           .filter(Boolean)
           .join("\n");
         const sysHash = createHash("sha256")
-          .update(`assistant-v1:${fullSystemBlock.slice(0, 4000)}`)
+          .update(`assistant-v2:${targetSessionId}:${fullSystemBlock.slice(0, 4000)}`)
           .digest("hex")
           .slice(0, 16);
 
-        const compat = this.memoryManager.getCompatibleSession(ASSISTANT_THREAD_ID, {
+        const compat = this.memoryManager.getCompatibleSession(targetThreadId, {
           harness,
           providerId: sessionProviderKey,
           sandboxMode: ctx.sandboxMode,
@@ -8346,9 +8894,9 @@ export class AgentEngine {
           memoryHash: sysHash,
         });
 
-        const subNotes = this.pendingSubagentNotes.get(ASSISTANT_THREAD_ID) || [];
+        const subNotes = this.pendingSubagentNotes.get(targetThreadId) || [];
         if (subNotes.length > 0) {
-          this.pendingSubagentNotes.delete(ASSISTANT_THREAD_ID);
+          this.pendingSubagentNotes.delete(targetThreadId);
         }
         const userPayloadLines = [
           `[当前北京时间: ${formatBeijingNow()}]`,
@@ -8358,8 +8906,21 @@ export class AgentEngine {
         ];
 
         const isFresh = !compat.session?.sessionId;
+        const carryOver = this.assistantSessions.buildCarryOverContext(
+          targetSessionId,
+          userMessage.id
+        );
+        const freshPrompt = [
+          fullSystemBlock,
+          carryOver,
+          "---",
+          `# 主人消息\n${userPayloadLines.join("\n")}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
         const prompt = isFresh
-          ? `${fullSystemBlock}\n\n---\n\n# 主人消息\n${userPayloadLines.join("\n")}`
+          ? freshPrompt
           : [
               `[实时桌面状态同步]`,
               this.buildPersonalAssistantSystemContext(cfg, ctx, "").split("## 实时桌面状态")[1]?.split("## 可直接调用的桌面联动指令")[0]?.trim() || "",
@@ -8374,13 +8935,15 @@ export class AgentEngine {
           category: "harness",
           title: `个人助手正在思考 (${harness}${activeModelLabel ? ` · ${activeModelLabel}` : ""})`,
           detail: cleanText.slice(0, 120),
-          threadId: ASSISTANT_THREAD_ID,
+          threadId: targetThreadId,
           harness,
         });
 
         const startedAt = Date.now();
         this.assistantProgress = {
           active: true,
+          sessionId: targetSessionId,
+          threadId: targetThreadId,
           startedAt,
           harness,
           model: activeModelLabel || undefined,
@@ -8402,10 +8965,8 @@ export class AgentEngine {
         };
 
         const runTimeoutMs = Math.max(180_000, Number(cfg.turnTimeoutMs || 120_000) * 2);
-        let result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+        const runOptsBase = {
           workspaceDir: ctx.runWorkspaceDir,
-          prompt,
-          sessionId: compat.session?.sessionId || null,
           imagePaths,
           sandboxMode: ctx.sandboxMode,
           networkAccess: true,
@@ -8413,10 +8974,41 @@ export class AgentEngine {
           isolateCodingInstructions: false,
           signal: controller.signal,
           onProgress: onAssistantProgress,
+          fallbackOnRateLimit: Boolean(cfg.autoFallbackProvider),
+          fallbackPrompt: freshPrompt,
+          onRateLimit: (info: { harness: HarnessId; providerId: string; message: string }) => {
+            this.usageTracker.recordRateLimit(info.harness, info.message);
+          },
+          onFallback: (info: {
+            harness: HarnessId;
+            fromProvider: string;
+            toProvider: string;
+            reason: string;
+          }) => {
+            this.pushAssistantProgress({
+              kind: "status",
+              label: `触发限流，已自动切换备用源`,
+              detail: `${info.fromProvider} → ${info.toProvider}`,
+            });
+            this.emitActivity({
+              level: "warn",
+              category: "harness",
+              title: `个人助手触发限流自动降级：${info.fromProvider} → ${info.toProvider}`,
+              detail: info.reason,
+              threadId: targetThreadId,
+              harness: info.harness,
+            });
+          },
           ...(providerIdOverride ? { providerIdOverride } : {}),
           ...(modelOverride ? { modelOverride } : {}),
           ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
           ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
+        };
+
+        let result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
+          ...runOptsBase,
+          prompt,
+          sessionId: compat.session?.sessionId || null,
         });
 
         if (compat.session?.sessionId && !result.reply.trim() && !controller.signal.aborted) {
@@ -8425,22 +9017,11 @@ export class AgentEngine {
             label: "重建会话上下文",
             detail: "续聊返回为空，正在以完整上下文重试",
           });
-          await this.memoryManager.resetSession(ASSISTANT_THREAD_ID).catch(() => {});
+          await this.memoryManager.resetSession(targetThreadId).catch(() => {});
           result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
-            workspaceDir: ctx.runWorkspaceDir,
-            prompt: `${fullSystemBlock}\n\n---\n\n# 主人消息\n${userPayloadLines.join("\n")}`,
+            ...runOptsBase,
+            prompt: freshPrompt,
             sessionId: null,
-            imagePaths,
-            sandboxMode: ctx.sandboxMode,
-            networkAccess: true,
-            timeoutMs: runTimeoutMs,
-            isolateCodingInstructions: false,
-            signal: controller.signal,
-            onProgress: onAssistantProgress,
-            ...(providerIdOverride ? { providerIdOverride } : {}),
-            ...(modelOverride ? { modelOverride } : {}),
-            ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
-            ...(ctx.extraEnv ? { extraEnv: ctx.extraEnv } : {}),
           });
         }
 
@@ -8449,7 +9030,7 @@ export class AgentEngine {
 
         const { cleanedReply: afterMem, mutated: memMutated } =
           await this.applyOwnerMemoryDirectives(working, {
-            threadId: ASSISTANT_THREAD_ID,
+            threadId: targetThreadId,
             role,
           });
         if (memMutated) {
@@ -8457,18 +9038,18 @@ export class AgentEngine {
         }
 
         const afterCancelSub = this.applyOwnerSubagentCancelDirectives(afterMem, {
-          threadId: ASSISTANT_THREAD_ID,
+          threadId: targetThreadId,
           role,
         });
 
         const afterTimer = await this.applyOwnerPetTimerDirectives(afterCancelSub, {
-          threadId: ASSISTANT_THREAD_ID,
+          threadId: targetThreadId,
           role,
           actionBadges,
         });
 
         const afterMemo = this.applyOwnerMemoDirectives(afterTimer, {
-          threadId: ASSISTANT_THREAD_ID,
+          threadId: targetThreadId,
           role,
           source: req.source === "pet" ? "pet" : "assistant",
           actionBadges,
@@ -8476,7 +9057,7 @@ export class AgentEngine {
 
         const beforeTaskIds = new Set(this.scheduledTaskManager.listTasks().map((t) => t.id));
         const afterSched = await this.applyScheduleDirectives(afterMemo, {
-          threadId: ASSISTANT_THREAD_ID,
+          threadId: targetThreadId,
           role,
         });
         for (const t of this.scheduledTaskManager.listTasks()) {
@@ -8490,7 +9071,7 @@ export class AgentEngine {
 
         const { cleanedReply: afterDelegate, dispatchedTasks } =
           await this.extractAndDispatchSubagents(afterSched, {
-            threadId: ASSISTANT_THREAD_ID,
+            threadId: targetThreadId,
             role,
             isSelfTrigger: true,
             originalMessageBlock: cleanText,
@@ -8523,9 +9104,9 @@ export class AgentEngine {
         ).trim();
 
         if (result.sessionId) {
-          await this.memoryManager.setSession(ASSISTANT_THREAD_ID, {
+          await this.memoryManager.setSession(targetThreadId, {
             sessionId: result.sessionId,
-            harness,
+            harness: result.harness || harness,
             providerId: sessionProviderKey,
             sandboxMode: ctx.sandboxMode,
             role,
@@ -8557,41 +9138,47 @@ export class AgentEngine {
               }
             : undefined;
 
-        const replyMessage = this.appendAssistantMessage({
-          role: "assistant",
-          text:
-            finalText ||
-            (actionBadges.length > 0
-              ? "已帮你安排好了～"
-              : replyAttachments.length > 0
-                ? "已生成以下内容："
-                : "（模型未返回可见正文）"),
-          harness,
-          model: activeModelLabel || undefined,
-          attachments: replyAttachments.length > 0 ? replyAttachments : undefined,
-          actions: actionBadges.length > 0 ? actionBadges : undefined,
-          ...(thinkingTrace ? { thinkingTrace } : {}),
-          source: req.source || "studio",
-        });
+        const replyMessage = this.appendAssistantMessage(
+          {
+            role: "assistant",
+            text:
+              finalText ||
+              (actionBadges.length > 0
+                ? "已帮你安排好了～"
+                : replyAttachments.length > 0
+                  ? "已生成以下内容："
+                  : "（模型未返回可见正文）"),
+            harness: result.harness || harness,
+            model: activeModelLabel || undefined,
+            attachments: replyAttachments.length > 0 ? replyAttachments : undefined,
+            actions: actionBadges.length > 0 ? actionBadges : undefined,
+            ...(thinkingTrace ? { thinkingTrace } : {}),
+            source: req.source || "studio",
+          },
+          targetSessionId
+        );
 
         this.emitActivity({
           level: "success",
           category: "harness",
           title: `个人助手回复完成 (${(elapsedMs / 1000).toFixed(1)}s)`,
           detail: replyMessage.text.slice(0, 120),
-          threadId: ASSISTANT_THREAD_ID,
-          harness,
+          threadId: targetThreadId,
+          harness: result.harness || harness,
         });
 
         return { ok: true, userMessage, replyMessage };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (controller.signal.aborted || msg.includes("ABORTED_BY_USER")) {
-          this.appendAssistantMessage({
-            role: "system",
-            text: "已中止本轮生成。",
-            source: req.source || "studio",
-          });
+          this.appendAssistantMessage(
+            {
+              role: "system",
+              text: "已中止本轮生成。",
+              source: req.source || "studio",
+            },
+            targetSessionId
+          );
           return { ok: false, userMessage, error: "已中止" };
         }
         this.emitActivity({
@@ -8599,28 +9186,321 @@ export class AgentEngine {
           category: "harness",
           title: "个人助手生成失败",
           detail: msg.slice(0, 220),
-          threadId: ASSISTANT_THREAD_ID,
+          threadId: targetThreadId,
           harness,
         });
-        this.appendAssistantMessage({
-          role: "system",
-          text: `执行出错：${msg}`,
-          source: req.source || "studio",
-        });
+        this.appendAssistantMessage(
+          {
+            role: "system",
+            text: `执行出错：${msg}`,
+            source: req.source || "studio",
+          },
+          targetSessionId
+        );
         return { ok: false, userMessage, error: msg };
       } finally {
         if (this.assistantProgressEmitTimer) {
           clearTimeout(this.assistantProgressEmitTimer);
           this.assistantProgressEmitTimer = null;
         }
-        this.assistantProgress = null;
-        this.inFlightThreads.delete(ASSISTANT_THREAD_ID);
-        if (this.threadAbortControllers.get(ASSISTANT_THREAD_ID) === controller) {
-          this.threadAbortControllers.delete(ASSISTANT_THREAD_ID);
+        if (this.assistantProgress?.threadId === targetThreadId) {
+          this.assistantProgress = null;
+        }
+        this.inFlightThreads.delete(targetThreadId);
+        if (this.threadAbortControllers.get(targetThreadId) === controller) {
+          this.threadAbortControllers.delete(targetThreadId);
         }
         this.emitRuntimeState();
       }
     });
+  }
+
+  // --- Module 2: Unified Work-Item Dispatch, Needs-You Resume & Subagent Follow-up ---
+
+  async dispatchMemoAsTask(
+    memoId: string,
+    opts?: { repoPath?: string; useWorktree?: boolean }
+  ): Promise<{ ok: boolean; subId?: string; memo?: MemoNote; error?: string }> {
+    const memo = this.memoManager.getMemo(memoId);
+    if (!memo) {
+      return { ok: false, error: "未找到该便签任务" };
+    }
+    const unmet = this.memoManager.getUnmetDependencies(memoId);
+    if (unmet.length > 0) {
+      const updated = this.memoManager.setWorkItemPatch(memoId, { workStatus: "waiting" }) || memo;
+      return {
+        ok: false,
+        memo: updated,
+        error: `前置依赖尚未完成：${unmet.map((d) => d.title).join("、")}`,
+      };
+    }
+
+    const taskPrompt = memo.content.trim()
+      ? `完成工作项「${memo.title}」：\n${memo.content.trim()}`
+      : `完成工作项「${memo.title}」`;
+    const subId = `sub-${randomUUID().slice(0, 8)}`;
+    const updatedMemo =
+      this.memoManager.setWorkItemPatch(memoId, {
+        workStatus: "working",
+        linkedSubagentId: subId,
+        linkedThreadId: ASSISTANT_THREAD_ID,
+        needsYou: null,
+      }) || memo;
+
+    void this.spawnSubagentTask({
+      existingSubId: subId,
+      threadId: ASSISTANT_THREAD_ID,
+      peerLabel: "个人助手（本机桌面）",
+      role: "owner",
+      isSelfTrigger: true,
+      task: taskPrompt,
+      repoPath: opts?.repoPath,
+      useWorktree: opts?.useWorktree,
+      memoId,
+      originalMessageBlock: taskPrompt,
+      imagePaths: [],
+    });
+
+    return { ok: true, subId, memo: updatedMemo };
+  }
+
+  async answerNeedsYou(
+    memoId: string,
+    rawAnswer: string
+  ): Promise<{ ok: boolean; subId?: string; memo?: MemoNote; error?: string }> {
+    const answer = (rawAnswer || "").trim();
+    if (!answer) {
+      return { ok: false, error: "请填写你的拍板回复" };
+    }
+    const memo = this.memoManager.getMemo(memoId);
+    if (!memo || !memo.needsYou) {
+      return { ok: false, error: "该任务当前没有等待拍板的问题" };
+    }
+    const subId = memo.needsYou.subId || memo.linkedSubagentId || "";
+    const run = subId ? this.contextTelemetry.getSubagentRunById(subId) : null;
+    const now = Date.now();
+    const answeredNeeds: WorkItemNeedsYou = {
+      ...memo.needsYou,
+      answeredText: answer,
+      answeredAt: now,
+    };
+    const updatedMemo =
+      this.memoManager.setWorkItemPatch(memoId, {
+        workStatus: "working",
+        needsYou: answeredNeeds,
+        appendContent: `[已拍板] ${memo.needsYou.question} → ${answer}`,
+      }) || memo;
+
+    const targetThreadId = run?.threadId || memo.linkedThreadId || ASSISTANT_THREAD_ID;
+    const peerLabel = run?.peerLabel || (await this.getChatLabel(targetThreadId));
+    const resumedSubId = run?.subId || subId || `sub-${randomUUID().slice(0, 8)}`;
+
+    void this.spawnSubagentTask({
+      existingSubId: resumedSubId,
+      threadId: targetThreadId,
+      peerLabel,
+      role: "owner",
+      isSelfTrigger: true,
+      task: run?.task || memo.title,
+      requestedHarness: run?.harness,
+      requestedModel: run?.model,
+      memoId,
+      resumeSessionId: run?.sessionId || null,
+      overrideWorkspaceDir: run?.worktreePath || run?.workspaceDir,
+      existingWorktreePath: run?.worktreePath || memo.worktreePath || null,
+      existingWorktreeBranch: run?.worktreeBranch || memo.worktreeBranch || null,
+      followUpPrompt: `主人针对你刚才的拍板问题「${memo.needsYou.question}」回复：${answer}`,
+      originalMessageBlock: run?.task || memo.title,
+      imagePaths: [],
+    });
+
+    this.emitActivity({
+      level: "info",
+      category: "harness",
+      title: `已回复拍板并唤醒后台任务：${memo.title}`,
+      detail: answer.slice(0, 120),
+      threadId: targetThreadId,
+    });
+    return { ok: true, subId: resumedSubId, memo: updatedMemo };
+  }
+
+  async followUpSubagent(
+    subId: string,
+    rawPrompt: string
+  ): Promise<{ ok: boolean; subId?: string; error?: string }> {
+    const prompt = (rawPrompt || "").trim();
+    if (!prompt) {
+      return { ok: false, error: "追问内容不能为空" };
+    }
+    const run = this.contextTelemetry.getSubagentRunById(subId);
+    if (!run) {
+      return { ok: false, error: `未找到历史后台任务 (${subId})` };
+    }
+    if (run.role !== "owner") {
+      return { ok: false, error: "仅支持对 Owner 后台任务继续追问" };
+    }
+    if (this.activeSubagents.has(subId)) {
+      return { ok: false, error: "该后台任务仍在运行中，请稍候" };
+    }
+
+    const followSubId = `sub-${randomUUID().slice(0, 8)}`;
+    void this.spawnSubagentTask({
+      existingSubId: followSubId,
+      threadId: run.threadId || ASSISTANT_THREAD_ID,
+      peerLabel: run.peerLabel || (await this.getChatLabel(run.threadId || ASSISTANT_THREAD_ID)),
+      role: "owner",
+      isSelfTrigger: true,
+      task: `${run.task.slice(0, 80)} · 追问：${prompt.slice(0, 80)}`,
+      requestedHarness: run.harness,
+      requestedModel: run.model,
+      memoId: run.memoId || undefined,
+      resumeSessionId: run.sessionId || null,
+      overrideWorkspaceDir: run.worktreePath || run.workspaceDir,
+      existingWorktreePath: run.worktreePath || null,
+      existingWorktreeBranch: run.worktreeBranch || null,
+      followUpPrompt: prompt,
+      originalMessageBlock: prompt,
+      imagePaths: [],
+    });
+
+    return { ok: true, subId: followSubId };
+  }
+
+  // --- Module 4: Live Multi-Engine Quota Meter & Read-Only Look-Around Suggestions ---
+
+  async getHarnessUsage(forceRefresh = false): Promise<HarnessUsageSnapshot[]> {
+    const snapshots = await this.usageTracker.getUsage(forceRefresh);
+    this.emitStatePatch({ harnessUsage: snapshots });
+    return snapshots;
+  }
+
+  listLookAroundSuggestions(): LookAroundSuggestion[] {
+    return this.lookAroundSuggestions.filter((s) => !this.dismissedSuggestionIds.has(s.id));
+  }
+
+  dismissLookAroundSuggestion(id: string): LookAroundSuggestion[] {
+    if (id) this.dismissedSuggestionIds.add(id);
+    const active = this.listLookAroundSuggestions();
+    this.emitStatePatch({ lookAroundSuggestions: active });
+    return active;
+  }
+
+  /**
+   * Strictly read-only inspection across open Needs-you gates, overdue/upcoming memos,
+   * recent failed Subagents, and upcoming schedules — NEVER modifies files or sends WeChat messages.
+   */
+  async runLookAround(): Promise<LookAroundSuggestion[]> {
+    const now = Date.now();
+    const suggestions: LookAroundSuggestion[] = [];
+    const memos = this.memoManager.listMemos().filter((m) => !m.done);
+
+    // 1. High-priority open Needs-you decision gates
+    for (const m of memos) {
+      if (m.workStatus === "needs_you" && m.needsYou && !m.needsYou.answeredAt) {
+        suggestions.push({
+          id: `la-needs-${m.id}`,
+          kind: "needs_you",
+          severity: "high",
+          title: `等你拍板：${m.title}`,
+          detail: m.needsYou.question.slice(0, 120),
+          actionLabel: "立即拍板",
+          targetId: m.id,
+          createdAt: now,
+        });
+      }
+    }
+
+    // 2. Overdue or due-within-6h memos
+    for (const m of memos) {
+      if (m.workStatus === "needs_you" || !m.remindAt) continue;
+      const diff = m.remindAt - now;
+      if (diff <= 6 * 60 * 60 * 1000) {
+        const isOverdue = diff < 0;
+        suggestions.push({
+          id: `la-memo-${m.id}`,
+          kind: "memo",
+          severity: isOverdue ? "high" : "normal",
+          title: isOverdue ? `已逾期便签：${m.title}` : `即将到期：${m.title}`,
+          detail: `${formatBeijingTimestamp(m.remindAt)}${m.content ? ` · ${m.content.slice(0, 80)}` : ""}`,
+          actionLabel: "一键派发执行",
+          targetId: m.id,
+          promptToRun: `帮我检查并推进便签「${m.title}」${m.content ? `（${m.content.slice(0, 120)}）` : ""}`,
+          createdAt: now,
+        });
+      }
+    }
+
+    // 3. Recent failed Subagents within last 12h
+    for (const sub of this.recentSubagents) {
+      if (sub.status === "failed" && sub.finishedAt && now - sub.finishedAt <= 12 * 60 * 60 * 1000) {
+        suggestions.push({
+          id: `la-sub-${sub.id}`,
+          kind: "subagent",
+          severity: "normal",
+          title: `后台任务失败可复查：${sub.task.slice(0, 36)}`,
+          detail: (sub.error || sub.resultPreview || "执行异常").slice(0, 120),
+          actionLabel: "分析并重试",
+          targetId: sub.id,
+          promptToRun: `帮我排查刚才失败的后台任务 (${sub.id}「${sub.task.slice(0, 60)}」) 的原因并给出修复方案。`,
+          createdAt: now,
+        });
+      }
+    }
+
+    // 4. Pinned planned memos waiting for kickoff or upcoming schedules within 4h
+    const plannedPinned = memos.filter(
+      (m) => m.pinned && m.workStatus !== "working" && m.workStatus !== "needs_you" && !m.remindAt
+    );
+    for (const m of plannedPinned.slice(0, 2)) {
+      suggestions.push({
+        id: `la-pin-${m.id}`,
+        kind: "memo",
+        severity: "low",
+        title: `置顶事项待推进：${m.title}`,
+        detail: (m.content || "尚未派发后台执行").slice(0, 100),
+        actionLabel: "开始推进",
+        targetId: m.id,
+        promptToRun: `帮我规划并开始推进置顶任务「${m.title}」${m.content ? `：${m.content.slice(0, 120)}` : ""}`,
+        createdAt: now,
+      });
+    }
+
+    const upcomingSchedules = this.scheduledTaskManager
+      .listTasks()
+      .filter(
+        (t) =>
+          t.enabled &&
+          t.status === "active" &&
+          t.nextRunAt &&
+          t.nextRunAt > now &&
+          t.nextRunAt - now <= 4 * 60 * 60 * 1000
+      );
+    for (const t of upcomingSchedules.slice(0, 1)) {
+      suggestions.push({
+        id: `la-sched-${t.id}`,
+        kind: "schedule",
+        severity: "low",
+        title: `即将触发日程：${t.title}`,
+        detail: `预计 ${formatBeijingTimestamp(t.nextRunAt!)} · ${t.content.slice(0, 80)}`,
+        actionLabel: "提前准备",
+        targetId: t.id,
+        promptToRun: `定时任务「${t.title}」将在 ${formatBeijingTimestamp(t.nextRunAt!)} 触发，帮我提前做下准备工作。`,
+        createdAt: now,
+      });
+    }
+
+    const filtered = suggestions
+      .filter((s) => !this.dismissedSuggestionIds.has(s.id))
+      .slice(0, 4);
+    this.lookAroundSuggestions = filtered;
+    this.emitStatePatch({ lookAroundSuggestions: filtered });
+    this.emitActivity({
+      level: "info",
+      category: "system",
+      title: `只读巡检建议完成（共 ${filtered.length} 条）`,
+      detail: filtered.length ? filtered.map((s) => s.title).join("；").slice(0, 160) : "当前一切井然有序，无待办提醒",
+    });
+    return filtered;
   }
 
   listScheduledTasks(): ScheduledTask[] {

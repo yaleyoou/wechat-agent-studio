@@ -637,6 +637,24 @@ export default function App() {
     };
   }, [snapshot.hubStatus.running, isWeChatAuthenticated]);
 
+  const handleRefreshUsage = useCallback(async (force = false) => {
+    if (!window.studio?.getHarnessUsage) return;
+    try {
+      const list = await window.studio.getHarnessUsage(force);
+      setSnapshot((prev) => ({ ...prev, harnessUsage: list }));
+    } catch {
+      // non-fatal usage poll failure
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasStudioApi) return;
+    const t = window.setTimeout(() => {
+      void handleRefreshUsage(false);
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [hasStudioApi, handleRefreshUsage]);
+
   const handleToggleAgentRunning = async (next: boolean) => {
     if (!window.studio) {
       setSnapshot((prev) => ({
@@ -1108,6 +1126,8 @@ export default function App() {
           agentConfig={snapshot.agentConfig}
           agentState={snapshot.agentState}
           providers={snapshot.providers}
+          harnessUsage={snapshot.harnessUsage}
+          onRefreshUsage={handleRefreshUsage}
           unreadTotal={unreadTotal}
           pendingMemoCount={(snapshot.memos || []).filter((m) => !m.done).length}
           stickerCount={snapshot.stickers.length}
@@ -1178,6 +1198,8 @@ export default function App() {
                     agentState={snapshot.agentState}
                     providers={snapshot.providers}
                     messages={snapshot.assistantMessages || []}
+                    sessions={snapshot.assistantSessions || []}
+                    lookAroundSuggestions={snapshot.lookAroundSuggestions || []}
                     memos={snapshot.memos || []}
                     scheduledTasks={snapshot.scheduledTasks || []}
                     petFocusTimer={snapshot.petFocusTimer}

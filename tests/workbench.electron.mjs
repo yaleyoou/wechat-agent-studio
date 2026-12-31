@@ -34,6 +34,7 @@ async function test() {
     agentConfig: config, agentState: { running: false, inFlightThreads: [], debouncingThreads: [], activeSubagents: [] },
     accounts: [], providers: [], harnesses: [], stickers: [], recentLogs: [], memoryText: '',
   }));
+  ipcMain.handle('studio:getHarnessUsage', () => []);
   const failures = [];
   const main = createWorkbenchWindow('#0f1012', reason => failures.push(reason));
   const js = code => main.webContents.executeJavaScript(code);

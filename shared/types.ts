@@ -778,6 +778,10 @@ export interface AgentConfig {
   memoryAutomation?: MemoryAutomationConfig;
   humanRealism?: HumanRealismConfig;
   scheduledTasks?: ScheduledTasksConfig;
+  /** Opt-in: automatically fall back to an alternate enabled provider on 429/quota rate limits */
+  autoFallbackProvider?: boolean;
+  /** Opt-in: allow read-only Look-around suggestion checks in Personal Assistant */
+  lookAroundEnabled?: boolean;
   uiSkin?: UiSkinId;
   customAppearance?: CustomAppearanceConfig;
   desktopPet?: DesktopPetConfig;
@@ -819,6 +823,8 @@ export interface AssistantProgressStep {
 
 export interface AssistantLiveProgress {
   active: boolean;
+  sessionId?: string;
+  threadId?: string;
   startedAt: number;
   harness: HarnessId;
   model?: string;
@@ -835,6 +841,90 @@ export interface AssistantThinkingTrace {
   plan?: AssistantPlanStep[];
 }
 
+export type MemoryHistoryAuthor = "manual" | "auto" | "explicit" | "compact" | "undo";
+
+export interface MemoryHistoryRow {
+  id: string;
+  ts: number;
+  /** "global" for memory.md, or a contact threadId for per-person thread memory */
+  scope: string;
+  by: MemoryHistoryAuthor;
+  reason?: string;
+  added: string[];
+  removed: string[];
+  beforeSnapshot?: {
+    memoryText?: string;
+    manualNotes?: string;
+    autoFacts?: string[];
+    pinnedFacts?: string[];
+  };
+  undoneById?: string;
+}
+
+export interface UndoMemoryHistoryResult {
+  ok: boolean;
+  scope: string;
+  undoRowId?: string;
+  memoryText?: string;
+  threadMemory?: ThreadMemoryRecord;
+  error?: string;
+}
+
+export type WorkItemStatus = "planned" | "working" | "waiting" | "needs_you" | "done" | "canceled";
+
+export interface WorkItemNeedsYou {
+  questionId: string;
+  question: string;
+  options?: string[];
+  askedAt: number;
+  subId?: string;
+  answeredText?: string;
+  answeredAt?: number;
+}
+
+export interface AssistantTopicSession {
+  id: string;
+  threadId: string;
+  title: string;
+  isHome?: boolean;
+  pinned?: boolean;
+  messageCount: number;
+  lastPreview?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HarnessQuotaWindow {
+  group: string;
+  label: string;
+  remainingPct: number | null;
+  usedPct: number | null;
+  resetsAt?: string | null;
+}
+
+export interface HarnessUsageSnapshot {
+  harness: HarnessId;
+  available: boolean;
+  source: "cli" | "turn_observation" | "unavailable";
+  statusText?: string;
+  windows: HarnessQuotaWindow[];
+  lastRateLimitedAt?: number | null;
+  lastRateLimitMessage?: string | null;
+  fetchedAt: number;
+}
+
+export interface LookAroundSuggestion {
+  id: string;
+  kind: "needs_you" | "memo" | "subagent" | "schedule";
+  severity: "high" | "normal" | "low";
+  title: string;
+  detail: string;
+  actionLabel: string;
+  targetId?: string;
+  promptToRun?: string;
+  createdAt: number;
+}
+
 export interface ActiveSubagentInfo {
   id: string;
   threadId: string;
@@ -845,13 +935,18 @@ export interface ActiveSubagentInfo {
   model?: string;
   reasoningEffort?: string;
   displayTarget?: string;
-  status?: "running" | "succeeded" | "failed" | "aborted";
+  status?: "running" | "needs_you" | "succeeded" | "failed" | "aborted";
   startedAt: number;
   finishedAt?: number | null;
   latestStep?: string;
   steps?: SubagentStepEvent[];
   resultPreview?: string;
   error?: string;
+  sessionId?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  memoId?: string | null;
+  needsYou?: WorkItemNeedsYou | null;
 }
 
 export interface AgentRuntimeState {
@@ -887,6 +982,13 @@ export interface MemoNote {
   remindedAt?: number | null;
   repeat?: MemoRepeat;
   source: "manual" | "assistant" | "pet";
+  workStatus?: WorkItemStatus;
+  linkedSubagentId?: string | null;
+  linkedThreadId?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  dependsOn?: string[];
+  needsYou?: WorkItemNeedsYou | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -902,6 +1004,13 @@ export interface UpsertMemoInput {
   remindAt?: number | null;
   repeat?: MemoRepeat;
   source?: "manual" | "assistant" | "pet";
+  workStatus?: WorkItemStatus;
+  linkedSubagentId?: string | null;
+  linkedThreadId?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  dependsOn?: string[];
+  needsYou?: WorkItemNeedsYou | null;
 }
 
 export interface AssistantAttachment {
@@ -931,6 +1040,7 @@ export interface AssistantMessage {
 
 export interface SendAssistantMessageRequest {
   text: string;
+  sessionId?: string;
   attachments?: Array<{ kind: "image" | "file"; path: string; name?: string }>;
   source?: "studio" | "pet";
 }
@@ -992,6 +1102,9 @@ export interface AppSnapshot {
   scheduledTasks?: ScheduledTask[];
   memos?: MemoNote[];
   assistantMessages?: AssistantMessage[];
+  assistantSessions?: AssistantTopicSession[];
+  lookAroundSuggestions?: LookAroundSuggestion[];
+  harnessUsage?: HarnessUsageSnapshot[];
   petFocusTimer?: DesktopPetFocusTimerSnapshot | null;
   petBoardState?: PetBoardState;
   recentLogs: ActivityEvent[];
@@ -1160,6 +1273,8 @@ export interface StudioApi {
   ) => Promise<ConsolidateMemoryResult>;
   compactThreadMemory: (threadId: string) => Promise<CompactMemoryResult>;
   deleteThreadMemory: (threadId: string) => Promise<{ ok: boolean }>;
+  listMemoryHistory: (scope: string) => Promise<MemoryHistoryRow[]>;
+  undoMemoryHistory: (scope: string, rowId: string) => Promise<UndoMemoryHistoryResult>;
   resetSession: (threadId?: string) => Promise<void>;
   listScheduledTasks: () => Promise<ScheduledTask[]>;
   upsertScheduledTask: (input: UpsertScheduledTaskInput) => Promise<ScheduledTask>;
@@ -1219,15 +1334,41 @@ export interface StudioApi {
   resetDesktopPetPosition: () => Promise<{ ok: boolean }>;
 
   // Local Full-Access Personal Assistant (independent of WeChat)
-  listAssistantMessages: () => Promise<AssistantMessage[]>;
+  listAssistantSessions: () => Promise<AssistantTopicSession[]>;
+  createAssistantSession: (title?: string) => Promise<AssistantTopicSession>;
+  renameAssistantSession: (
+    sessionId: string,
+    title: string
+  ) => Promise<AssistantTopicSession | null>;
+  deleteAssistantSession: (sessionId: string) => Promise<{ ok: boolean }>;
+  forkAssistantSession: (
+    fromSessionId: string,
+    upToMessageId: string,
+    title?: string
+  ) => Promise<{
+    ok: boolean;
+    session?: AssistantTopicSession;
+    messages?: AssistantMessage[];
+    error?: string;
+  }>;
+  rewindAssistantMessage: (
+    sessionId: string,
+    messageId: string
+  ) => Promise<{
+    ok: boolean;
+    rewoundText?: string;
+    messages?: AssistantMessage[];
+    error?: string;
+  }>;
+  listAssistantMessages: (sessionId?: string) => Promise<AssistantMessage[]>;
   sendAssistantMessage: (req: SendAssistantMessageRequest) => Promise<{
     ok: boolean;
     userMessage?: AssistantMessage;
     replyMessage?: AssistantMessage;
     error?: string;
   }>;
-  clearAssistantHistory: () => Promise<{ ok: boolean }>;
-  abortAssistantTurn: () => Promise<{ ok: boolean; aborted: boolean }>;
+  clearAssistantHistory: (sessionId?: string) => Promise<{ ok: boolean }>;
+  abortAssistantTurn: (sessionId?: string) => Promise<{ ok: boolean; aborted: boolean }>;
   pickAssistantAttachments: () => Promise<{
     ok: boolean;
     attachments?: AssistantAttachment[];
@@ -1240,12 +1381,29 @@ export interface StudioApi {
   ) => Promise<{ ok: boolean; attachment?: AssistantAttachment; error?: string }>;
   openLocalFile: (filePath: string, reveal?: boolean) => Promise<{ ok: boolean; error?: string }>;
 
-  // macOS-style Memos & Reminders
+  // macOS-style Memos & Unified Work-Items
   listMemos: () => Promise<MemoNote[]>;
   upsertMemo: (input: UpsertMemoInput) => Promise<MemoNote>;
   toggleMemoDone: (id: string, done?: boolean) => Promise<MemoNote | null>;
   snoozeMemo: (id: string, minutes: number) => Promise<MemoNote | null>;
   deleteMemo: (id: string) => Promise<{ ok: boolean }>;
+  dispatchMemoAsTask: (
+    memoId: string,
+    opts?: { repoPath?: string; useWorktree?: boolean }
+  ) => Promise<{ ok: boolean; subId?: string; memo?: MemoNote; error?: string }>;
+  answerNeedsYou: (
+    memoId: string,
+    answer: string
+  ) => Promise<{ ok: boolean; subId?: string; memo?: MemoNote; error?: string }>;
+  followUpSubagent: (
+    subId: string,
+    prompt: string
+  ) => Promise<{ ok: boolean; subId?: string; error?: string }>;
+
+  // Live Quota Usage & Read-Only Look-Around Suggestions
+  getHarnessUsage: (forceRefresh?: boolean) => Promise<HarnessUsageSnapshot[]>;
+  runLookAround: () => Promise<LookAroundSuggestion[]>;
+  dismissLookAroundSuggestion: (id: string) => Promise<LookAroundSuggestion[]>;
   pickWallpaperImage: (
     filePath?: string
   ) => Promise<{ ok: boolean; file?: string; dataUrl?: string; canceled?: boolean; error?: string }>;

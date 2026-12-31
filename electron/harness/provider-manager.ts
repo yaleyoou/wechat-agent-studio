@@ -25,6 +25,7 @@ import type {
   IHarnessRunner,
   IProviderManager,
 } from "./interface.js";
+import { isRateLimitError } from "./usage-tracker.js";
 
 export interface ProviderManagerOptions {
   /** Directory for isolated per-provider runtime homes (e.g. <userData>/isolated) */
@@ -827,6 +828,15 @@ export class ProviderManager implements IProviderManager {
       providerIdOverride?: string;
       modelOverride?: string;
       reasoningEffortOverride?: "low" | "medium" | "high" | "xhigh";
+      fallbackOnRateLimit?: boolean;
+      fallbackPrompt?: string;
+      onRateLimit?: (info: { harness: HarnessId; providerId: string; message: string }) => void;
+      onFallback?: (info: {
+        harness: HarnessId;
+        fromProvider: string;
+        toProvider: string;
+        reason: string;
+      }) => void;
     }
   ): Promise<HarnessRunResult> {
     const candidateOverride = req.providerIdOverride
@@ -854,12 +864,68 @@ export class ProviderManager implements IProviderManager {
       providerIdOverride: _p,
       modelOverride: _m,
       reasoningEffortOverride: _e,
+      fallbackOnRateLimit,
+      fallbackPrompt,
+      onRateLimit,
+      onFallback,
       ...runReq
     } = req;
-    return runner.run({
-      ...runReq,
-      provider,
-    });
+
+    try {
+      return await runner.run({
+        ...runReq,
+        provider,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (isRateLimitError(errMsg) && !runReq.signal?.aborted) {
+        onRateLimit?.({ harness, providerId: provider.id, message: errMsg });
+
+        if (fallbackOnRateLimit) {
+          // 1. Prefer another configured provider for the same harness
+          const sameHarnessBackup = this.providers.find(
+            (p) => p.harness === harness && p.id !== provider.id
+          );
+          // 2. Otherwise fall back to another harness's active provider when we have a safe standalone prompt
+          const canSwitchHarness = !runReq.sessionId || Boolean(fallbackPrompt);
+          let backupProvider: ProviderProfile | undefined = sameHarnessBackup
+            ? cloneProfile(sameHarnessBackup)
+            : undefined;
+          let backupHarness: HarnessId = harness;
+
+          if (!backupProvider && canSwitchHarness) {
+            const altHarnesses: HarnessId[] = (["codex", "claude", "agy"] as HarnessId[]).filter(
+              (h) => h !== harness
+            );
+            for (const altH of altHarnesses) {
+              const cand = this.getActiveProvider(altH, activeIds);
+              if (cand && this.runners[altH]) {
+                backupProvider = cloneProfile(cand);
+                backupHarness = altH;
+                break;
+              }
+            }
+          }
+
+          if (backupProvider && (!runReq.sessionId || Boolean(fallbackPrompt))) {
+            const backupRunner = this.runners[backupHarness];
+            onFallback?.({
+              harness: backupHarness,
+              fromProvider: `${harness}/${provider.name}`,
+              toProvider: `${backupHarness}/${backupProvider.name}`,
+              reason: errMsg.slice(0, 140),
+            });
+            return backupRunner.run({
+              ...runReq,
+              prompt: fallbackPrompt || runReq.prompt,
+              sessionId: null,
+              provider: backupProvider,
+            });
+          }
+        }
+      }
+      throw err;
+    }
   }
 
   async testProvider(providerId: string, workspaceDir: string): Promise<ProviderTestResult> {
