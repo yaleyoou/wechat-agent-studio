@@ -18,6 +18,7 @@ import type {
   MediaDownloadResult,
   MediaInspectResult,
   SavedStickerItem,
+  TypingIndicatorResult,
   WeChatSseEvent,
 } from "./interface.js";
 
@@ -1190,6 +1191,40 @@ export class WeChatClient implements IWeChatClient {
       `/v1/accounts/${enc(accountId)}/threads/${enc(threadId)}/read-state`,
       { body: { expectedVersion } }
     );
+  }
+
+  async setTyping(
+    accountId: string,
+    threadId: string,
+    active: boolean,
+    mode: "typing" | "recording" = "typing"
+  ): Promise<TypingIndicatorResult> {
+    const cleanId = threadId.trim();
+    if (!cleanId || cleanId.endsWith("@chatroom") || cleanId === "filehelper") {
+      return {
+        threadId: cleanId || threadId,
+        active: Boolean(active),
+        mode,
+        delivered: false,
+        status: "unsupported_thread",
+      };
+    }
+
+    const res = await this.requestJson<Record<string, unknown>>(
+      "PUT",
+      `/v1/accounts/${enc(accountId)}/threads/${enc(cleanId)}/typing`,
+      {
+        body: { active: Boolean(active), mode },
+        timeoutMs: 8_000,
+      }
+    );
+    return {
+      threadId: typeof res.threadId === "string" ? res.threadId : cleanId,
+      active: Boolean(res.active ?? active),
+      mode: res.mode === "recording" ? "recording" : "typing",
+      delivered: Boolean(res.delivered),
+      status: typeof res.status === "string" ? res.status : res.delivered ? "sent" : "unknown",
+    };
   }
 
   async pinChat(accountId: string, threadId: string, pinned: boolean): Promise<void> {

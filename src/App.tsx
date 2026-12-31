@@ -177,6 +177,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
     },
     humanRealism: {
       typingDelayEnabled: true,
+      typingIndicatorEnabled: true,
       charsPerSecond: 4.5,
       sleepWindowEnabled: true,
       sleepHoursBeijing: [1.5, 8.5],

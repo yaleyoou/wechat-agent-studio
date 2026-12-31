@@ -398,6 +398,7 @@ export function createDefaultAgentConfig(): AgentConfig {
 
   const humanRealism: NonNullable<AgentConfig["humanRealism"]> = {
     typingDelayEnabled: true,
+    typingIndicatorEnabled: true,
     charsPerSecond: 4.5,
     sleepWindowEnabled: true,
     sleepHoursBeijing: [1.5, 8.5],
@@ -969,6 +970,10 @@ export class AppStore {
             typeof patch.humanRealism?.typingDelayEnabled === "boolean"
               ? patch.humanRealism.typingDelayEnabled
               : baseHr.typingDelayEnabled,
+          typingIndicatorEnabled:
+            typeof patch.humanRealism?.typingIndicatorEnabled === "boolean"
+              ? patch.humanRealism.typingIndicatorEnabled
+              : (baseHr.typingIndicatorEnabled ?? true),
           charsPerSecond,
           sleepWindowEnabled:
             typeof patch.humanRealism?.sleepWindowEnabled === "boolean"

@@ -43,6 +43,14 @@ export interface SavedStickerItem {
   caption?: string | null;
 }
 
+export interface TypingIndicatorResult {
+  threadId: string;
+  active: boolean;
+  mode: "typing" | "recording";
+  delivered: boolean;
+  status: string;
+}
+
 export interface IWeChatClient {
   checkHealth(): Promise<boolean>;
   getStatus(): Promise<{ version?: string; pid?: number; state?: string }>;
@@ -87,6 +95,12 @@ export interface IWeChatClient {
   ): Promise<{ id?: string; state?: string }>;
   sendFile(accountId: string, threadId: string, filePath: string, idempotencyKey: string): Promise<{ id?: string; state?: string }>;
   markChatRead(accountId: string, threadId: string): Promise<void>;
+  setTyping?(
+    accountId: string,
+    threadId: string,
+    active: boolean,
+    mode?: "typing" | "recording"
+  ): Promise<TypingIndicatorResult>;
   pinChat(accountId: string, threadId: string, pinned: boolean): Promise<void>;
   muteChat(accountId: string, threadId: string, muted: boolean): Promise<void>;
   downloadMessageMedia(

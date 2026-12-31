@@ -524,6 +524,8 @@ export interface MemoryAutomationConfig {
 export interface HumanRealismConfig {
   /** Scale reply/bubble send delays dynamically by character length for non-owners */
   typingDelayEnabled: boolean;
+  /** Send native WeChat "Typing..." indicator in 1:1 direct chats (including Owner) */
+  typingIndicatorEnabled?: boolean;
   /** Simulated human mobile typing speed in chars/second (default 4.5) */
   charsPerSecond: number;
   /** Sleep window for Friend / Guest so the bot never instant-replies at 3am (Owner stays 24/7) */

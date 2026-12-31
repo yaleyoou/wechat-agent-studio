@@ -19,7 +19,7 @@ import {
   isRateLimitError,
   parseAgyUsageOutput,
 } from "../dist-electron/electron/harness/index.js";
-import { mapMessage } from "../dist-electron/electron/wechat/wechat-client.js";
+import { WeChatClient, mapMessage } from "../dist-electron/electron/wechat/wechat-client.js";
 
 function makeTempDir(tag) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `was-orca-${tag}-`));
@@ -863,6 +863,176 @@ test("wx 4.18 quote.embeddedText maps cleanly and quoting the AI in a group trig
     assert.ok(
       capturedPrompts[0]?.includes("大YxY: 你好嚣张哦"),
       "Group chat prompt must identify the group speaker"
+    );
+  } finally {
+    engine.shutdownLocalServices();
+  }
+});
+
+test("Native typing indicator: Owner 1:1 lights up across generation & bubbles, clears on NO_REPLY, skips groups & stops on ticket_unavailable", async () => {
+  // 1) WeChatClient.setTyping local guards & HTTP PUT contract
+  const client = new WeChatClient({ baseUrl: "http://127.0.0.1:16174", token: "test-token" });
+  const groupGuard = await client.setTyping("acc-1", "50335531274@chatroom", true);
+  assert.equal(groupGuard.delivered, false);
+  assert.equal(groupGuard.status, "unsupported_thread");
+  const helperGuard = await client.setTyping("acc-1", "filehelper", true);
+  assert.equal(helperGuard.delivered, false);
+  assert.equal(helperGuard.status, "unsupported_thread");
+
+  // 2) AgentEngine typing lifecycle on Owner 1:1 multi-bubble, NO_REPLY cleanup, group skip, and ticket_unavailable stop
+  const dir = makeTempDir("typing-indicator");
+  const typingCalls = [];
+  const sentTexts = [];
+  let nextReply = "第一条气泡 ||| 第二条气泡";
+  let forceTicketUnavailable = false;
+
+  const stubClient = {
+    getChat: async (_acc, tid) => ({
+      id: tid,
+      kind: tid.endsWith("@chatroom") ? "group" : "direct",
+      displayName: tid,
+      muted: false,
+    }),
+    listMessages: async () => [],
+    sendText: async (_acc, tid, text) => {
+      sentTexts.push({ tid, text });
+      return { id: `out-${sentTexts.length}`, state: "sent" };
+    },
+    markRead: async () => {},
+    setTyping: async (_acc, tid, active, mode = "typing") => {
+      typingCalls.push({ tid, active, mode });
+      if (forceTicketUnavailable && active) {
+        return { threadId: tid, active, mode, delivered: false, status: "ticket_unavailable" };
+      }
+      return { threadId: tid, active, mode, delivered: true, status: "sent" };
+    },
+  };
+
+  const cfg = makeBaseConfig({
+    allowDirectThreads: ["wxid_owner"],
+    allowGroupThreads: ["50335531274@chatroom"],
+    debounceMs: 0,
+    replyDelayMs: [0, 0],
+    bubbleDelayMs: [0, 0],
+    humanRealism: {
+      typingDelayEnabled: true,
+      typingIndicatorEnabled: true,
+      charsPerSecond: 4.5,
+      sleepWindowEnabled: false,
+      sleepHoursBeijing: [1.5, 8.5],
+      sleepMode: "silent",
+      dynamicStateEnabled: false,
+      antiTuringTestGuard: true,
+      humanizerZhEnabled: true,
+    },
+  });
+
+  const engine = new AgentEngine({
+    hubManager: {
+      ...makeStubHub(),
+      getClient: () => stubClient,
+    },
+    providerManager: makeStubProviderManager(async () => ({
+      reply: nextReply,
+      sessionId: "sess-typing-1",
+      elapsedMs: 5,
+      harness: "codex",
+    })),
+    imageGenService: { ensureToolScript: async () => "" },
+    storeDir: dir,
+    workspaceDir: path.join(dir, "workspace"),
+    getConfig: () => cfg,
+  });
+
+  try {
+    engine["running"] = true;
+
+    // A) Owner 1:1 with 2 text bubbles -> lights typing during generation AND re-pulses before bubble 2
+    await engine["processBatch"]("wxid_owner", [
+      {
+        seq: 1,
+        messageId: "m_owner_1",
+        serverId: "s_1",
+        createdAtMs: Date.now(),
+        isActionable: true,
+        isSelfTrigger: false,
+        content: "明天穿啥鞋",
+        imagePaths: [],
+        senderName: "YxY",
+        quoteText: null,
+      },
+    ]);
+    assert.equal(sentTexts.length, 2);
+    const ownerActiveCalls = typingCalls.filter((c) => c.tid === "wxid_owner" && c.active);
+    assert.ok(
+      ownerActiveCalls.length >= 2,
+      `Expected typing active pulses for Owner generation + 2nd bubble, got ${JSON.stringify(typingCalls)}`
+    );
+
+    // B) [[NO_REPLY]] must cleanly turn off typing (active: false)
+    typingCalls.length = 0;
+    nextReply = "[[NO_REPLY]]";
+    await engine["processBatch"]("wxid_owner", [
+      {
+        seq: 2,
+        messageId: "m_owner_2",
+        serverId: "s_2",
+        createdAtMs: Date.now(),
+        isActionable: true,
+        isSelfTrigger: false,
+        content: "好滴",
+        imagePaths: [],
+        senderName: "YxY",
+        quoteText: null,
+      },
+    ]);
+    assert.ok(
+      typingCalls.some((c) => c.tid === "wxid_owner" && c.active === true) &&
+        typingCalls.some((c) => c.tid === "wxid_owner" && c.active === false),
+      `Expected NO_REPLY to light then clear typing, got ${JSON.stringify(typingCalls)}`
+    );
+
+    // C) Group chat NEVER calls setTyping
+    typingCalls.length = 0;
+    nextReply = "收到啦";
+    await engine["processBatch"]("50335531274@chatroom", [
+      {
+        seq: 3,
+        messageId: "m_grp_1",
+        serverId: "s_3",
+        createdAtMs: Date.now(),
+        isActionable: true,
+        isSelfTrigger: false,
+        content: "@YxY 在吗",
+        imagePaths: [],
+        senderName: "板栗饼",
+        quoteText: null,
+      },
+    ]);
+    assert.equal(typingCalls.length, 0, "Group chats must never call setTyping");
+
+    // D) ticket_unavailable permanently stops further typing pulses within the turn
+    typingCalls.length = 0;
+    forceTicketUnavailable = true;
+    nextReply = "第一句 ||| 第二句";
+    await engine["processBatch"]("wxid_owner", [
+      {
+        seq: 4,
+        messageId: "m_owner_3",
+        serverId: "s_4",
+        createdAtMs: Date.now(),
+        isActionable: true,
+        isSelfTrigger: false,
+        content: "测试 ticket",
+        imagePaths: [],
+        senderName: "YxY",
+        quoteText: null,
+      },
+    ]);
+    assert.equal(
+      typingCalls.length,
+      1,
+      `Expected single attempt then stop on ticket_unavailable, got ${JSON.stringify(typingCalls)}`
     );
   } finally {
     engine.shutdownLocalServices();

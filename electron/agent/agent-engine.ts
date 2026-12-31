@@ -143,12 +143,22 @@ interface DebounceItem {
   seq: number;
   messageId: string;
   serverId?: string | null;
+  createdAtMs?: number;
   isActionable: boolean;
   isSelfTrigger: boolean;
   content: string;
   imagePaths: string[];
   senderName: string | null;
   quoteText: string | null;
+}
+
+interface TypingSessionHandle {
+  readonly enabled: boolean;
+  start(): void;
+  pulseNow(): Promise<void>;
+  markMessageSent(): void;
+  pause(): Promise<void>;
+  stop(): Promise<void>;
 }
 
 interface StoredMsgRef {
@@ -5691,6 +5701,156 @@ export class AgentEngine {
     return { cleanedReply: finalReply, mutated };
   }
 
+  private createTypingSession(
+    client: IWeChatClient | null,
+    accountId: string | null,
+    threadId: string,
+    opts: {
+      enabled: boolean;
+      initialDelayMs: number;
+      heartbeatMs?: number;
+      maxDurationMs?: number;
+    }
+  ): TypingSessionHandle {
+    const noop: TypingSessionHandle = {
+      enabled: false,
+      start: () => {},
+      pulseNow: async () => {},
+      markMessageSent: () => {},
+      pause: async () => {},
+      stop: async () => {},
+    };
+
+    if (
+      !opts.enabled ||
+      !client ||
+      !accountId ||
+      typeof client.setTyping !== "function" ||
+      !threadId ||
+      isAssistantThreadId(threadId) ||
+      threadId.endsWith("@chatroom") ||
+      threadId === "filehelper"
+    ) {
+      return noop;
+    }
+
+    const heartbeatMs = Math.max(1_500, opts.heartbeatMs ?? 4_500);
+    const maxDurationMs = Math.max(10_000, opts.maxDurationMs ?? 90_000);
+    const createdAt = Date.now();
+    let startTimer: NodeJS.Timeout | null = null;
+    let heartbeatTimer: NodeJS.Timeout | null = null;
+    let stopped = false;
+    let permanentlyDisabled = false;
+    let currentlyLit = false;
+
+    const clearTimers = () => {
+      if (startTimer) {
+        clearTimeout(startTimer);
+        startTimer = null;
+      }
+      if (heartbeatTimer) {
+        clearTimeout(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
+
+    const scheduleHeartbeat = () => {
+      if (stopped || permanentlyDisabled) return;
+      if (Date.now() - createdAt >= maxDurationMs) return;
+      if (heartbeatTimer) clearTimeout(heartbeatTimer);
+      heartbeatTimer = setTimeout(() => {
+        heartbeatTimer = null;
+        if (stopped || permanentlyDisabled || !currentlyLit) return;
+        void sendPulse();
+      }, heartbeatMs);
+      heartbeatTimer.unref?.();
+    };
+
+    const sendPulse = async (): Promise<void> => {
+      if (stopped || permanentlyDisabled) return;
+      if (Date.now() - createdAt >= maxDurationMs) {
+        clearTimers();
+        return;
+      }
+      try {
+        const res = await client.setTyping!(accountId, threadId, true, "typing");
+        if (stopped) {
+          if (res?.delivered) {
+            await client.setTyping!(accountId, threadId, false, "typing").catch(() => {});
+          }
+          return;
+        }
+        const st = res?.status || "";
+        if (st === "unsupported_thread" || st === "ticket_unavailable") {
+          permanentlyDisabled = true;
+          currentlyLit = false;
+          clearTimers();
+          return;
+        }
+        if (res?.delivered || st === "sent") {
+          currentlyLit = true;
+          scheduleHeartbeat();
+        }
+      } catch {
+        // Never disrupt message flow on best-effort typing indicator errors
+      }
+    };
+
+    return {
+      enabled: true,
+      start() {
+        if (stopped || permanentlyDisabled) return;
+        clearTimers();
+        const delay = Math.max(0, Math.round(opts.initialDelayMs));
+        if (delay === 0) {
+          void sendPulse();
+          return;
+        }
+        startTimer = setTimeout(() => {
+          startTimer = null;
+          if (!stopped && !permanentlyDisabled) {
+            void sendPulse();
+          }
+        }, delay);
+        startTimer.unref?.();
+      },
+      async pulseNow() {
+        if (stopped || permanentlyDisabled) return;
+        clearTimers();
+        await sendPulse();
+      },
+      markMessageSent() {
+        clearTimers();
+        currentlyLit = false;
+      },
+      async pause() {
+        clearTimers();
+        if (stopped || !currentlyLit) {
+          currentlyLit = false;
+          return;
+        }
+        currentlyLit = false;
+        try {
+          await client.setTyping!(accountId, threadId, false, "typing");
+        } catch {
+          // Ignore best-effort typing clear failures
+        }
+      },
+      async stop() {
+        if (stopped) return;
+        stopped = true;
+        clearTimers();
+        if (!currentlyLit) return;
+        currentlyLit = false;
+        try {
+          await client.setTyping!(accountId, threadId, false, "typing");
+        } catch {
+          // Ignore best-effort typing clear failures
+        }
+      },
+    };
+  }
+
   private async sendActions(
     threadId: string,
     seedId: string,
@@ -5702,6 +5862,7 @@ export class AgentEngine {
       role?: ThreadRole;
       llmElapsedMs?: number;
       isSubagentDelivery?: boolean;
+      typingSession?: TypingSessionHandle;
     } = {}
   ): Promise<void> {
     const cfg = this.getConfig();
@@ -5712,15 +5873,21 @@ export class AgentEngine {
     const isOwner = opts.role === "owner";
     const isFriend = opts.role === "friend";
     const isSubagentDelivery = Boolean(opts.isSubagentDelivery);
+    const typingSession = opts.typingSession;
     const hr = cfg.humanRealism;
     const useTypingSim = !isOwner && hr?.typingDelayEnabled !== false;
     const cps = Math.max(1.5, Math.min(15, Number(hr?.charsPerSecond ?? 4.5) || 4.5));
     const llmElapsedMs = Math.max(0, Number(opts.llmElapsedMs ?? 0) || 0);
+    const isZeroBubbleDelay =
+      Array.isArray(cfg.bubbleDelayMs) && cfg.bubbleDelayMs[0] === 0 && cfg.bubbleDelayMs[1] === 0;
+    const isZeroReplyDelay =
+      Array.isArray(cfg.replyDelayMs) && cfg.replyDelayMs[0] === 0 && cfg.replyDelayMs[1] === 0;
+    const isLongStructuredBlock = (act: OutgoingAction): boolean =>
+      isSubagentDelivery ||
+      (act.kind === "text" &&
+        (act.text.length > 100 || act.text.includes("```") || act.text.includes("\n")));
     const isFriendWorkPaste = (act: OutgoingAction): boolean =>
-      isFriend &&
-      (isSubagentDelivery ||
-        (act.kind === "text" &&
-          (act.text.length > 100 || act.text.includes("```") || act.text.includes("\n"))));
+      isFriend && isLongStructuredBlock(act);
 
     // Local Personal Assistant delivery (Home or Topic session — 100% independent of WeChat Hub!)
     if (isAssistantThreadId(threadId)) {
@@ -5790,13 +5957,20 @@ export class AgentEngine {
       }
 
       if (i === 0) {
+        if (act.kind !== "text") {
+          await typingSession?.pause();
+        }
         if (!skipFirstDelay) {
           if (act.kind === "text") {
             if (isOwner) {
-              await sleep(randomInRange([450, 950], 450, 950), signal);
+              if (!isZeroReplyDelay) {
+                await sleep(randomInRange([450, 950], 450, 950), signal);
+              }
             } else if (isFriendWorkPaste(act)) {
               // Long drafted work / Subagent output for Friend: natural copy-paste cadence (1-2s)
-              await sleep(randomInRange([900, 1800], 900, 1800), signal);
+              if (!isZeroReplyDelay) {
+                await sleep(randomInRange([900, 1800], 900, 1800), signal);
+              }
             } else if (useTypingSim) {
               const readingMs = randomInRange(cfg.replyDelayMs, 1400, 2800);
               const typingMs = Math.min(
@@ -5805,14 +5979,15 @@ export class AgentEngine {
               );
               const targetTotalMs = readingMs + typingMs;
               const remainingMs = targetTotalMs - llmElapsedMs;
-              const delayMs = Math.max(700, Math.min(15_000, remainingMs));
-              await sleep(delayMs, signal);
+              const delayMs = isZeroReplyDelay ? 0 : Math.max(700, Math.min(15_000, remainingMs));
+              if (delayMs > 0) await sleep(delayMs, signal);
             } else {
               const baseMs = randomInRange(cfg.replyDelayMs, 1100, 2400);
               const jitterMs = Math.round((Math.random() + Math.random() - 1) * 350);
-              await sleep(Math.max(600, baseMs + jitterMs), signal);
+              const delayMs = isZeroReplyDelay ? 0 : Math.max(600, baseMs + jitterMs);
+              if (delayMs > 0) await sleep(delayMs, signal);
             }
-          } else {
+          } else if (!isZeroReplyDelay) {
             const mediaDelayMs = isOwner
               ? randomInRange([300, 700], 300, 700)
               : randomInRange([600, 1400], 600, 1400);
@@ -5820,30 +5995,79 @@ export class AgentEngine {
           }
         }
       } else {
-        if (isOwner) {
-          await sleep(randomInRange([400, 900], 400, 900), signal);
-        } else if (isFriendWorkPaste(act)) {
-          await sleep(randomInRange([800, 1600], 800, 1600), signal);
-        } else if (useTypingSim) {
-          const pauseMs = randomInRange(cfg.bubbleDelayMs, 700, 1500);
-          const typingMs =
-            act.kind === "text"
-              ? Math.min(
-                  12_000,
-                  Math.round((act.text.length / cps) * 1000 * (0.8 + Math.random() * 0.4))
-                )
-              : randomInRange([700, 1400], 700, 1400);
-          const jitterMs = Math.round((Math.random() + Math.random() - 1) * 350);
-          await sleep(Math.max(750, pauseMs + typingMs + jitterMs), signal);
+        if (act.kind === "text") {
+          if (isOwner) {
+            if (isZeroBubbleDelay) {
+              await typingSession?.pulseNow();
+            } else if (typingSession?.enabled && !isLongStructuredBlock(act)) {
+              await sleep(randomInRange([250, 450], 250, 450), signal);
+              await typingSession.pulseNow();
+              await sleep(randomInRange([650, 1300], 650, 1300), signal);
+            } else {
+              await typingSession?.pulseNow();
+              await sleep(randomInRange([400, 900], 400, 900), signal);
+            }
+          } else if (isFriendWorkPaste(act)) {
+            if (isZeroBubbleDelay) {
+              await typingSession?.pulseNow();
+            } else {
+              await sleep(randomInRange([250, 450], 250, 450), signal);
+              await typingSession?.pulseNow();
+              await sleep(randomInRange([600, 1200], 600, 1200), signal);
+            }
+          } else if (useTypingSim) {
+            const pauseMs = randomInRange(cfg.bubbleDelayMs, 700, 1500);
+            const typingMs = Math.min(
+              12_000,
+              Math.round((act.text.length / cps) * 1000 * (0.8 + Math.random() * 0.4))
+            );
+            const jitterMs = Math.round((Math.random() + Math.random() - 1) * 350);
+            if (isZeroBubbleDelay) {
+              await typingSession?.pulseNow();
+            } else if (typingSession?.enabled) {
+              const breathMs = Math.min(900, Math.max(400, Math.round(pauseMs * 0.55)));
+              const activeTypingMs = Math.max(600, pauseMs - breathMs + typingMs + jitterMs);
+              await sleep(breathMs, signal);
+              await typingSession.pulseNow();
+              await sleep(activeTypingMs, signal);
+            } else {
+              await sleep(Math.max(750, pauseMs + typingMs + jitterMs), signal);
+            }
+          } else {
+            const baseMs = randomInRange(cfg.bubbleDelayMs, 900, 2100);
+            const jitterMs = Math.round((Math.random() + Math.random() - 1) * 350);
+            if (isZeroBubbleDelay) {
+              await typingSession?.pulseNow();
+            } else if (typingSession?.enabled) {
+              const breathMs = randomInRange([350, 650], 350, 650);
+              const activeTypingMs = Math.max(500, baseMs + jitterMs - breathMs);
+              await sleep(breathMs, signal);
+              await typingSession.pulseNow();
+              await sleep(activeTypingMs, signal);
+            } else {
+              await sleep(Math.max(700, baseMs + jitterMs), signal);
+            }
+          }
         } else {
-          const baseMs = randomInRange(cfg.bubbleDelayMs, 900, 2100);
-          const jitterMs = Math.round((Math.random() + Math.random() - 1) * 350);
-          await sleep(Math.max(700, baseMs + jitterMs), signal);
+          await typingSession?.pause();
+          if (!isZeroBubbleDelay) {
+            if (isOwner) {
+              await sleep(randomInRange([350, 750], 350, 750), signal);
+            } else {
+              const pauseMs = randomInRange(cfg.bubbleDelayMs, 700, 1500);
+              const mediaMs = randomInRange([700, 1400], 700, 1400);
+              await sleep(Math.max(700, pauseMs + Math.round(mediaMs * 0.6)), signal);
+            }
+          }
         }
       }
 
       if (!client || !accountId) {
         throw new Error("发送中途微信 Hub 连接断开");
+      }
+
+      if (act.kind === "text") {
+        typingSession?.markMessageSent();
       }
 
       let sendRes: { id?: string; state?: string } = {};
@@ -6533,195 +6757,241 @@ export class AgentEngine {
       combinedText;
 
     const startedAt = Date.now();
+    const latestIncomingMs = items.reduce(
+      (max, it) =>
+        typeof it.createdAtMs === "number" && Number.isFinite(it.createdAtMs)
+          ? Math.max(max, it.createdAtMs)
+          : max,
+      0
+    );
+    const incomingAgeMs = latestIncomingMs > 0 ? Math.max(0, Date.now() - latestIncomingMs) : 0;
+    const isZeroReplyDelay =
+      Array.isArray(cfg.replyDelayMs) && cfg.replyDelayMs[0] === 0 && cfg.replyDelayMs[1] === 0;
+    const typingInitialDelayMs = isZeroReplyDelay
+      ? 0
+      : role === "owner"
+        ? randomInRange([250, 650], 250, 650)
+        : randomInRange([650, 1450], 650, 1450);
+    const typingSession = this.createTypingSession(
+      this.hubManager.getClient(),
+      expectedAccountId,
+      threadId,
+      {
+        enabled:
+          !cfg.dryRun &&
+          !isSelfTrigger &&
+          !isGroupChat &&
+          cfg.humanRealism?.typingIndicatorEnabled !== false &&
+          incomingAgeMs <= 45_000,
+        initialDelayMs: typingInitialDelayMs,
+      }
+    );
+
     const slowAckDelayMs = Number(cfg.slowAckDelayMs ?? 25_000);
     let slowAckTimer: NodeJS.Timeout | null = null;
     let slowAckSentAt = 0;
-    if (
-      slowAckDelayMs > 0 &&
-      !cfg.dryRun &&
-      isSubstantiveForSlowAck(combinedText, imagePaths, role)
-    ) {
-      slowAckTimer = setTimeout(() => {
-        slowAckTimer = null;
-        if (!this.running || this.stopAbortController?.signal.aborted) return;
-        if ((this.latestThreadSeq.get(threadId) || 0) > batchMaxSeq) return;
-        const ackClient = this.hubManager.getClient();
-        const ackAccountId = this.hubManager.getActiveAccountId();
-        if (!ackClient || !ackAccountId) return;
-        const ackPhrase = pickSlowAckPhrase(combinedText);
-        slowAckSentAt = Date.now();
-        void ackClient
-          .sendText(ackAccountId, threadId, ackPhrase, idempotencyKeyFor(seedId, 99, "slow-ack"))
-          .then((res) => {
-            if (res?.id) {
-              this.rememberAgentSentId(res.id);
-              this.onMessageCommitted?.({ threadId, messageId: res.id });
-            }
-            this.emitActivity({
-              level: "info",
-              category: "chat",
-              title: `已发送慢任务等待提示：${peerLabel}`,
-              detail: ackPhrase,
-              threadId,
-              meta: { slowAckDelayMs, role },
-            });
-          })
-          .catch(() => {});
-      }, slowAckDelayMs);
-      slowAckTimer.unref?.();
-    }
 
-    let rawReply: string;
     try {
-      rawReply = await this.callHarnessForThread(
-        threadId,
-        messageBlock,
-        imagePaths,
-        isSelfTrigger,
-        items.map((it) => it.messageId).filter(Boolean)
-      );
-    } catch (err) {
-      for (const it of items) {
-        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+      typingSession.start();
+
+      if (
+        slowAckDelayMs > 0 &&
+        !cfg.dryRun &&
+        isSubstantiveForSlowAck(combinedText, imagePaths, role)
+      ) {
+        slowAckTimer = setTimeout(() => {
+          slowAckTimer = null;
+          if (!this.running || this.stopAbortController?.signal.aborted) return;
+          if ((this.latestThreadSeq.get(threadId) || 0) > batchMaxSeq) return;
+          const ackClient = this.hubManager.getClient();
+          const ackAccountId = this.hubManager.getActiveAccountId();
+          if (!ackClient || !ackAccountId) return;
+          const ackPhrase = pickSlowAckPhrase(combinedText);
+          slowAckSentAt = Date.now();
+          typingSession.markMessageSent();
+          void ackClient
+            .sendText(ackAccountId, threadId, ackPhrase, idempotencyKeyFor(seedId, 99, "slow-ack"))
+            .then((res) => {
+              if (res?.id) {
+                this.rememberAgentSentId(res.id);
+                this.onMessageCommitted?.({ threadId, messageId: res.id });
+              }
+              this.emitActivity({
+                level: "info",
+                category: "chat",
+                title: `已发送慢任务等待提示：${peerLabel}`,
+                detail: ackPhrase,
+                threadId,
+                meta: { slowAckDelayMs, role },
+              });
+            })
+            .catch(() => {});
+        }, slowAckDelayMs);
+        slowAckTimer.unref?.();
       }
+
+      let rawReply: string;
+      try {
+        rawReply = await this.callHarnessForThread(
+          threadId,
+          messageBlock,
+          imagePaths,
+          isSelfTrigger,
+          items.map((it) => it.messageId).filter(Boolean)
+        );
+      } catch (err) {
+        for (const it of items) {
+          if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+        }
+        this.emitActivity({
+          level: "error",
+          category: "harness",
+          title: `调用 ${cfg.activeHarness} 生成回复失败`,
+          detail: err instanceof Error ? err.message : String(err),
+          threadId,
+          harness: cfg.activeHarness,
+          meta: { seedId, role },
+        });
+        return;
+      } finally {
+        if (slowAckTimer) {
+          clearTimeout(slowAckTimer);
+          slowAckTimer = null;
+        }
+      }
+
+      if (
+        !this.running ||
+        !this.getConfig().autoReplyEnabled ||
+        this.hubManager.getActiveAccountId() !== expectedAccountId
+      ) {
+        for (const it of items) {
+          if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+        }
+        return;
+      }
+
+      if (!rawReply) {
+        for (const it of items) {
+          if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+        }
+        this.emitActivity({
+          level: "warn",
+          category: "harness",
+          title: "模型返回了空回复",
+          threadId,
+          harness: cfg.activeHarness,
+          meta: { seedId, role },
+        });
+        return;
+      }
+
+      if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
+        commitBatchProcessed();
+        this.emitActivity({
+          level: "info",
+          category: "chat",
+          title: `自主保持沉默 ([[NO_REPLY]])：${peerLabel}`,
+          detail: `耗时 ${Date.now() - startedAt}ms`,
+          threadId,
+          harness: cfg.activeHarness,
+          meta: { role },
+        });
+        return;
+      }
+
+      const actions = this.parseOutgoingActions(rawReply, undefined, {
+        threadId,
+        role,
+        isSelfTrigger,
+      });
+      if (!actions.length) {
+        commitBatchProcessed();
+        this.emitActivity({
+          level: "info",
+          category: "chat",
+          title: "解析后无外发动作，保持静默",
+          threadId,
+          harness: cfg.activeHarness,
+        });
+        return;
+      }
+
+      const hasMediaAction = actions.some((a) => a.kind !== "text");
+      if (!hasMediaAction && (this.latestThreadSeq.get(threadId) || 0) > batchMaxSeq) {
+        this.suppressedPriorReply.add(threadId);
+        const carried = [...suppressedItems, ...batchRegistered].slice(-8);
+        if (carried.length > 0) {
+          this.suppressedIncomingItems.set(threadId, carried);
+        }
+        this.emitActivity({
+          level: "info",
+          category: "chat",
+          title: `已抑制过期文字回复：${peerLabel}`,
+          detail: "生成期间对方又连发了新消息，将合并到下一批次统一回复",
+          threadId,
+          harness: cfg.activeHarness,
+          meta: { batchMaxSeq, latestSeq: this.latestThreadSeq.get(threadId) },
+        });
+        return;
+      }
+
+      const elapsedMs = Date.now() - startedAt;
       this.emitActivity({
-        level: "error",
+        level: "info",
         category: "harness",
-        title: `调用 ${cfg.activeHarness} 生成回复失败`,
-        detail: err instanceof Error ? err.message : String(err),
+        title: `回复已就绪 (${elapsedMs}ms, ${actions.length} 条动作)`,
+        detail: formatActionsPreview(actions, 140),
         threadId,
         harness: cfg.activeHarness,
-        meta: { seedId, role },
       });
-      return;
+
+      if (slowAckSentAt > 0) {
+        const minGapMs = randomInRange([3000, 4500], 3000, 4500);
+        const waitRemaining = slowAckSentAt + minGapMs - Date.now();
+        if (waitRemaining > 0) {
+          await sleep(waitRemaining, this.stopAbortController?.signal);
+        }
+      }
+
+      if (
+        !this.running ||
+        !this.getConfig().autoReplyEnabled ||
+        this.hubManager.getActiveAccountId() !== expectedAccountId ||
+        this.isThreadPaused(this.getConfig(), threadId)
+      ) {
+        for (const it of items) {
+          if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+        }
+        return;
+      }
+
+      try {
+        await this.sendActions(threadId, seedId, actions, {
+          role,
+          llmElapsedMs: elapsedMs,
+          typingSession,
+        });
+        commitBatchProcessed();
+      } catch (err) {
+        for (const it of items) {
+          if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
+        }
+        this.emitActivity({
+          level: "error",
+          category: "chat",
+          title: `发送回复给 ${peerLabel} 失败`,
+          detail: err instanceof Error ? err.message : String(err),
+          threadId,
+          meta: { seedId },
+        });
+      }
     } finally {
       if (slowAckTimer) {
         clearTimeout(slowAckTimer);
         slowAckTimer = null;
       }
-    }
-
-    if (
-      !this.running ||
-      !this.getConfig().autoReplyEnabled ||
-      this.hubManager.getActiveAccountId() !== expectedAccountId
-    ) {
-      for (const it of items) {
-        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
-      }
-      return;
-    }
-
-    if (!rawReply) {
-      for (const it of items) {
-        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
-      }
-      this.emitActivity({
-        level: "warn",
-        category: "harness",
-        title: "模型返回了空回复",
-        threadId,
-        harness: cfg.activeHarness,
-        meta: { seedId, role },
-      });
-      return;
-    }
-
-    if (/^\s*\[\[NO_REPLY\]\]\s*$/i.test(rawReply)) {
-      commitBatchProcessed();
-      this.emitActivity({
-        level: "info",
-        category: "chat",
-        title: `自主保持沉默 ([[NO_REPLY]])：${peerLabel}`,
-        detail: `耗时 ${Date.now() - startedAt}ms`,
-        threadId,
-        harness: cfg.activeHarness,
-        meta: { role },
-      });
-      return;
-    }
-
-    const actions = this.parseOutgoingActions(rawReply, undefined, {
-      threadId,
-      role,
-      isSelfTrigger,
-    });
-    if (!actions.length) {
-      commitBatchProcessed();
-      this.emitActivity({
-        level: "info",
-        category: "chat",
-        title: "解析后无外发动作，保持静默",
-        threadId,
-        harness: cfg.activeHarness,
-      });
-      return;
-    }
-
-    const hasMediaAction = actions.some((a) => a.kind !== "text");
-    if (!hasMediaAction && (this.latestThreadSeq.get(threadId) || 0) > batchMaxSeq) {
-      this.suppressedPriorReply.add(threadId);
-      const carried = [...suppressedItems, ...batchRegistered].slice(-8);
-      if (carried.length > 0) {
-        this.suppressedIncomingItems.set(threadId, carried);
-      }
-      this.emitActivity({
-        level: "info",
-        category: "chat",
-        title: `已抑制过期文字回复：${peerLabel}`,
-        detail: "生成期间对方又连发了新消息，将合并到下一批次统一回复",
-        threadId,
-        harness: cfg.activeHarness,
-        meta: { batchMaxSeq, latestSeq: this.latestThreadSeq.get(threadId) },
-      });
-      return;
-    }
-
-    const elapsedMs = Date.now() - startedAt;
-    this.emitActivity({
-      level: "info",
-      category: "harness",
-      title: `回复已就绪 (${elapsedMs}ms, ${actions.length} 条动作)`,
-      detail: formatActionsPreview(actions, 140),
-      threadId,
-      harness: cfg.activeHarness,
-    });
-
-    if (slowAckSentAt > 0) {
-      const minGapMs = randomInRange([3000, 4500], 3000, 4500);
-      const waitRemaining = slowAckSentAt + minGapMs - Date.now();
-      if (waitRemaining > 0) {
-        await sleep(waitRemaining, this.stopAbortController?.signal);
-      }
-    }
-
-    if (
-      !this.running ||
-      !this.getConfig().autoReplyEnabled ||
-      this.hubManager.getActiveAccountId() !== expectedAccountId ||
-      this.isThreadPaused(this.getConfig(), threadId)
-    ) {
-      for (const it of items) {
-        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
-      }
-      return;
-    }
-
-    try {
-      await this.sendActions(threadId, seedId, actions, { role, llmElapsedMs: elapsedMs });
-      commitBatchProcessed();
-    } catch (err) {
-      for (const it of items) {
-        if (it.messageId) this.inMemorySeenIds.delete(it.messageId);
-      }
-      this.emitActivity({
-        level: "error",
-        category: "chat",
-        title: `发送回复给 ${peerLabel} 失败`,
-        detail: err instanceof Error ? err.message : String(err),
-        threadId,
-        meta: { seedId },
-      });
+      await typingSession.stop();
     }
   }
 
@@ -7026,6 +7296,8 @@ export class AgentEngine {
     if (this.processedSet.has(messageId) || this.inMemorySeenIds.has(messageId)) return;
 
     const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
+    const parsedCreatedAtMs = msg.createdAt ? Date.parse(msg.createdAt) : NaN;
+    const createdAtMs = Number.isFinite(parsedCreatedAtMs) ? parsedCreatedAtMs : Date.now();
     const isGroup = threadId.endsWith("@chatroom");
     const senderName = isGroup
       ? await this.resolveGroupSenderName(client, accountId, msg)
@@ -7115,6 +7387,7 @@ export class AgentEngine {
           seq,
           messageId,
           serverId: msg.serverId || null,
+          createdAtMs,
           isActionable: true,
           isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`,
@@ -7127,6 +7400,7 @@ export class AgentEngine {
           seq,
           messageId,
           serverId: msg.serverId || null,
+          createdAtMs,
           isActionable: false,
           isSelfTrigger: opts.isSelfTrigger,
           content: "[对方发了一张图片，但下载暂未成功]",
@@ -7159,6 +7433,7 @@ export class AgentEngine {
           seq,
           messageId,
           serverId: msg.serverId || null,
+          createdAtMs,
           isActionable: true,
           isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一条语音，转文字]: ${transcript.trim()}`,
@@ -7171,6 +7446,7 @@ export class AgentEngine {
           seq,
           messageId,
           serverId: msg.serverId || null,
+          createdAtMs,
           isActionable: false,
           isSelfTrigger: opts.isSelfTrigger,
           content: "[对方发了一条语音，暂未转出文字]",
@@ -7196,6 +7472,7 @@ export class AgentEngine {
           seq,
           messageId,
           serverId: msg.serverId || null,
+          createdAtMs,
           isActionable: true,
           isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一个文件 (${path.basename(dl.filePath)})，已保存到本地路径: ${dl.filePath}]`,
@@ -7288,6 +7565,7 @@ export class AgentEngine {
           seq,
           messageId,
           serverId: msg.serverId || null,
+          createdAtMs,
           isActionable: true,
           isSelfTrigger: opts.isSelfTrigger,
           content: deliveredContent,
@@ -7350,6 +7628,7 @@ export class AgentEngine {
         seq,
         messageId,
         serverId: msg.serverId || null,
+        createdAtMs,
         isActionable: true,
         isSelfTrigger: opts.isSelfTrigger,
         content: timePrefix + userText + linkExtra,
@@ -7384,6 +7663,7 @@ export class AgentEngine {
             seq,
             messageId,
             serverId: msg.serverId || null,
+            createdAtMs,
             isActionable: true,
             isSelfTrigger: opts.isSelfTrigger,
             content: `[对方发了一个表情包${stolenNote}]`,
@@ -7399,6 +7679,7 @@ export class AgentEngine {
         seq,
         messageId,
         serverId: msg.serverId || null,
+        createdAtMs,
         isActionable: true,
         isSelfTrigger: opts.isSelfTrigger,
         content:

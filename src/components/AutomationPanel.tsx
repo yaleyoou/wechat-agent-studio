@@ -101,6 +101,7 @@ type AutoSubTab = "reply" | "schedule" | "proactive" | "moments" | "desktop";
 
 const DEFAULT_HUMAN_REALISM: HumanRealismConfig = {
   typingDelayEnabled: true,
+  typingIndicatorEnabled: true,
   charsPerSecond: 4.5,
   sleepWindowEnabled: true,
   sleepHoursBeijing: [1.5, 8.5],
@@ -1198,11 +1199,46 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                         </span>
                       </div>
                       <span className="text-[12px] text-muted">
-                        仅作用于 Friend / Guest，Owner 全天候极速响应
+                        打字延迟/作息保护仅作用于 Friend / Guest；私聊「正在输入」默认覆盖含 Owner 的全部私聊
                       </span>
                     </div>
 
                     <div className="px-5 py-2 divide-y divide-[var(--border-hairline)]">
+                      {/* Native 1:1 typing indicator */}
+                      <div className="py-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-medium text-primary">
+                              私聊显示「对方正在输入…」
+                            </div>
+                            <div className="text-[12.5px] text-muted mt-0.5">
+                              收到 1v1 私聊消息后向微信下发原生输入状态（含 Owner），生成与多气泡间隔自动续期并在结束/静默时清除；群聊由微信协议限制自动跳过
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={hr.typingIndicatorEnabled !== false}
+                            onClick={() =>
+                              patchHr({
+                                typingIndicatorEnabled: hr.typingIndicatorEnabled === false,
+                              })
+                            }
+                            className={`w-10 h-[22px] rounded-full p-[3px] transition-colors shrink-0 ${
+                              hr.typingIndicatorEnabled !== false ? "bg-emerald-500" : "bg-surface-3"
+                            }`}
+                          >
+                            <span
+                              className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                                hr.typingIndicatorEnabled !== false
+                                  ? "translate-x-[18px]"
+                                  : "translate-x-0"
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      </div>
+
                       {/* Dynamic typing delay */}
                       <div className="py-3 space-y-2.5">
                         <div className="flex items-center justify-between gap-4">
