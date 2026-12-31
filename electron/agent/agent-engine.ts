@@ -564,6 +564,8 @@ export class AgentEngine {
   private readonly debounceBuffers = new Map<string, DebounceEntry>();
   private readonly latestThreadSeq = new Map<string, number>();
   private readonly suppressedPriorReply = new Set<string>();
+  private readonly suppressedIncomingItems = new Map<string, Array<{ ref: string; preview: string }>>();
+  private readonly recentIncomingRefs = new Map<string, Array<{ ref: string; ts: number }>>();
   private readonly chatMetaCache = new Map<string, string>();
   private readonly agentSentMessageIds = new Set<string>();
   private readonly inMemorySeenIds = new Set<string>();
@@ -1960,12 +1962,16 @@ export class AgentEngine {
     if (!cleaned || !threadId) return undefined;
 
     const pipeIdx = cleaned.indexOf("|");
-    const rawRef = (pipeIdx >= 0 ? cleaned.slice(0, pipeIdx) : cleaned).trim();
+    const rawRef = (pipeIdx >= 0 ? cleaned.slice(0, pipeIdx) : cleaned)
+      .trim()
+      .replace(/^\[+|\]+$/g, "")
+      .trim();
     const quoteText = pipeIdx >= 0 ? cleaned.slice(pipeIdx + 1).trim() : "";
     if (!rawRef) return undefined;
 
     const bucket = this.msgRefStore[threadId];
-    const normalizedShort = rawRef.replace(/^#/, "m").toLowerCase();
+    const stripped = rawRef.replace(/^#/, "").trim();
+    const normalizedShort = (/^\d+$/.test(stripped) ? `m${stripped}` : stripped).toLowerCase();
     if (bucket?.items?.length) {
       const hit = bucket.items.find(
         (it) =>
@@ -2068,9 +2074,10 @@ export class AgentEngine {
     const allowDelegate = Boolean(opts.allowDelegate) && !isSubagent;
     const threadIdForPerm = opts.threadId || "";
     const quoteReplyLines = [
-      "- **原生微信引用回复（多条消息或回溯前文时自然使用）**：",
-      "  - 每条收到的消息前都带有简短编号（如 `[m12]`）。当对方一次连发多条不同话题的消息，或你需要精准回溯/回复前面某一条具体消息时，可在该气泡开头写 `[[QUOTE:m12]]回复内容`（也可只引用其中某句话：`[[QUOTE:m12|原句片段]]回复内容`），配合 `|||` 分气泡逐条回应会非常自然清晰。",
-      "  - 注意：自然克制使用，普通单条顺着聊不要每句都引用，只在多条并列或回溯旧消息时使用。",
+      "- **原生微信引用回复（对方连发多条、多个话题或回溯前文时主动使用）**：",
+      "  - 每条收到的消息前都带有编号（如 `[m12]`）。当对方一次连发 2 条以上消息、问了多个问题、发了表情包/图片、或你需要精准回应前面某一条（而非最后一条）时，请像真人刷微信一样在对应气泡开头加上 `[[QUOTE:m12]]回复内容`，并用 `|||` 分气泡逐条回应，这样对方一眼就能看清你在回哪句。",
+      "  - 示例：`[[QUOTE:m12]]哈哈这个我真没编 ||| [[QUOTE:m15]]那肯定啊 秘密得让本人亲口说才算数`",
+      "  - 原则：只有单条简单顺着聊时才不用引用；一旦出现连发多条消息或跨条回应，**优先给需要指明对象的气泡加上 `[[QUOTE:m编号]]`**（无需加 `|原句`，直接 `[[QUOTE:m编号]]` 整条引用最稳妥）。",
     ];
     const ownerSubagentDelegationLines = allowDelegate
       ? [
@@ -2372,7 +2379,15 @@ export class AgentEngine {
         const rawVal = dir.body.trim();
 
         if (kind === "quote") {
-          const resolvedQuote = this.resolveQuoteDirective(threadId, rawVal);
+          let quoteRefSpec = rawVal;
+          let leakedBody = "";
+          // Recover gracefully if model accidentally wrote [[QUOTE:m12:回复内容]]
+          const inlineColon = /^(\[?#?m?\d+\]?|msg_[a-zA-Z0-9_-]{8,})[:：]\s*(.+)$/s.exec(rawVal);
+          if (inlineColon) {
+            quoteRefSpec = inlineColon[1];
+            leakedBody = inlineColon[2].trim();
+          }
+          const resolvedQuote = this.resolveQuoteDirective(threadId, quoteRefSpec);
           if (resolvedQuote && !segQuote) {
             segQuote = resolvedQuote;
           } else if (!resolvedQuote) {
@@ -2383,6 +2398,9 @@ export class AgentEngine {
               detail: rawVal.slice(0, 80),
               threadId,
             });
+          }
+          if (leakedBody) {
+            textPart += leakedBody;
           }
           continue;
         }
@@ -5821,7 +5839,7 @@ export class AgentEngine {
         throw new Error("发送中途微信 Hub 连接断开");
       }
 
-      let sendRes: { id?: string; state?: string };
+      let sendRes: { id?: string; state?: string } = {};
       let usedQuote = false;
       if (act.kind === "text") {
         if (act.quote) {
@@ -5829,14 +5847,37 @@ export class AgentEngine {
             sendRes = await client.sendText(accountId, threadId, act.text, idemKey, act.quote);
             usedQuote = true;
           } catch (quoteErr) {
-            this.emitActivity({
-              level: "warn",
-              category: "chat",
-              title: "引用回复失败，已自动降级普通发送",
-              detail: quoteErr instanceof Error ? quoteErr.message : String(quoteErr),
-              threadId,
-            });
-            sendRes = await client.sendText(accountId, threadId, act.text, `${idemKey}-plain`);
+            // If partial quoteText caused failure, retry whole-message quote before dropping quote
+            let wholeRetryOk = false;
+            if (act.quote.quoteText) {
+              try {
+                const wholeQuote: SendQuoteTarget = {
+                  ...(act.quote.messageId ? { messageId: act.quote.messageId } : {}),
+                  ...(act.quote.serverId ? { serverId: act.quote.serverId } : {}),
+                };
+                sendRes = await client.sendText(
+                  accountId,
+                  threadId,
+                  act.text,
+                  `${idemKey}-qfull`,
+                  wholeQuote
+                );
+                usedQuote = true;
+                wholeRetryOk = true;
+              } catch {
+                // Fall through to plain send below
+              }
+            }
+            if (!wholeRetryOk) {
+              this.emitActivity({
+                level: "warn",
+                category: "chat",
+                title: "引用回复失败，已自动降级普通发送",
+                detail: quoteErr instanceof Error ? quoteErr.message : String(quoteErr),
+                threadId,
+              });
+              sendRes = await client.sendText(accountId, threadId, act.text, `${idemKey}-plain`);
+            }
           }
         } else {
           sendRes = await client.sendText(accountId, threadId, act.text, idemKey);
@@ -6319,19 +6360,61 @@ export class AgentEngine {
     const peerLabel = lastItem.senderName || (await this.getChatLabel(threadId));
     const quoteText = items.map((it) => it.quoteText).filter(Boolean).slice(-1)[0] || null;
     const hadSuppressed = this.suppressedPriorReply.delete(threadId);
+    const suppressedItems = this.suppressedIncomingItems.get(threadId) || [];
+    if (suppressedItems.length > 0) {
+      this.suppressedIncomingItems.delete(threadId);
+    }
+
+    const batchRegistered: Array<{ ref: string; preview: string }> = [];
+    const currentLines = items
+      .map((it) => {
+        if (!it.content) return "";
+        const ref = this.registerMessageRef(threadId, it.messageId, it.serverId);
+        if (ref) {
+          batchRegistered.push({
+            ref,
+            preview: it.content.replace(/\s+/g, " ").trim().slice(0, 36),
+          });
+        }
+        return ref ? `[${ref}] ${it.content}` : it.content;
+      })
+      .filter(Boolean);
+
+    const nowTs = Date.now();
+    const recentBucket = (this.recentIncomingRefs.get(threadId) || []).filter(
+      (r) => nowTs - r.ts <= 90_000
+    );
+    for (const item of batchRegistered) {
+      if (!recentBucket.some((r) => r.ref === item.ref)) {
+        recentBucket.push({ ref: item.ref, ts: nowTs });
+      }
+    }
+    this.recentIncomingRefs.set(threadId, recentBucket.slice(-8));
+
+    const suppressedSummary =
+      suppressedItems.length > 0
+        ? `（前几条未发回复对应的消息：${suppressedItems.map((s) => `[${s.ref}] ${s.preview}`).join(" | ")}）`
+        : "";
     const suppressedHint = hadSuppressed
-      ? "[系统提示：你上一轮生成的文字回复因对方又连发了新消息而未发出，请结合上面和下面新发的消息一起自然回复]\n"
+      ? `[系统提示：你上一轮生成的文字回复因对方又连发了新消息而未发出，请结合上面和下面新发的消息一起自然回复${suppressedSummary}]\n`
       : "";
-    const combinedText =
-      suppressedHint +
-      items
-        .map((it) => {
-          if (!it.content) return "";
-          const ref = this.registerMessageRef(threadId, it.messageId, it.serverId);
-          return ref ? `[${ref}] ${it.content}` : it.content;
-        })
-        .filter(Boolean)
-        .join("\n");
+
+    const isGroupChat = threadId.endsWith("@chatroom");
+    const burstRefs = Array.from(
+      new Set([
+        ...suppressedItems.map((s) => s.ref),
+        ...batchRegistered.map((b) => b.ref),
+        ...recentBucket.map((r) => r.ref),
+      ])
+    ).slice(-6);
+    const shouldNudgeQuote =
+      items.length >= 2 || hadSuppressed || isGroupChat || recentBucket.length >= 2;
+    const quoteNudge =
+      shouldNudgeQuote && burstRefs.length >= 2
+        ? `\n[引用提示：对方刚连发了多条消息（${burstRefs.join("/")}），回复其中较早某条或分别回应不同点时，请自然在该气泡开头用 [[QUOTE:m编号]]回复内容 精准引用，让对方一眼看清你在回哪条；纯顺着最后一条聊的气泡不用引用]`
+        : "";
+
+    const combinedText = suppressedHint + currentLines.join("\n") + quoteNudge;
     const imagePaths = items.flatMap((it) => it.imagePaths || []);
 
     this.emitActivity({
@@ -6479,6 +6562,10 @@ export class AgentEngine {
     const hasMediaAction = actions.some((a) => a.kind !== "text");
     if (!hasMediaAction && (this.latestThreadSeq.get(threadId) || 0) > batchMaxSeq) {
       this.suppressedPriorReply.add(threadId);
+      const carried = [...suppressedItems, ...batchRegistered].slice(-8);
+      if (carried.length > 0) {
+        this.suppressedIncomingItems.set(threadId, carried);
+      }
       this.emitActivity({
         level: "info",
         category: "chat",

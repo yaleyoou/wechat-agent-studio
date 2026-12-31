@@ -595,3 +595,72 @@ test("MemoManager: drag-and-drop reorderMemos persists custom order across reloa
     engine.shutdownLocalServices();
   }
 });
+
+test("Quote replies: parses bracket/digit/colon variants, retries whole-message quote, and nudges on multi-message bursts", async () => {
+  const dir = makeTempDir("quote-burst");
+  const sentQuotes = [];
+  const capturedPrompts = [];
+  let failPartialOnce = true;
+
+  const stubClient = {
+    getChat: async () => ({ id: "wxid_alice", displayName: "板栗饼" }),
+    listMessages: async () => [],
+    sendText: async (_acc, _tid, text, _idem, quote) => {
+      if (quote?.quoteText && failPartialOnce) {
+        failPartialOnce = false;
+        throw new Error("quote_text_not_found");
+      }
+      sentQuotes.push({ text, quote: quote || null });
+      return { id: `out-${sentQuotes.length}` };
+    },
+    markRead: async () => {},
+  };
+
+  const engine = new AgentEngine({
+    hubManager: {
+      ...makeStubHub(),
+      getClient: () => stubClient,
+    },
+    providerManager: makeStubProviderManager(async (_h, _ids, req) => {
+      capturedPrompts.push(req.prompt);
+      return {
+        reply:
+          "[[QUOTE:[m1]]]没事哈哈 ||| [[QUOTE:2|不精准片段]]这事不编了 ||| [[QUOTE:m3:秘密得本人亲口说]]",
+        sessionId: "sess-q1",
+        elapsedMs: 5,
+        harness: "codex",
+      };
+    }),
+    imageGenService: { ensureToolScript: async () => "" },
+    storeDir: dir,
+    workspaceDir: path.join(dir, "workspace"),
+    getConfig: () => makeBaseConfig({ debounceMs: 0, replyDelayMs: [0, 0], bubbleDelayMs: [0, 0] }),
+  });
+
+  try {
+    engine["running"] = true;
+    // Directly invoke processBatch with a 3-message burst
+    await engine["processBatch"]("wxid_alice", [
+      { seq: 1, messageId: "msg_001", serverId: "srv_001", isActionable: true, isSelfTrigger: false, content: "没事呀", imagePaths: [], senderName: "板栗饼", quoteText: null },
+      { seq: 2, messageId: "msg_002", serverId: "srv_002", isActionable: true, isSelfTrigger: false, content: "别编了", imagePaths: [], senderName: "板栗饼", quoteText: null },
+      { seq: 3, messageId: "msg_003", serverId: "srv_003", isActionable: true, isSelfTrigger: false, content: "知道也不会告诉我", imagePaths: [], senderName: "板栗饼", quoteText: null },
+    ]);
+
+    // 1) Multi-message burst MUST inject the contextual quote nudge listing m1/m2/m3
+    assert.ok(
+      capturedPrompts[0]?.includes("[引用提示：") && capturedPrompts[0]?.includes("m1/m2/m3"),
+      "Multi-message burst should inject contextual [[QUOTE:m编号]] reminder"
+    );
+
+    // 2) All 3 bubbles resolved their quote refs ([m1], digit 2, colon m3:text) AND partial quote retried whole-message quote!
+    assert.equal(sentQuotes.length, 3);
+    assert.equal(sentQuotes[0].quote?.messageId, "msg_001");
+    assert.equal(sentQuotes[0].text, "没事哈哈");
+    assert.equal(sentQuotes[1].quote?.messageId, "msg_002");
+    assert.equal(sentQuotes[1].quote?.quoteText, undefined, "Failed partial quoteText must retry whole-message quote");
+    assert.equal(sentQuotes[2].quote?.messageId, "msg_003");
+    assert.equal(sentQuotes[2].text, "秘密得本人亲口说");
+  } finally {
+    engine.shutdownLocalServices();
+  }
+});
