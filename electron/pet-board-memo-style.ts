@@ -185,7 +185,12 @@ export const memoStyle = `
     height: var(--memo-row-height);
     padding: 0 4px 0 0;
     border-radius: 6px;
+    transition: opacity 120ms ease, background 120ms ease;
   }
+  #memoList .memo-row[draggable="true"] { cursor: grab; }
+  #memoList .memo-row.dragging { opacity: .38; cursor: grabbing; }
+  #memoList .memo-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+  #memoList .memo-row.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
   #memoList .memo-row:is(:hover, :focus-within) { background: var(--memo-hover); }
   #memoList .memo-row .check {
     position: relative;

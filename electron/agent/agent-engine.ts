@@ -8382,6 +8382,10 @@ export class AgentEngine {
     return this.memoManager.deleteMemo(id);
   }
 
+  reorderMemos(orderedIds: string[]): MemoNote[] {
+    return this.memoManager.reorderMemos(orderedIds);
+  }
+
   listAssistantSessions(): AssistantTopicSession[] {
     return this.assistantSessions.listSessions();
   }

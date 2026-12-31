@@ -981,6 +981,8 @@ export interface MemoNote {
   remindAt?: number | null;
   remindedAt?: number | null;
   repeat?: MemoRepeat;
+  /** Explicit user-chosen display order from drag-and-drop reordering */
+  sortOrder?: number;
   source: "manual" | "assistant" | "pet";
   workStatus?: WorkItemStatus;
   linkedSubagentId?: string | null;
@@ -1387,6 +1389,7 @@ export interface StudioApi {
   toggleMemoDone: (id: string, done?: boolean) => Promise<MemoNote | null>;
   snoozeMemo: (id: string, minutes: number) => Promise<MemoNote | null>;
   deleteMemo: (id: string) => Promise<{ ok: boolean }>;
+  reorderMemos: (orderedIds: string[]) => Promise<MemoNote[]>;
   dispatchMemoAsTask: (
     memoId: string,
     opts?: { repoPath?: string; useWorktree?: boolean }

@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("petBoardBridge", {
   snoozeMemo: (id: string, minutes: number) =>
     ipcRenderer.invoke("studio-pet-board:snoozeMemo", id, minutes),
   deleteMemo: (id: string) => ipcRenderer.invoke("studio-pet-board:deleteMemo", id),
+  reorderMemos: (orderedIds: string[]) =>
+    ipcRenderer.invoke("studio-pet-board:reorderMemos", orderedIds),
   setFocusTimer: (minutes: number, label?: string) =>
     ipcRenderer.invoke("studio-pet-board:setFocusTimer", minutes, label),
   pauseFocusTimer: () => ipcRenderer.invoke("studio-pet-board:pauseFocusTimer"),

@@ -2686,6 +2686,10 @@ function registerIpcHandlers(): void {
     return { ok: agentEngine.deleteMemo(id) };
   });
 
+  ipcMain.handle("studio:reorderMemos", async (_e, orderedIds: string[]) => {
+    return agentEngine.reorderMemos(orderedIds);
+  });
+
   ipcMain.handle(
     "studio:dispatchMemoAsTask",
     async (_e, memoId: string, opts?: { repoPath?: string; useWorktree?: boolean }) => {
@@ -3675,6 +3679,7 @@ async function bootstrapServices(): Promise<void> {
     onToggleMemoDone: (id, done) => agentEngine.toggleMemoDone(id, done),
     onSnoozeMemo: (id, minutes) => agentEngine.snoozeMemo(id, minutes),
     onDeleteMemo: (id) => agentEngine.deleteMemo(id),
+    onReorderMemos: (orderedIds) => agentEngine.reorderMemos(orderedIds),
     onSetFocusTimer: async (minutes, label) => {
       if (!desktopPet) return { ok: false, active: false };
       return desktopPet.setFocusTimer(minutes, label);

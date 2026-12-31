@@ -267,6 +267,9 @@ export class MemoManager {
               remindedAt:
                 typeof m.remindedAt === "number" && Number.isFinite(m.remindedAt) ? m.remindedAt : null,
               repeat: normalizeMemoRepeat(m.repeat),
+              ...(typeof m.sortOrder === "number" && Number.isFinite(m.sortOrder)
+                ? { sortOrder: m.sortOrder }
+                : {}),
               source: m.source === "assistant" || m.source === "pet" ? m.source : "manual",
               ...(workStatus ? { workStatus } : {}),
               ...(typeof m.linkedSubagentId === "string" && m.linkedSubagentId.trim()
@@ -363,6 +366,14 @@ export class MemoManager {
     return [...this.memos].sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
       if (!a.done) {
+        const aHasOrder = typeof a.sortOrder === "number" && Number.isFinite(a.sortOrder);
+        const bHasOrder = typeof b.sortOrder === "number" && Number.isFinite(b.sortOrder);
+        if (aHasOrder && bHasOrder && a.sortOrder !== b.sortOrder) {
+          return a.sortOrder! - b.sortOrder!;
+        }
+        if (aHasOrder !== bHasOrder) {
+          return aHasOrder ? -1 : 1;
+        }
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         const aRem = a.remindAt ?? Number.MAX_SAFE_INTEGER;
         const bRem = b.remindAt ?? Number.MAX_SAFE_INTEGER;
@@ -371,6 +382,55 @@ export class MemoManager {
       }
       return (b.doneAt || b.updatedAt) - (a.doneAt || a.updatedAt);
     });
+  }
+
+  private getMinPendingSortOrder(): number | null {
+    let min: number | null = null;
+    for (const m of this.memos) {
+      if (m.done) continue;
+      if (typeof m.sortOrder === "number" && Number.isFinite(m.sortOrder)) {
+        min = min === null ? m.sortOrder : Math.min(min, m.sortOrder);
+      }
+    }
+    return min;
+  }
+
+  reorderMemos(orderedIds: string[]): MemoNote[] {
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      return this.listMemos();
+    }
+    const currentPending = this.listMemos().filter((m) => !m.done);
+    const byId = new Map<string, MemoNote>();
+    for (const m of this.memos) {
+      if (!m.done) byId.set(m.id, m);
+    }
+
+    const seen = new Set<string>();
+    const nextOrder: MemoNote[] = [];
+    for (const rawId of orderedIds) {
+      const id = String(rawId || "").trim();
+      if (!id || seen.has(id)) continue;
+      const item = byId.get(id);
+      if (item) {
+        seen.add(id);
+        nextOrder.push(item);
+      }
+    }
+    for (const item of currentPending) {
+      if (!seen.has(item.id)) {
+        const ref = byId.get(item.id);
+        if (ref) {
+          seen.add(item.id);
+          nextOrder.push(ref);
+        }
+      }
+    }
+
+    nextOrder.forEach((memo, idx) => {
+      memo.sortOrder = idx * 100;
+    });
+    this.persistAndNotify();
+    return this.listMemos();
   }
 
   getMemo(id: string): MemoNote | null {
@@ -406,7 +466,16 @@ export class MemoManager {
           if (input.done) existing.workStatus = "done";
           else if (existing.workStatus === "done") existing.workStatus = "planned";
         }
-        if (typeof input.pinned === "boolean") existing.pinned = input.pinned;
+        if (typeof input.pinned === "boolean") {
+          const newlyPinned = input.pinned && !existing.pinned;
+          existing.pinned = input.pinned;
+          if (newlyPinned) {
+            const minOrder = this.getMinPendingSortOrder();
+            if (minOrder !== null) {
+              existing.sortOrder = minOrder - 100;
+            }
+          }
+        }
         if (input.color !== undefined) existing.color = normalizeMemoColor(input.color);
         if (input.remindAt !== undefined) {
           existing.remindAt = remindAt;
@@ -446,6 +515,7 @@ export class MemoManager {
     }
 
     const cleanEmoji = normalizeMemoEmoji(input.emoji);
+    const minOrder = this.getMinPendingSortOrder();
     const ws = normalizeWorkStatus(input.workStatus);
     const deps = normalizeDependsOn(input.dependsOn);
     const ny = normalizeNeedsYou(input.needsYou);
@@ -461,6 +531,7 @@ export class MemoManager {
       remindAt,
       remindedAt: null,
       repeat: normalizeMemoRepeat(input.repeat),
+      ...(minOrder !== null && !input.done ? { sortOrder: minOrder - 100 } : {}),
       source: input.source || "manual",
       ...(ws ? { workStatus: ws } : input.done ? { workStatus: "done" } : {}),
       ...(input.linkedSubagentId ? { linkedSubagentId: input.linkedSubagentId } : {}),

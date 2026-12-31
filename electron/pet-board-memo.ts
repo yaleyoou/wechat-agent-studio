@@ -732,6 +732,107 @@ export const memoScript = String.raw`
         }
       });
 
+      // Drag-and-drop reordering for pending memos (synced instantaneously with main workbench)
+      let draggingId = null;
+      let dropTargetRow = null;
+      let dropPosition = "before";
+
+      function clearDragVisuals() {
+        if (dropTargetRow) {
+          dropTargetRow.classList.remove("drop-before", "drop-after");
+          dropTargetRow = null;
+        }
+        list.querySelectorAll(".memo-row.dragging").forEach((el) => el.classList.remove("dragging"));
+      }
+
+      list.addEventListener("dragstart", (event) => {
+        if (showDoneMemos) {
+          event.preventDefault();
+          return;
+        }
+        const row = event.target.closest(".memo-row");
+        if (!row || row.classList.contains("done")) {
+          event.preventDefault();
+          return;
+        }
+        hideTip();
+        draggingId = row.dataset.memoId || null;
+        if (!draggingId) return;
+        row.classList.add("dragging");
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          try {
+            event.dataTransfer.setData("text/plain", draggingId);
+          } catch {}
+        }
+      });
+
+      list.addEventListener("dragover", (event) => {
+        if (!draggingId || showDoneMemos) return;
+        const row = event.target.closest(".memo-row");
+        if (!row || row.classList.contains("done")) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        if (row.dataset.memoId === draggingId) {
+          if (dropTargetRow) {
+            dropTargetRow.classList.remove("drop-before", "drop-after");
+            dropTargetRow = null;
+          }
+          return;
+        }
+        const rect = row.getBoundingClientRect();
+        const nextPos = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+        if (dropTargetRow !== row || dropPosition !== nextPos) {
+          if (dropTargetRow) dropTargetRow.classList.remove("drop-before", "drop-after");
+          dropTargetRow = row;
+          dropPosition = nextPos;
+          row.classList.add(nextPos === "before" ? "drop-before" : "drop-after");
+        }
+      });
+
+      list.addEventListener("dragleave", (event) => {
+        if (!list.contains(event.relatedTarget) && dropTargetRow) {
+          dropTargetRow.classList.remove("drop-before", "drop-after");
+          dropTargetRow = null;
+        }
+      });
+
+      list.addEventListener("drop", (event) => {
+        if (!draggingId || showDoneMemos) return;
+        event.preventDefault();
+        const targetRow = dropTargetRow || event.target.closest(".memo-row");
+        const sourceId = draggingId;
+        const pos = dropPosition;
+        draggingId = null;
+        clearDragVisuals();
+        if (!targetRow || targetRow.classList.contains("done")) return;
+        const targetId = targetRow.dataset.memoId;
+        if (!targetId || targetId === sourceId) return;
+
+        const currentIds = Array.from(list.querySelectorAll(".memo-row:not(.done)"))
+          .map((el) => el.dataset.memoId)
+          .filter(Boolean);
+        const fromIdx = currentIds.indexOf(sourceId);
+        if (fromIdx < 0) return;
+        currentIds.splice(fromIdx, 1);
+        let toIdx = currentIds.indexOf(targetId);
+        if (toIdx < 0) return;
+        if (pos === "after") toIdx += 1;
+        currentIds.splice(toIdx, 0, sourceId);
+
+        // Optimistically reorder DOM nodes immediately for zero-flicker feel
+        const draggedNode = rows.get(sourceId)?.node;
+        if (draggedNode) {
+          list.insertBefore(draggedNode, pos === "before" ? targetRow : targetRow.nextSibling);
+        }
+        void bridge.reorderMemos?.(currentIds);
+      });
+
+      list.addEventListener("dragend", () => {
+        draggingId = null;
+        clearDragVisuals();
+      });
+
       archive.onclick = () => {
         showDoneMemos = !showDoneMemos;
         renderMemos();
@@ -740,6 +841,7 @@ export const memoScript = String.raw`
 
       function paintRow(row, memo, day, timing) {
         row.dataset.memoId = memo.id;
+        row.draggable = !memo.done;
         row.classList.toggle("done", !!memo.done);
         const check = row.querySelector(".check");
         check.classList.toggle("checked", !!memo.done);

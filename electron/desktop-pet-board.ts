@@ -1341,6 +1341,7 @@ export class PetBoardManager {
   private readonly onToggleMemoDone: (id: string, done?: boolean) => Promise<unknown> | unknown;
   private readonly onSnoozeMemo: (id: string, minutes: number) => Promise<unknown> | unknown;
   private readonly onDeleteMemo: (id: string) => Promise<unknown> | unknown;
+  private readonly onReorderMemos?: (orderedIds: string[]) => Promise<unknown> | unknown;
   private readonly onSetFocusTimer: (minutes: number, label?: string) => Promise<unknown> | unknown;
   private readonly onPauseFocusTimer?: () => Promise<unknown> | unknown;
   private readonly onExtendFocusTimer?: (deltaMinutes: number) => Promise<unknown> | unknown;
@@ -1357,6 +1358,7 @@ export class PetBoardManager {
     onToggleMemoDone: (id: string, done?: boolean) => Promise<unknown> | unknown;
     onSnoozeMemo: (id: string, minutes: number) => Promise<unknown> | unknown;
     onDeleteMemo: (id: string) => Promise<unknown> | unknown;
+    onReorderMemos?: (orderedIds: string[]) => Promise<unknown> | unknown;
     onSetFocusTimer: (minutes: number, label?: string) => Promise<unknown> | unknown;
     onPauseFocusTimer?: () => Promise<unknown> | unknown;
     onExtendFocusTimer?: (deltaMinutes: number) => Promise<unknown> | unknown;
@@ -1372,6 +1374,7 @@ export class PetBoardManager {
     this.onToggleMemoDone = opts.onToggleMemoDone;
     this.onSnoozeMemo = opts.onSnoozeMemo;
     this.onDeleteMemo = opts.onDeleteMemo;
+    this.onReorderMemos = opts.onReorderMemos;
     this.onSetFocusTimer = opts.onSetFocusTimer;
     this.onPauseFocusTimer = opts.onPauseFocusTimer;
     this.onExtendFocusTimer = opts.onExtendFocusTimer;
@@ -1430,6 +1433,11 @@ export class PetBoardManager {
     });
     ipcMain.handle("studio-pet-board:deleteMemo", async (_e, id: string) => {
       const res = await this.onDeleteMemo?.(id);
+      this.pushSync();
+      return res;
+    });
+    ipcMain.handle("studio-pet-board:reorderMemos", async (_e, orderedIds: string[]) => {
+      const res = await this.onReorderMemos?.(Array.isArray(orderedIds) ? orderedIds : []);
       this.pushSync();
       return res;
     });
@@ -1901,6 +1909,7 @@ export class PetBoardManager {
     ipcMain.removeHandler("studio-pet-board:toggleMemoDone");
     ipcMain.removeHandler("studio-pet-board:snoozeMemo");
     ipcMain.removeHandler("studio-pet-board:deleteMemo");
+    ipcMain.removeHandler("studio-pet-board:reorderMemos");
     ipcMain.removeHandler("studio-pet-board:setFocusTimer");
     ipcMain.removeHandler("studio-pet-board:pauseFocusTimer");
     ipcMain.removeHandler("studio-pet-board:extendFocusTimer");

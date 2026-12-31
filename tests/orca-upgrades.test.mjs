@@ -547,3 +547,51 @@ test("Module 4: Read-only runLookAround surfaces overdue timed reminders (never 
     engine.shutdownLocalServices();
   }
 });
+
+test("MemoManager: drag-and-drop reorderMemos persists custom order across reloads", async () => {
+  const dir = makeTempDir("memo-reorder");
+  const engine = new AgentEngine({
+    hubManager: makeStubHub(),
+    providerManager: makeStubProviderManager(async () => ({
+      reply: "",
+      sessionId: null,
+      elapsedMs: 1,
+      harness: "codex",
+    })),
+    imageGenService: { ensureToolScript: async () => "" },
+    storeDir: dir,
+    workspaceDir: path.join(dir, "workspace"),
+    getConfig: () => makeBaseConfig(),
+  });
+
+  try {
+    const a = engine.upsertMemo({ title: "A 喝水", pinned: true });
+    const b = engine.upsertMemo({ title: "B 取快递" });
+    const c = engine.upsertMemo({ title: "C 晚上看书" });
+
+    // Reorder so C is first, then B, then A (even though A was pinned!)
+    const reordered = engine.reorderMemos([c.id, b.id, a.id]);
+    assert.deepEqual(
+      reordered.map((m) => m.id),
+      [c.id, b.id, a.id]
+    );
+
+    // Wait briefly for atomic JSON save, then reload from disk
+    await new Promise((r) => setTimeout(r, 80));
+    engine.memoManager.reload();
+    assert.deepEqual(
+      engine.listMemos().map((m) => m.id),
+      [c.id, b.id, a.id],
+      "Custom drag order must persist after reload"
+    );
+
+    // Adding a new memo places it cleanly at the top without scrambling existing manual order
+    const d = engine.upsertMemo({ title: "D 新提醒" });
+    assert.deepEqual(
+      engine.listMemos().map((m) => m.id),
+      [d.id, c.id, b.id, a.id]
+    );
+  } finally {
+    engine.shutdownLocalServices();
+  }
+});

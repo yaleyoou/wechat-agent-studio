@@ -240,6 +240,7 @@ const api: StudioApi = {
   snoozeMemo: (id: string, minutes: number) =>
     ipcRenderer.invoke("studio:snoozeMemo", id, minutes),
   deleteMemo: (id: string) => ipcRenderer.invoke("studio:deleteMemo", id),
+  reorderMemos: (orderedIds: string[]) => ipcRenderer.invoke("studio:reorderMemos", orderedIds),
   dispatchMemoAsTask: (memoId: string, opts?: { repoPath?: string; useWorktree?: boolean }) =>
     ipcRenderer.invoke("studio:dispatchMemoAsTask", memoId, opts),
   answerNeedsYou: (memoId: string, answer: string) =>

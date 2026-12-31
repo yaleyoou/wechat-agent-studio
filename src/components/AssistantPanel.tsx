@@ -13,6 +13,7 @@ import {
   FileText,
   FolderOpen,
   GitFork,
+  GripVertical,
   HelpCircle,
   Image as ImageIcon,
   Loader2,
@@ -940,6 +941,13 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const [memoShowNotes, setMemoShowNotes] = useState(false);
   const [savingMemo, setSavingMemo] = useState(false);
 
+  // Drag-and-drop reorder state for pending memos
+  const [draggingMemoId, setDraggingMemoId] = useState<string | null>(null);
+  const [memoDropTarget, setMemoDropTarget] = useState<{
+    id: string;
+    position: "before" | "after";
+  } | null>(null);
+
   // Inline memo detail editor state
   const [editingMemoId, setEditingMemoId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -1496,6 +1504,22 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
 
   const pendingMemos = useMemo(() => memos.filter((m) => !m.done), [memos]);
   const doneMemos = useMemo(() => memos.filter((m) => m.done), [memos]);
+
+  const handleDropMemo = useCallback(
+    async (sourceId: string, targetId: string, position: "before" | "after") => {
+      if (!sourceId || !targetId || sourceId === targetId) return;
+      const ids = pendingMemos.map((m) => m.id);
+      const fromIdx = ids.indexOf(sourceId);
+      if (fromIdx < 0) return;
+      ids.splice(fromIdx, 1);
+      let toIdx = ids.indexOf(targetId);
+      if (toIdx < 0) return;
+      if (position === "after") toIdx += 1;
+      ids.splice(toIdx, 0, sourceId);
+      await window.studio?.reorderMemos?.(ids);
+    },
+    [pendingMemos],
+  );
   const activeSchedules = useMemo(
     () => scheduledTasks.filter((t) => t.enabled && t.status === "active"),
     [scheduledTasks],
@@ -3117,11 +3141,74 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     );
                   }
 
+                  const isDragging = draggingMemoId === m.id;
+                  const dropPos =
+                    memoDropTarget && memoDropTarget.id === m.id && draggingMemoId !== m.id
+                      ? memoDropTarget.position
+                      : null;
+
                   return (
                     <div
                       key={m.id}
-                      className="group px-2.5 py-2 rounded-xl hover:bg-[var(--bg-hover)] transition-colors flex items-start gap-2.5"
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggingMemoId(m.id);
+                        e.dataTransfer.effectAllowed = "move";
+                        try {
+                          e.dataTransfer.setData("text/plain", m.id);
+                        } catch {
+                          // ignore restricted dataTransfer
+                        }
+                      }}
+                      onDragOver={(e) => {
+                        if (!draggingMemoId) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (draggingMemoId === m.id) {
+                          if (memoDropTarget) setMemoDropTarget(null);
+                          return;
+                        }
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position: "before" | "after" =
+                          e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                        if (
+                          !memoDropTarget ||
+                          memoDropTarget.id !== m.id ||
+                          memoDropTarget.position !== position
+                        ) {
+                          setMemoDropTarget({ id: m.id, position });
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const sourceId = draggingMemoId;
+                        const pos = memoDropTarget?.id === m.id ? memoDropTarget.position : "before";
+                        setDraggingMemoId(null);
+                        setMemoDropTarget(null);
+                        if (sourceId && sourceId !== m.id) {
+                          void handleDropMemo(sourceId, m.id, pos);
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDraggingMemoId(null);
+                        setMemoDropTarget(null);
+                      }}
+                      className={`group relative px-2.5 py-2 rounded-xl hover:bg-[var(--bg-hover)] transition-colors flex items-start gap-2 cursor-grab active:cursor-grabbing ${
+                        isDragging ? "opacity-40" : ""
+                      } ${
+                        dropPos === "before"
+                          ? "shadow-[inset_0_2px_0_0_var(--accent)]"
+                          : dropPos === "after"
+                            ? "shadow-[inset_0_-2px_0_0_var(--accent)]"
+                            : ""
+                      }`}
                     >
+                      <span
+                        className="mt-[3px] -ml-1 text-faint/0 group-hover:text-faint/70 transition-colors shrink-0 select-none"
+                        title="拖动调整顺序"
+                      >
+                        <GripVertical className="w-3 h-3" />
+                      </span>
                       <button
                         type="button"
                         onClick={() => void window.studio?.toggleMemoDone?.(m.id, true)}
