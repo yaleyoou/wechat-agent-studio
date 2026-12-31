@@ -3487,16 +3487,14 @@ async function bootstrapServices(): Promise<void> {
         });
       }
     },
-    onNeedsYou: ({ memo }) => {
+    onNeedsYou: ({ title, question }) => {
       const cfg = store.getAgentConfig();
       if (cfg.notificationSound !== false) {
         playNotificationSound({ force: true });
       }
-      syncPetMemoBadges();
-      petBoard?.pushSync();
       void desktopPet?.notifyReminder({
-        title: `等你拍板：${memo.title}`,
-        content: memo.needsYou?.question || "后台任务暂停等待你的决定",
+        title: `等你拍板：${title}`,
+        content: question || "后台任务暂停等待你的决定",
         threadId: ASSISTANT_THREAD_ID,
         mode: "subagent",
       });

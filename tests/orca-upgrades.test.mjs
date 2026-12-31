@@ -228,7 +228,7 @@ test("Module 1: Global & Thread Memory Audit History + 1-click Undo + Secret Red
 // Module 2: Work-Items, Needs-you Decision Gate, Worktree & Subagent Follow-up
 // =========================================================================
 
-test("Module 2: Work-Item dependsOn gate + [[ASK_OWNER]] Needs-you pause/resume + Follow-up reuses sessionId", async () => {
+test("Module 2: Subagent [[ASK_OWNER]] Needs-you pause/resume & Follow-up reuse sessionId without touching Memos", async () => {
   const dir = makeTempDir("m2-work");
   const calls = [];
   let needsYouNotified = null;
@@ -237,13 +237,21 @@ test("Module 2: Work-Item dependsOn gate + [[ASK_OWNER]] Needs-you pause/resume 
     calls.push({ sessionId: req.sessionId, prompt: req.prompt, workspaceDir: req.workspaceDir });
     if (calls.length === 1) {
       return {
+        reply: "[[DELEGATE:重构调度框架并清理旧逻辑]] 好的，已在后台启动处理。",
+        sessionId: "sess-main-001",
+        elapsedMs: 5,
+        harness: "codex",
+      };
+    }
+    if (calls.length === 2) {
+      return {
         reply: "[[ASK_OWNER(options=保留兼容层|直接重构):模块耦合较深，请问要保留旧接口还是直接重构？]]",
         sessionId: "sess-sub-001",
         elapsedMs: 12,
         harness: "codex",
       };
     }
-    if (calls.length === 2) {
+    if (calls.length === 3) {
       return {
         reply: "已按「直接重构」完成核心重构并通过检查。",
         sessionId: "sess-sub-001",
@@ -272,52 +280,39 @@ test("Module 2: Work-Item dependsOn gate + [[ASK_OWNER]] Needs-you pause/resume 
   });
 
   try {
-    // 1) dependsOn gate blocks dispatch when prereq memo is incomplete
-    const depMemo = engine.upsertMemo({ title: "前置调研", content: "先看源码" });
-    const mainMemo = engine.upsertMemo({
-      title: "重构调度框架",
-      content: "清理旧逻辑",
-      dependsOn: [depMemo.id],
-    });
-    const blocked = await engine.dispatchMemoAsTask(mainMemo.id);
-    assert.equal(blocked.ok, false);
-    assert.ok(blocked.error?.includes("前置调研"));
-    assert.equal(engine.memoManager.getMemo(mainMemo.id)?.workStatus, "waiting");
+    // 1) Personal Assistant delegates a background Subagent -> hits [[ASK_OWNER]]
+    const sent = await engine.sendAssistantMessage({ text: "帮我在后台重构调度框架" });
+    assert.equal(sent.ok, true);
 
-    // Complete dependency, now dispatch succeeds
-    engine.toggleMemoDone(depMemo.id, true);
-    const started = await engine.dispatchMemoAsTask(mainMemo.id);
-    assert.equal(started.ok, true);
-    assert.ok(started.subId);
-
-    // Wait briefly for async Subagent turn 1 -> Needs-you pause
     for (let i = 0; i < 40 && !needsYouNotified; i++) {
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.ok(needsYouNotified, "onNeedsYou should fire when Subagent outputs [[ASK_OWNER]]");
-    const pausedMemo = engine.memoManager.getMemo(mainMemo.id);
-    assert.equal(pausedMemo?.workStatus, "needs_you");
-    assert.deepEqual(pausedMemo?.needsYou?.options, ["保留兼容层", "直接重构"]);
+    assert.equal(engine.listMemos().length, 0, "Subagent Needs-you must NEVER create or pollute Memos");
 
-    // 2) Answer Needs-you -> resumes exact sessionId "sess-sub-001" and finishes memo
-    const resumed = await engine.answerNeedsYou(mainMemo.id, "直接重构");
+    const pausedSub = engine.getRuntimeState().recentSubagents?.find((s) => s.id === needsYouNotified.subId);
+    assert.equal(pausedSub?.status, "needs_you");
+    assert.deepEqual(pausedSub?.needsYou?.options, ["保留兼容层", "直接重构"]);
+
+    // 2) Answer Needs-you via subId -> resumes exact sessionId "sess-sub-001"
+    const resumed = await engine.answerNeedsYou(needsYouNotified.subId, "直接重构");
     assert.equal(resumed.ok, true);
-    for (let i = 0; i < 40 && !engine.memoManager.getMemo(mainMemo.id)?.done; i++) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.equal(calls.length, 2);
-    assert.equal(calls[1].sessionId, "sess-sub-001", "Needs-you resume MUST reuse saved sessionId");
-    assert.equal(engine.memoManager.getMemo(mainMemo.id)?.done, true);
-    assert.equal(engine.memoManager.getMemo(mainMemo.id)?.workStatus, "done");
-
-    // 3) Follow-up on completed Subagent reuses saved sessionId
-    const follow = await engine.followUpSubagent(started.subId, "顺便补个单元测试");
-    assert.equal(follow.ok, true);
     for (let i = 0; i < 40 && calls.length < 3; i++) {
       await new Promise((r) => setTimeout(r, 25));
     }
+    await new Promise((r) => setTimeout(r, 50));
     assert.equal(calls.length, 3);
-    assert.equal(calls[2].sessionId, "sess-sub-001", "Follow-up MUST reuse saved sessionId");
+    assert.equal(calls[2].sessionId, "sess-sub-001", "Needs-you resume MUST reuse saved sessionId");
+
+    // 3) Follow-up on completed Subagent reuses saved sessionId
+    const follow = await engine.followUpSubagent(needsYouNotified.subId, "顺便补个单元测试");
+    assert.equal(follow.ok, true);
+    for (let i = 0; i < 40 && calls.length < 4; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3].sessionId, "sess-sub-001", "Follow-up MUST reuse saved sessionId");
+    assert.equal(engine.listMemos().length, 0, "Memos remain 100% untouched by Subagents");
   } finally {
     engine.shutdownLocalServices();
   }
@@ -514,7 +509,7 @@ test("Module 4: ProviderManager auto-fallback switches provider on 429 when opte
   assert.ok(fallbackInfo);
 });
 
-test("Module 4: Read-only runLookAround surfaces Needs-you & overdue memos and respects dismissal", async () => {
+test("Module 4: Read-only runLookAround surfaces overdue timed reminders (never unscheduled pinned memos) and respects dismissal", async () => {
   const dir = makeTempDir("m4-look");
   const engine = new AgentEngine({
     hubManager: makeStubHub(),
@@ -532,19 +527,19 @@ test("Module 4: Read-only runLookAround surfaces Needs-you & overdue memos and r
 
   try {
     const overdue = engine.upsertMemo({
-      title: "提交实验脚本",
-      content: "检查超参配置",
+      title: "记得喝水",
+      content: "多喝温水",
       remindAt: Date.now() - 10 * 60_000,
     });
-    const pinned = engine.upsertMemo({
-      title: "MegaAttn 01 调研",
-      content: "看 PR #144",
+    const pinnedNote = engine.upsertMemo({
+      title: "纯置顶便签",
+      content: "不用推进",
       pinned: true,
     });
 
     const list = await engine.runLookAround();
-    assert.ok(list.some((s) => s.targetId === overdue.id && s.severity === "high"));
-    assert.ok(list.some((s) => s.targetId === pinned.id));
+    assert.ok(list.some((s) => s.targetId === overdue.id));
+    assert.ok(!list.some((s) => s.targetId === pinnedNote.id), "Plain pinned sticky notes must NOT trigger push/advance prompts");
 
     const afterDismiss = engine.dismissLookAroundSuggestion(`la-memo-${overdue.id}`);
     assert.ok(!afterDismiss.some((s) => s.targetId === overdue.id));

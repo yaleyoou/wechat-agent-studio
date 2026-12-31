@@ -134,7 +134,7 @@ export interface AgentEngineOptions {
   onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
   onMemoDue?: (memo: MemoNote) => void;
-  onNeedsYou?: (info: { memo: MemoNote; subId: string; threadId: string }) => void;
+  onNeedsYou?: (info: { title: string; question: string; subId: string; threadId: string }) => void;
   onAssistantBackgroundReply?: (message: AssistantMessage) => void;
   getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
 }
@@ -528,7 +528,12 @@ export class AgentEngine {
   private readonly onTaskTriggered?: (info: { task: ScheduledTask; summary: string }) => void;
   private readonly onPetTimerCommand?: (info: { minutes: number; label?: string }) => Promise<void> | void;
   private readonly onMemoDue?: (memo: MemoNote) => void;
-  private readonly onNeedsYou?: (info: { memo: MemoNote; subId: string; threadId: string }) => void;
+  private readonly onNeedsYou?: (info: {
+    title: string;
+    question: string;
+    subId: string;
+    threadId: string;
+  }) => void;
   private readonly onAssistantBackgroundReply?: (message: AssistantMessage) => void;
   private readonly getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
 
@@ -5108,15 +5113,6 @@ export class AgentEngine {
       memoId,
     };
     this.activeSubagents.set(subId, activeTask);
-    if (memoId) {
-      this.memoManager.setWorkItemPatch(memoId, {
-        workStatus: "working",
-        linkedSubagentId: subId,
-        linkedThreadId: threadId,
-        ...(worktreePath ? { worktreePath } : {}),
-        ...(worktreeBranch ? { worktreeBranch } : {}),
-      });
-    }
     this.emitRuntimeState();
 
     const appendStep = (step: {
@@ -5287,34 +5283,6 @@ export class AgentEngine {
           };
           activeTask.needsYou = needsYou;
 
-          let linkedMemo: MemoNote | null = memoId ? this.memoManager.getMemo(memoId) : null;
-          if (linkedMemo) {
-            linkedMemo = this.memoManager.setWorkItemPatch(linkedMemo.id, {
-              workStatus: "needs_you",
-              linkedSubagentId: subId,
-              linkedThreadId: threadId,
-              ...(worktreePath ? { worktreePath } : {}),
-              ...(worktreeBranch ? { worktreeBranch } : {}),
-              needsYou,
-            });
-          } else {
-            linkedMemo = this.memoManager.upsertMemo({
-              title: task.slice(0, 60) || "后台任务待拍板",
-              content: `后台任务 [${subId}] 等待主人确认：\n${questionText}`,
-              pinned: true,
-              color: "amber",
-              source: "assistant",
-              workStatus: "needs_you",
-              linkedSubagentId: subId,
-              linkedThreadId: threadId,
-              ...(worktreePath ? { worktreePath } : {}),
-              ...(worktreeBranch ? { worktreeBranch } : {}),
-              needsYou,
-            });
-            memoId = linkedMemo.id;
-            activeTask.memoId = memoId;
-          }
-
           const subAccountId = this.hubManager.getActiveAccountId() || "default";
           this.recordSubagentFinished(activeTask, "needs_you", {
             resultPreview: questionText,
@@ -5343,13 +5311,12 @@ export class AgentEngine {
             workspaceDir: runWorkspaceDir,
             worktreePath,
             worktreeBranch,
-            memoId,
             needsYou,
           });
 
           const optionLines = options.length
-            ? `\n${options.map((opt, idx) => `${idx + 1}. ${opt}`).join("\n")}\n（直接回复序号或自定义回复即可继续执行）`
-            : "\n（请回复「答: 你的决定」或在个人助手卡片中回复即可继续执行）";
+            ? `\n${options.map((opt, idx) => `${idx + 1}. ${opt}`).join("\n")}\n（直接回复序号或自定义回复，或在后台任务监视器点击选项即可继续执行）`
+            : "\n（请回复「答: 你的决定」或在后台任务监视器中回复即可继续执行）";
           const notifyText = `⏸️ 后台任务「${task.slice(0, 42)}」需要你拍板：\n${questionText}${optionLines}`;
           try {
             await this.sendActions(
@@ -5359,11 +5326,14 @@ export class AgentEngine {
               { keyPrefix: "subagent-ask", skipFirstDelay: true, role, isSubagentDelivery: true }
             );
           } catch {
-            // Non-fatal if WeChat send fails; card is still visible in Personal Assistant
+            // Non-fatal if WeChat send fails; card is still visible in SubagentDrawer
           }
-          if (linkedMemo) {
-            this.onNeedsYou?.({ memo: linkedMemo, subId, threadId });
-          }
+          this.onNeedsYou?.({
+            title: task.slice(0, 60) || "后台任务待拍板",
+            question: questionText,
+            subId,
+            threadId,
+          });
           this.emitActivity({
             level: "warn",
             category: "harness",
@@ -5371,7 +5341,7 @@ export class AgentEngine {
             detail: questionText,
             threadId,
             harness,
-            meta: { subId, memoId, options },
+            meta: { subId, options },
           });
           onFinished?.({ ok: true, summary: `等待拍板：${questionText.slice(0, 100)}` });
           return subId;
@@ -5416,13 +5386,6 @@ export class AgentEngine {
       });
 
       if (!cleanedReply || /^\s*\[\[NO_REPLY\]\]\s*$/i.test(cleanedReply)) {
-        if (memoId) {
-          this.memoManager.setWorkItemPatch(memoId, {
-            workStatus: "done",
-            done: true,
-            needsYou: null,
-          });
-        }
         this.emitActivity({
           level: "warn",
           category: "harness",
@@ -5442,13 +5405,6 @@ export class AgentEngine {
         isSelfTrigger,
       });
       if (!actions.length) {
-        if (memoId) {
-          this.memoManager.setWorkItemPatch(memoId, {
-            workStatus: "done",
-            done: true,
-            needsYou: null,
-          });
-        }
         onFinished?.({ ok: true, summary: "执行完成（无外发内容）" });
         return subId;
       }
@@ -5466,14 +5422,6 @@ export class AgentEngine {
         .filter((a): a is Extract<OutgoingAction, { kind: "image" | "file" }> => a.kind === "image" || a.kind === "file")
         .map((a) => a.filePath);
       const subAccountId = this.hubManager.getActiveAccountId() || "default";
-      if (memoId) {
-        this.memoManager.setWorkItemPatch(memoId, {
-          workStatus: "done",
-          done: true,
-          needsYou: null,
-          appendContent: `[后台执行完成 ${elapsedSec}s${worktreeBranch ? ` · 分支 ${worktreeBranch}` : ""}] ${preview}`,
-        });
-      }
       this.recordSubagentFinished(activeTask, "succeeded", { resultPreview: preview, needsYou: null });
       void this.contextTelemetry.saveSubagentRun({
         subId,
@@ -5522,11 +5470,6 @@ export class AgentEngine {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const subAccountId = this.hubManager.getActiveAccountId() || "default";
-      if (memoId) {
-        this.memoManager.setWorkItemPatch(memoId, {
-          workStatus: "waiting",
-        });
-      }
       if (controller.signal.aborted || msg.includes("ABORTED_BY_USER")) {
         this.recordSubagentFinished(activeTask, "aborted", { error: "已中止" });
         void this.contextTelemetry.saveSubagentRun({
@@ -6230,19 +6173,23 @@ export class AgentEngine {
     const isSelfTrigger = items.some((it) => it.isSelfTrigger);
     const role = resolveThreadRole(cfg, threadId, isSelfTrigger);
 
-    // Owner WeChat quick-reply interceptor for open Needs-you decision gates
+    // Owner WeChat quick-reply interceptor for open Needs-you Subagent decision gates
     if (role === "owner") {
       const rawOwnerText = items
         .map((it) => (it.content || "").trim())
         .filter(Boolean)
         .join(" ")
         .trim();
-      const pendingNeeds = this.memoManager
-        .findPendingNeedsYou(threadId)
-        .filter((m) => m.needsYou && Date.now() - m.needsYou.askedAt <= 6 * 60 * 60 * 1000);
-      if (pendingNeeds.length > 0 && rawOwnerText) {
-        const topNeeds = pendingNeeds[0];
-        const optsList = topNeeds.needsYou?.options || [];
+      const pendingSub = this.recentSubagents.find(
+        (s) =>
+          s.status === "needs_you" &&
+          s.threadId === threadId &&
+          s.needsYou &&
+          !s.needsYou.answeredAt &&
+          Date.now() - s.needsYou.askedAt <= 6 * 60 * 60 * 1000
+      );
+      if (pendingSub?.needsYou && rawOwnerText) {
+        const optsList = pendingSub.needsYou.options || [];
         let resolvedAnswer: string | null = null;
         const numMatch = rawOwnerText.match(/^(?:选|回复|答)?\s*([1-6])(?:[.、。])?$/);
         if (numMatch && optsList.length > 0) {
@@ -6258,7 +6205,7 @@ export class AgentEngine {
           resolvedAnswer = rawOwnerText;
         }
         if (resolvedAnswer) {
-          const res = await this.answerNeedsYou(topNeeds.id, resolvedAnswer);
+          const res = await this.answerNeedsYou(pendingSub.id, resolvedAnswer);
           if (res.ok) {
             commitBatchProcessed();
             await this.sendActions(
@@ -6267,7 +6214,7 @@ export class AgentEngine {
               [
                 {
                   kind: "text",
-                  text: `收到，已把你的决定「${resolvedAnswer}」传给后台任务「${topNeeds.title}」继续执行。`,
+                  text: `收到，已把你的决定「${resolvedAnswer}」传给后台任务「${pendingSub.task.slice(0, 42)}」继续执行。`,
                 },
               ],
               { keyPrefix: "needs-you-ack", skipFirstDelay: true, role }
@@ -9265,35 +9212,31 @@ export class AgentEngine {
   }
 
   async answerNeedsYou(
-    memoId: string,
+    targetId: string,
     rawAnswer: string
   ): Promise<{ ok: boolean; subId?: string; memo?: MemoNote; error?: string }> {
     const answer = (rawAnswer || "").trim();
     if (!answer) {
       return { ok: false, error: "请填写你的拍板回复" };
     }
-    const memo = this.memoManager.getMemo(memoId);
-    if (!memo || !memo.needsYou) {
-      return { ok: false, error: "该任务当前没有等待拍板的问题" };
+    const recentSub = this.recentSubagents.find((s) => s.id === targetId && s.needsYou);
+    const run =
+      this.contextTelemetry.getSubagentRunById(targetId) ||
+      (recentSub?.id ? this.contextTelemetry.getSubagentRunById(recentSub.id) : null);
+    const needsYou = recentSub?.needsYou || run?.needsYou || null;
+    if (!needsYou) {
+      return { ok: false, error: "该后台任务当前没有等待拍板的问题" };
     }
-    const subId = memo.needsYou.subId || memo.linkedSubagentId || "";
-    const run = subId ? this.contextTelemetry.getSubagentRunById(subId) : null;
-    const now = Date.now();
-    const answeredNeeds: WorkItemNeedsYou = {
-      ...memo.needsYou,
-      answeredText: answer,
-      answeredAt: now,
-    };
-    const updatedMemo =
-      this.memoManager.setWorkItemPatch(memoId, {
-        workStatus: "working",
-        needsYou: answeredNeeds,
-        appendContent: `[已拍板] ${memo.needsYou.question} → ${answer}`,
-      }) || memo;
 
-    const targetThreadId = run?.threadId || memo.linkedThreadId || ASSISTANT_THREAD_ID;
-    const peerLabel = run?.peerLabel || (await this.getChatLabel(targetThreadId));
-    const resumedSubId = run?.subId || subId || `sub-${randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    if (recentSub) {
+      recentSub.needsYou = { ...needsYou, answeredText: answer, answeredAt: now };
+    }
+
+    const targetThreadId = run?.threadId || recentSub?.threadId || ASSISTANT_THREAD_ID;
+    const peerLabel = run?.peerLabel || recentSub?.peerLabel || (await this.getChatLabel(targetThreadId));
+    const resumedSubId = run?.subId || recentSub?.id || targetId;
+    const taskTitle = run?.task || recentSub?.task || "后台任务";
 
     void this.spawnSubagentTask({
       existingSubId: resumedSubId,
@@ -9301,27 +9244,26 @@ export class AgentEngine {
       peerLabel,
       role: "owner",
       isSelfTrigger: true,
-      task: run?.task || memo.title,
-      requestedHarness: run?.harness,
-      requestedModel: run?.model,
-      memoId,
-      resumeSessionId: run?.sessionId || null,
-      overrideWorkspaceDir: run?.worktreePath || run?.workspaceDir,
-      existingWorktreePath: run?.worktreePath || memo.worktreePath || null,
-      existingWorktreeBranch: run?.worktreeBranch || memo.worktreeBranch || null,
-      followUpPrompt: `主人针对你刚才的拍板问题「${memo.needsYou.question}」回复：${answer}`,
-      originalMessageBlock: run?.task || memo.title,
+      task: taskTitle,
+      requestedHarness: run?.harness || recentSub?.harness,
+      requestedModel: run?.model || recentSub?.model,
+      resumeSessionId: run?.sessionId || recentSub?.sessionId || null,
+      overrideWorkspaceDir: run?.worktreePath || run?.workspaceDir || recentSub?.worktreePath || undefined,
+      existingWorktreePath: run?.worktreePath || recentSub?.worktreePath || null,
+      existingWorktreeBranch: run?.worktreeBranch || recentSub?.worktreeBranch || null,
+      followUpPrompt: `主人针对你刚才的拍板问题「${needsYou.question}」回复：${answer}`,
+      originalMessageBlock: taskTitle,
       imagePaths: [],
     });
 
     this.emitActivity({
       level: "info",
       category: "harness",
-      title: `已回复拍板并唤醒后台任务：${memo.title}`,
+      title: `已回复拍板并唤醒后台任务：${taskTitle.slice(0, 48)}`,
       detail: answer.slice(0, 120),
       threadId: targetThreadId,
     });
-    return { ok: true, subId: resumedSubId, memo: updatedMemo };
+    return { ok: true, subId: resumedSubId };
   }
 
   async followUpSubagent(
@@ -9386,51 +9328,31 @@ export class AgentEngine {
   }
 
   /**
-   * Strictly read-only inspection across open Needs-you gates, overdue/upcoming memos,
-   * recent failed Subagents, and upcoming schedules — NEVER modifies files or sends WeChat messages.
+   * Strictly read-only inspection across paused Needs-you Subagents, failed Subagents,
+   * overdue timed reminders, and upcoming schedules — NEVER modifies files, mutates memos,
+   * or sends WeChat messages.
    */
   async runLookAround(): Promise<LookAroundSuggestion[]> {
     const now = Date.now();
     const suggestions: LookAroundSuggestion[] = [];
-    const memos = this.memoManager.listMemos().filter((m) => !m.done);
 
-    // 1. High-priority open Needs-you decision gates
-    for (const m of memos) {
-      if (m.workStatus === "needs_you" && m.needsYou && !m.needsYou.answeredAt) {
+    // 1. Open Needs-you Subagent decision gates
+    for (const sub of this.recentSubagents) {
+      if (sub.status === "needs_you" && sub.needsYou && !sub.needsYou.answeredAt) {
         suggestions.push({
-          id: `la-needs-${m.id}`,
+          id: `la-needs-${sub.id}`,
           kind: "needs_you",
           severity: "high",
-          title: `等你拍板：${m.title}`,
-          detail: m.needsYou.question.slice(0, 120),
-          actionLabel: "立即拍板",
-          targetId: m.id,
+          title: `后台任务等你拍板：${sub.task.slice(0, 36)}`,
+          detail: sub.needsYou.question.slice(0, 120),
+          actionLabel: "去拍板",
+          targetId: sub.id,
           createdAt: now,
         });
       }
     }
 
-    // 2. Overdue or due-within-6h memos
-    for (const m of memos) {
-      if (m.workStatus === "needs_you" || !m.remindAt) continue;
-      const diff = m.remindAt - now;
-      if (diff <= 6 * 60 * 60 * 1000) {
-        const isOverdue = diff < 0;
-        suggestions.push({
-          id: `la-memo-${m.id}`,
-          kind: "memo",
-          severity: isOverdue ? "high" : "normal",
-          title: isOverdue ? `已逾期便签：${m.title}` : `即将到期：${m.title}`,
-          detail: `${formatBeijingTimestamp(m.remindAt)}${m.content ? ` · ${m.content.slice(0, 80)}` : ""}`,
-          actionLabel: "一键派发执行",
-          targetId: m.id,
-          promptToRun: `帮我检查并推进便签「${m.title}」${m.content ? `（${m.content.slice(0, 120)}）` : ""}`,
-          createdAt: now,
-        });
-      }
-    }
-
-    // 3. Recent failed Subagents within last 12h
+    // 2. Recent failed Subagents within last 12h
     for (const sub of this.recentSubagents) {
       if (sub.status === "failed" && sub.finishedAt && now - sub.finishedAt <= 12 * 60 * 60 * 1000) {
         suggestions.push({
@@ -9439,32 +9361,32 @@ export class AgentEngine {
           severity: "normal",
           title: `后台任务失败可复查：${sub.task.slice(0, 36)}`,
           detail: (sub.error || sub.resultPreview || "执行异常").slice(0, 120),
-          actionLabel: "分析并重试",
+          actionLabel: "排查原因",
           targetId: sub.id,
-          promptToRun: `帮我排查刚才失败的后台任务 (${sub.id}「${sub.task.slice(0, 60)}」) 的原因并给出修复方案。`,
+          promptToRun: `帮我排查刚才失败的后台任务 (${sub.id}「${sub.task.slice(0, 60)}」) 的原因。`,
           createdAt: now,
         });
       }
     }
 
-    // 4. Pinned planned memos waiting for kickoff or upcoming schedules within 4h
-    const plannedPinned = memos.filter(
-      (m) => m.pinned && m.workStatus !== "working" && m.workStatus !== "needs_you" && !m.remindAt
-    );
-    for (const m of plannedPinned.slice(0, 2)) {
+    // 3. Overdue timed reminders only (pure reminder notice — never asks to dispatch memos!)
+    const overdueReminders = this.memoManager
+      .listMemos()
+      .filter((m) => !m.done && m.remindAt && m.remindAt < now);
+    for (const m of overdueReminders.slice(0, 2)) {
       suggestions.push({
-        id: `la-pin-${m.id}`,
+        id: `la-memo-${m.id}`,
         kind: "memo",
-        severity: "low",
-        title: `置顶事项待推进：${m.title}`,
-        detail: (m.content || "尚未派发后台执行").slice(0, 100),
-        actionLabel: "开始推进",
+        severity: "normal",
+        title: `逾期提醒：${m.title}`,
+        detail: `原定 ${formatBeijingTimestamp(m.remindAt!)}${m.content ? ` · ${m.content.slice(0, 80)}` : ""}`,
+        actionLabel: "知道了",
         targetId: m.id,
-        promptToRun: `帮我规划并开始推进置顶任务「${m.title}」${m.content ? `：${m.content.slice(0, 120)}` : ""}`,
         createdAt: now,
       });
     }
 
+    // 4. Upcoming scheduled tasks within 4h
     const upcomingSchedules = this.scheduledTaskManager
       .listTasks()
       .filter(
@@ -9480,11 +9402,11 @@ export class AgentEngine {
         id: `la-sched-${t.id}`,
         kind: "schedule",
         severity: "low",
-        title: `即将触发日程：${t.title}`,
+        title: `即将触发定时：${t.title}`,
         detail: `预计 ${formatBeijingTimestamp(t.nextRunAt!)} · ${t.content.slice(0, 80)}`,
         actionLabel: "提前准备",
         targetId: t.id,
-        promptToRun: `定时任务「${t.title}」将在 ${formatBeijingTimestamp(t.nextRunAt!)} 触发，帮我提前做下准备工作。`,
+        promptToRun: `定时任务「${t.title}」将在 ${formatBeijingTimestamp(t.nextRunAt!)} 触发，帮我提前看一下。`,
         createdAt: now,
       });
     }
@@ -9498,7 +9420,7 @@ export class AgentEngine {
       level: "info",
       category: "system",
       title: `只读巡检建议完成（共 ${filtered.length} 条）`,
-      detail: filtered.length ? filtered.map((s) => s.title).join("；").slice(0, 160) : "当前一切井然有序，无待办提醒",
+      detail: filtered.length ? filtered.map((s) => s.title).join("；").slice(0, 160) : "当前无异常或待拍板事项",
     });
     return filtered;
   }

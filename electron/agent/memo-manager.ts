@@ -363,12 +363,6 @@ export class MemoManager {
     return [...this.memos].sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
       if (!a.done) {
-        const aNeeds = a.workStatus === "needs_you" ? 1 : 0;
-        const bNeeds = b.workStatus === "needs_you" ? 1 : 0;
-        if (aNeeds !== bNeeds) return bNeeds - aNeeds;
-        const aWorking = a.workStatus === "working" ? 1 : 0;
-        const bWorking = b.workStatus === "working" ? 1 : 0;
-        if (aWorking !== bWorking) return bWorking - aWorking;
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         const aRem = a.remindAt ?? Number.MAX_SAFE_INTEGER;
         const bRem = b.remindAt ?? Number.MAX_SAFE_INTEGER;

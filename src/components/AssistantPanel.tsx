@@ -12,7 +12,6 @@ import {
   Cpu,
   FileText,
   FolderOpen,
-  GitBranch,
   GitFork,
   HelpCircle,
   Image as ImageIcon,
@@ -27,7 +26,6 @@ import {
   Plus,
   Repeat,
   RotateCcw,
-  Send,
   SlidersHorizontal,
   Smile,
   Sparkles,
@@ -909,12 +907,9 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueDraft, setEditingQueueDraft] = useState("");
 
-  // Read-only Look-around + Needs-you state
+  // Read-only Look-around state
   const [runningLookAround, setRunningLookAround] = useState(false);
   const [localSuggestions, setLocalSuggestions] = useState<LookAroundSuggestion[]>(lookAroundSuggestions);
-  const [needsYouDrafts, setNeedsYouDrafts] = useState<Record<string, string>>({});
-  const [answeringMemoId, setAnsweringMemoId] = useState<string | null>(null);
-  const [dispatchingMemoId, setDispatchingMemoId] = useState<string | null>(null);
 
   const [composerText, setComposerText] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<AssistantAttachment[]>([]);
@@ -1000,6 +995,13 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           s.threadId.startsWith(`${ASSISTANT_THREAD_ID}:`),
       ),
     [agentState.activeSubagents],
+  );
+  const needsYouSubagents = useMemo(
+    () =>
+      (agentState.recentSubagents || []).filter(
+        (s) => s.status === "needs_you" && s.needsYou && !s.needsYou.answeredAt,
+      ),
+    [agentState.recentSubagents],
   );
 
   // Sync Look-around suggestions pushed from main
@@ -1350,7 +1352,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       const list = await window.studio.runLookAround();
       setLocalSuggestions(Array.isArray(list) ? list : []);
       if (!list || list.length === 0) {
-        onNotify("info", "只读巡检完成：当前暂无待处理异常或临期事项");
+        onNotify("info", "只读巡检完成：当前无待拍板任务或异常提醒");
       } else {
         setRightOpen(true);
         setRightView("todo");
@@ -1359,42 +1361,6 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       onNotify("error", `巡检失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setRunningLookAround(false);
-    }
-  };
-
-  const handleAnswerNeedsYou = async (memoId: string, answer: string) => {
-    const clean = answer.trim();
-    if (!clean || answeringMemoId || !window.studio?.answerNeedsYou) return;
-    setAnsweringMemoId(memoId);
-    try {
-      const res = await window.studio.answerNeedsYou(memoId, clean);
-      if (res.ok) {
-        setNeedsYouDrafts((prev) => {
-          const next = { ...prev };
-          delete next[memoId];
-          return next;
-        });
-        onNotify("success", "已提交拍板决定，后台任务继续执行");
-      } else {
-        onNotify("warn", res.error || "提交失败");
-      }
-    } finally {
-      setAnsweringMemoId(null);
-    }
-  };
-
-  const handleDispatchMemo = async (memoId: string) => {
-    if (dispatchingMemoId || !window.studio?.dispatchMemoAsTask) return;
-    setDispatchingMemoId(memoId);
-    try {
-      const res = await window.studio.dispatchMemoAsTask(memoId);
-      if (res.ok) {
-        onNotify("success", `已派发后台执行 (${res.subId})`);
-      } else {
-        onNotify("warn", res.error || "派发失败");
-      }
-    } finally {
-      setDispatchingMemoId(null);
     }
   };
 
@@ -1529,20 +1495,6 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   };
 
   const pendingMemos = useMemo(() => memos.filter((m) => !m.done), [memos]);
-  const needsYouMemos = useMemo(
-    () =>
-      pendingMemos.filter(
-        (m) => m.workStatus === "needs_you" && m.needsYou && !m.needsYou.answeredAt,
-      ),
-    [pendingMemos],
-  );
-  const regularPendingMemos = useMemo(
-    () =>
-      pendingMemos.filter(
-        (m) => !(m.workStatus === "needs_you" && m.needsYou && !m.needsYou.answeredAt),
-      ),
-    [pendingMemos],
-  );
   const doneMemos = useMemo(() => memos.filter((m) => m.done), [memos]);
   const activeSchedules = useMemo(
     () => scheduledTasks.filter((t) => t.enabled && t.status === "active"),
@@ -1752,6 +1704,17 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
               >
                 <Loader2 className="w-3 h-3 animate-spin text-accent" />
                 <span>后台任务 {activeAssistantSubagents.length}</span>
+              </button>
+            )}
+            {needsYouSubagents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenSubagentDrawer(needsYouSubagents[0].threadId)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--amber-soft)] border border-amber-500/35 text-amber-tone hover:brightness-105 text-[11.5px] font-medium shrink-0 transition-all"
+                title="有后台任务正在等你拍板，点击打开后台任务监视器回复"
+              >
+                <HelpCircle className="w-3 h-3" />
+                <span>等你拍板 {needsYouSubagents.length}</span>
               </button>
             )}
           </div>
@@ -2930,8 +2893,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           )}
 
           {/* List Area */}
-          <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
-            {/* Read-Only Look-Around Suggestions Strip */}
+          <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5">
+            {/* Read-Only Look-Around Suggestions Strip (purely optional, dismissible) */}
             {rightView === "todo" && localSuggestions.length > 0 && (
               <div className="px-1.5 pb-1.5 space-y-1.5">
                 <div className="flex items-center justify-between px-1">
@@ -2971,11 +2934,18 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     <div className="flex items-center justify-end">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (s.kind === "memo" && s.targetId) {
-                            void handleDispatchMemo(s.targetId);
+                        onClick={async () => {
+                          if (s.kind === "needs_you") {
+                            onOpenSubagentDrawer(ASSISTANT_THREAD_ID);
                           } else if (s.promptToRun) {
                             prefillComposer(s.promptToRun);
+                          } else {
+                            const next = await window.studio?.dismissLookAroundSuggestion?.(s.id);
+                            setLocalSuggestions(
+                              Array.isArray(next)
+                                ? next
+                                : localSuggestions.filter((item) => item.id !== s.id),
+                            );
                           }
                         }}
                         className="h-6 px-2 rounded-md bg-[var(--accent-soft)] text-accent text-[11px] font-medium hover:brightness-105"
@@ -2988,87 +2958,13 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
               </div>
             )}
 
-            {/* Pinned Needs-You Decision Gate Cards */}
-            {rightView === "todo" && needsYouMemos.length > 0 && (
-              <div className="px-1.5 pb-1.5 space-y-1.5">
-                {needsYouMemos.map((m) => {
-                  const ny = m.needsYou!;
-                  const draftVal = needsYouDrafts[m.id] || "";
-                  return (
-                    <div
-                      key={m.id}
-                      className="p-2.5 rounded-xl bg-[var(--amber-soft)] border border-amber-500/35 space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-tone">
-                            <HelpCircle className="w-3 h-3 shrink-0" />
-                            <span>等你拍板 · {m.title}</span>
-                          </div>
-                          <div className="text-[12px] text-primary leading-snug mt-1">
-                            {ny.question}
-                          </div>
-                        </div>
-                      </div>
-
-                      {ny.options && ny.options.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {ny.options.map((opt) => (
-                            <button
-                              key={opt}
-                              type="button"
-                              disabled={answeringMemoId === m.id}
-                              onClick={() => void handleAnswerNeedsYou(m.id, opt)}
-                              className="px-2 py-1 rounded-lg bg-surface hover:bg-surface-2 border border-hairline text-[11.5px] font-medium text-primary transition-colors"
-                            >
-                              {opt}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="text"
-                          value={draftVal}
-                          onChange={(e) =>
-                            setNeedsYouDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && draftVal.trim()) {
-                              e.preventDefault();
-                              void handleAnswerNeedsYou(m.id, draftVal);
-                            }
-                          }}
-                          placeholder="输入你的决定回车继续…"
-                          className="studio-input flex-1 h-7 px-2 text-[11.5px] bg-surface"
-                        />
-                        <button
-                          type="button"
-                          disabled={!draftVal.trim() || answeringMemoId === m.id}
-                          onClick={() => void handleAnswerNeedsYou(m.id, draftVal)}
-                          className="studio-btn studio-btn-primary h-7 px-2 text-[11px] shrink-0"
-                        >
-                          {answeringMemoId === m.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Send className="w-3 h-3" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
             {rightView === "todo" && (
-              regularPendingMemos.length === 0 && needsYouMemos.length === 0 ? (
+              pendingMemos.length === 0 ? (
                 <div className="py-12 text-center text-[12px] text-faint space-y-1">
                   <p>暂无便签</p>
                 </div>
               ) : (
-                regularPendingMemos.map((m) => {
+                pendingMemos.map((m) => {
                   const isEditing = editingMemoId === m.id;
                   const overdue = Boolean(m.remindAt && m.remindAt <= nowMs);
                   const colorHex =
@@ -3274,39 +3170,6 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                             {m.content}
                           </div>
                         )}
-                        {(m.workStatus === "working" ||
-                          m.workStatus === "waiting" ||
-                          m.worktreeBranch) && (
-                          <div className="flex flex-wrap items-center gap-1 mt-1">
-                            {m.workStatus === "working" && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onOpenSubagentDrawer(ASSISTANT_THREAD_ID);
-                                }}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--cyan-soft)] text-cyan-tone text-[10.5px] font-medium"
-                              >
-                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                <span>执行中</span>
-                              </button>
-                            )}
-                            {m.workStatus === "waiting" && (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-surface-2 text-muted text-[10.5px]">
-                                待继续
-                              </span>
-                            )}
-                            {m.worktreeBranch && (
-                              <span
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-2 text-faint font-mono text-[10px]"
-                                title={m.worktreePath || m.worktreeBranch}
-                              >
-                                <GitBranch className="w-2.5 h-2.5" />
-                                <span>{m.worktreeBranch}</span>
-                              </span>
-                            )}
-                          </div>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-0.5 shrink-0 pt-[1px]">
@@ -3340,24 +3203,6 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                         )}
 
                         <div className="hidden group-hover:inline-flex group-focus-within:inline-flex items-center gap-0.5 pl-0.5">
-                          {m.workStatus !== "working" && (
-                            <button
-                              type="button"
-                              disabled={dispatchingMemoId === m.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleDispatchMemo(m.id);
-                              }}
-                              className="w-6 h-6 rounded-md text-muted hover:text-emerald-tone hover:bg-[var(--bg-active)] inline-flex items-center justify-center transition-colors"
-                              title="一键派发后台 Subagent 执行"
-                            >
-                              {dispatchingMemoId === m.id ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Play className="w-3 h-3 fill-current" />
-                              )}
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={(e) => {

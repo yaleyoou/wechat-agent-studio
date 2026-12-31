@@ -509,7 +509,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                       </div>
                     )}
 
-                    {selected.status === "needs_you" && selected.needsYou && selected.memoId && (
+                    {selected.status === "needs_you" && selected.needsYou && (
                       <div className="mt-3 p-3.5 rounded-xl bg-[var(--amber-soft)] border border-amber-500/35 space-y-2.5">
                         <div className="text-[12px] font-semibold text-amber-tone flex items-center gap-1.5">
                           <HelpCircle className="w-3.5 h-3.5" />
@@ -528,7 +528,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                                 onClick={async () => {
                                   setSendingNeedsYou(true);
                                   try {
-                                    const res = await window.studio?.answerNeedsYou?.(selected.memoId!, opt);
+                                    const res = await window.studio?.answerNeedsYou?.(selected.id, opt);
                                     setActionMsg(res?.ok ? `已选择「${opt}」，后台任务已唤醒继续执行` : res?.error || "回复失败");
                                   } finally {
                                     setSendingNeedsYou(false);
@@ -551,7 +551,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                                 e.preventDefault();
                                 setSendingNeedsYou(true);
                                 try {
-                                  const res = await window.studio?.answerNeedsYou?.(selected.memoId!, needsYouDraft.trim());
+                                  const res = await window.studio?.answerNeedsYou?.(selected.id, needsYouDraft.trim());
                                   if (res?.ok) {
                                     setNeedsYouDraft("");
                                     setActionMsg("已提交拍板回复，后台任务正在继续执行");
@@ -572,7 +572,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                             onClick={async () => {
                               setSendingNeedsYou(true);
                               try {
-                                const res = await window.studio?.answerNeedsYou?.(selected.memoId!, needsYouDraft.trim());
+                                const res = await window.studio?.answerNeedsYou?.(selected.id, needsYouDraft.trim());
                                 if (res?.ok) {
                                   setNeedsYouDraft("");
                                   setActionMsg("已提交拍板回复，后台任务正在继续执行");
