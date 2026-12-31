@@ -213,6 +213,22 @@ export function parseSimpleToml(text: string): Record<string, unknown> {
   return root;
 }
 
+function unwrapShellCommand(rawCmd: string): string {
+  let cmd = String(rawCmd || "").trim();
+  const shellWrap = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-(?:[a-zA-Z]*c)\s+([\s\S]+)$/.exec(cmd);
+  if (shellWrap) {
+    let inner = shellWrap[1].trim();
+    if (
+      (inner.startsWith('"') && inner.endsWith('"')) ||
+      (inner.startsWith("'") && inner.endsWith("'"))
+    ) {
+      inner = inner.slice(1, -1);
+    }
+    cmd = inner.replace(/\\"/g, '"').replace(/\\'/g, "'");
+  }
+  return cmd.replace(/\s+/g, " ").trim();
+}
+
 function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -824,7 +840,7 @@ export class CodexRunner implements IHarnessRunner {
                 }
 
                 if (itemType === "command_execution") {
-                  const cmd = typeof item.command === "string" ? item.command.trim() : "";
+                  const cmd = unwrapShellCommand(typeof item.command === "string" ? item.command : "");
                   if (evtType === "item.started") {
                     req.onProgress?.({
                       kind: "command",
