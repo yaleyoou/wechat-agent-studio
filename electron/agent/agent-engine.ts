@@ -567,6 +567,8 @@ export class AgentEngine {
   private readonly suppressedIncomingItems = new Map<string, Array<{ ref: string; preview: string }>>();
   private readonly recentIncomingRefs = new Map<string, Array<{ ref: string; ts: number }>>();
   private readonly chatMetaCache = new Map<string, string>();
+  private readonly ownUsernameCache = new Map<string, string>();
+  private readonly memberNameNegativeCache = new Set<string>();
   private readonly agentSentMessageIds = new Set<string>();
   private readonly inMemorySeenIds = new Set<string>();
   private readonly notifiedMessageIds = new Set<string>();
@@ -3441,12 +3443,17 @@ export class AgentEngine {
           m.direction === "outgoing"
             ? "我"
             : isGroup
-              ? m.senderName?.trim() || "群友"
+              ? (await this.resolveGroupSenderName(client, accountId, m)) || "群友"
               : peerLabel;
-        const quotePrefix =
-          m.quote?.body || m.quote?.text
-            ? `(引用「${String(m.quote.body || m.quote.text).slice(0, 40)}」) `
-            : "";
+        const quoteSnippet = this.formatQuotePreview(m.quote);
+        const quoteWho = m.quote
+          ? m.quote.direction === "outgoing"
+            ? "我"
+            : m.quote.senderName?.trim() || ""
+          : "";
+        const quotePrefix = quoteSnippet
+          ? `(引用${quoteWho}「${quoteSnippet.slice(0, 40)}」) `
+          : "";
 
         candidates.push({
           id: m.id,
@@ -6016,10 +6023,98 @@ export class AgentEngine {
     }
   }
 
+  private formatQuotePreview(quote: WeChatMessage["quote"]): string | null {
+    if (!quote) return null;
+    const raw = (quote.body || quote.text || quote.embeddedText || "").trim();
+    if (raw) return raw;
+    if (quote.embeddedImage || quote.type === 3) return "[图片]";
+    if (quote.type === 47) return "[表情包]";
+    if (quote.type === 34) return "[语音]";
+    if (quote.type === 43 || quote.type === 62) return "[视频]";
+    if (quote.type === 49 && quote.appMessageType === 6) return "[文件]";
+    if (quote.type === 49 && quote.appMessageType === 19) return "[聊天记录]";
+    if (quote.type === 49 && quote.appMessageType === 5) return "[链接]";
+    if (quote.senderName || quote.serverId || quote.messageId) return "[引用消息]";
+    return null;
+  }
+
+  private async getOwnUsername(client: IWeChatClient, accountId: string): Promise<string | null> {
+    const cached = this.ownUsernameCache.get(accountId);
+    if (cached) return cached;
+    try {
+      const accounts = await client.listAccounts();
+      const matched =
+        accounts.find((a) => a.id === accountId) || accounts.find((a) => a.authenticated);
+      const own = matched?.ownUsername?.trim() || "";
+      if (own) {
+        this.ownUsernameCache.set(accountId, own);
+        return own;
+      }
+    } catch {
+      // Best-effort lookup
+    }
+    return null;
+  }
+
+  private async resolveGroupSenderName(
+    client: IWeChatClient,
+    accountId: string,
+    msg: Pick<WeChatMessage, "senderId" | "senderName">
+  ): Promise<string | null> {
+    const direct = msg.senderName?.trim();
+    if (direct) return direct;
+    const senderId = msg.senderId?.trim();
+    if (!senderId) return null;
+    const alias = this.getConfig().threadAliases?.[senderId]?.trim();
+    if (alias) return alias;
+    const cached = this.chatMetaCache.get(senderId);
+    if (cached && cached !== senderId) return cached;
+    if (this.memberNameNegativeCache.has(senderId)) return null;
+    try {
+      const info = await client.getChat(accountId, senderId);
+      const label = info?.displayName?.trim();
+      if (label && label !== senderId) {
+        this.chatMetaCache.set(senderId, label);
+        return label;
+      }
+    } catch {
+      // Sender is not a direct chat/contact; cache negative miss
+    }
+    this.memberNameNegativeCache.add(senderId);
+    return null;
+  }
+
+  private isQuoteAddressingSelf(msg: WeChatMessage, ownUsername?: string | null): boolean {
+    const q = msg.quote;
+    if (!q) return false;
+    if (q.direction === "outgoing") return true;
+    if (ownUsername && q.senderId && q.senderId === ownUsername) return true;
+    if (q.messageId && this.agentSentMessageIds.has(q.messageId)) return true;
+    return false;
+  }
+
+  private isGroupMessageAddressingSelf(msg: WeChatMessage, ownUsername?: string | null): boolean {
+    return Boolean(msg.mentions?.self) || this.isQuoteAddressingSelf(msg, ownUsername);
+  }
+
+  private formatMessageQuoteContext(msg: WeChatMessage, ownUsername?: string | null): string | null {
+    const preview = this.formatQuotePreview(msg.quote);
+    if (!preview) return null;
+    if (this.isQuoteAddressingSelf(msg, ownUsername)) {
+      return `我之前发的「${preview}」`;
+    }
+    const who = msg.quote?.senderName?.trim();
+    if (who) {
+      return `${who}的「${preview}」`;
+    }
+    return preview;
+  }
+
   private shouldRespond(
     cfg: AgentConfig,
     evtData: Record<string, unknown>,
-    msg: WeChatMessage
+    msg: WeChatMessage,
+    ownUsername?: string | null
   ): { ok: true; isSelfTrigger: boolean } | { ok: false; reason: string } {
     const threadId = msg.threadId || (typeof evtData.threadId === "string" ? evtData.threadId : "");
     const direction =
@@ -6052,7 +6147,7 @@ export class AgentEngine {
     if (isGroup) {
       const allowGroups = new Set(cfg.allowGroupThreads || []);
       if (!allowGroups.has(threadId)) return { ok: false, reason: "group_not_in_allowlist" };
-      if (cfg.groupRequireMention && !msg.mentions?.self) {
+      if (cfg.groupRequireMention && !this.isGroupMessageAddressingSelf(msg, ownUsername)) {
         return { ok: false, reason: "group_missing_mention" };
       }
       return { ok: true, isSelfTrigger: false };
@@ -6357,7 +6452,10 @@ export class AgentEngine {
       return;
     }
 
-    const peerLabel = lastItem.senderName || (await this.getChatLabel(threadId));
+    const isGroupChat = threadId.endsWith("@chatroom");
+    const peerLabel = isGroupChat
+      ? await this.getChatLabel(threadId)
+      : lastItem.senderName || (await this.getChatLabel(threadId));
     const quoteText = items.map((it) => it.quoteText).filter(Boolean).slice(-1)[0] || null;
     const hadSuppressed = this.suppressedPriorReply.delete(threadId);
     const suppressedItems = this.suppressedIncomingItems.get(threadId) || [];
@@ -6370,13 +6468,15 @@ export class AgentEngine {
       .map((it) => {
         if (!it.content) return "";
         const ref = this.registerMessageRef(threadId, it.messageId, it.serverId);
+        const speakerPrefix =
+          isGroupChat && it.senderName && it.senderName.trim() ? `${it.senderName.trim()}: ` : "";
         if (ref) {
           batchRegistered.push({
             ref,
-            preview: it.content.replace(/\s+/g, " ").trim().slice(0, 36),
+            preview: `${speakerPrefix}${it.content}`.replace(/\s+/g, " ").trim().slice(0, 36),
           });
         }
-        return ref ? `[${ref}] ${it.content}` : it.content;
+        return ref ? `[${ref}] ${speakerPrefix}${it.content}` : `${speakerPrefix}${it.content}`;
       })
       .filter(Boolean);
 
@@ -6399,7 +6499,6 @@ export class AgentEngine {
       ? `[系统提示：你上一轮生成的文字回复因对方又连发了新消息而未发出，请结合上面和下面新发的消息一起自然回复${suppressedSummary}]\n`
       : "";
 
-    const isGroupChat = threadId.endsWith("@chatroom");
     const burstRefs = Array.from(
       new Set([
         ...suppressedItems.map((s) => s.ref),
@@ -6709,8 +6808,14 @@ export class AgentEngine {
 
         if (!pending.length) continue;
 
-        if (isGroup && cfg.groupRequireMention && !pending.some((m) => Boolean(m.mentions?.self))) {
-          continue;
+        if (isGroup && cfg.groupRequireMention) {
+          const needsOwnLookup = pending.some(
+            (m) => !m.mentions?.self && m.quote && m.quote.direction !== "outgoing" && Boolean(m.quote.senderId)
+          );
+          const ownUsername = needsOwnLookup ? await this.getOwnUsername(client, accountId) : null;
+          if (!pending.some((m) => this.isGroupMessageAddressingSelf(m, ownUsername))) {
+            continue;
+          }
         }
 
         const peerLabel = await this.getChatLabel(threadId);
@@ -6804,8 +6909,11 @@ export class AgentEngine {
                   : "[文件 / 卡片]"
                 : "[新消息]");
 
-    if (isGroup && msg.senderName && msg.senderName.trim() && msg.senderName.trim() !== peerLabel) {
-      preview = `${msg.senderName.trim()}: ${preview}`;
+    const resolvedSenderName = isGroup
+      ? await this.resolveGroupSenderName(client, accountId, msg)
+      : msg.senderName?.trim() || null;
+    if (isGroup && resolvedSenderName && resolvedSenderName !== peerLabel) {
+      preview = `${resolvedSenderName}: ${preview}`;
     }
 
     this.onIncomingWhitelisted({
@@ -6885,12 +6993,22 @@ export class AgentEngine {
       }
     }
 
-    const decision = this.shouldRespond(cfg, evtData, msg);
+    const needsOwnLookup =
+      threadId.endsWith("@chatroom") &&
+      cfg.groupRequireMention &&
+      !msg.mentions?.self &&
+      Boolean(msg.quote) &&
+      msg.quote?.direction !== "outgoing" &&
+      Boolean(msg.quote?.senderId);
+    const ownUsername = needsOwnLookup ? await this.getOwnUsername(client, accountId) : null;
+
+    const decision = this.shouldRespond(cfg, evtData, msg, ownUsername);
     if (!decision.ok) return;
 
     await this.ingestMessage(cfg, client, accountId, msg, seq, {
       isSelfTrigger: decision.isSelfTrigger,
       isCatchUp: false,
+      ownUsername,
     });
   }
 
@@ -6900,7 +7018,7 @@ export class AgentEngine {
     accountId: string,
     msg: WeChatMessage,
     seq: number,
-    opts: { isSelfTrigger: boolean; isCatchUp?: boolean }
+    opts: { isSelfTrigger: boolean; isCatchUp?: boolean; ownUsername?: string | null }
   ): Promise<void> {
     const messageId = msg.id;
     const threadId = msg.threadId;
@@ -6908,6 +7026,11 @@ export class AgentEngine {
     if (this.processedSet.has(messageId) || this.inMemorySeenIds.has(messageId)) return;
 
     const rawBody = typeof msg.body === "string" ? msg.body.trim() : "";
+    const isGroup = threadId.endsWith("@chatroom");
+    const senderName = isGroup
+      ? await this.resolveGroupSenderName(client, accountId, msg)
+      : msg.senderName || null;
+    const formattedQuote = this.formatMessageQuoteContext(msg, opts.ownUsername);
 
     // Respect per-thread temporary/manual pause (do not consume user manual conversation)
     if (this.isThreadPaused(cfg, threadId)) {
@@ -6996,8 +7119,8 @@ export class AgentEngine {
           isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一张图片，已下载到本地路径: ${dl.filePath}]`,
           imagePaths: [dl.filePath],
-          senderName: msg.senderName || null,
-          quoteText: null,
+          senderName,
+          quoteText: formattedQuote,
         });
       } else {
         this.bufferForDebounce(cfg, threadId, {
@@ -7008,8 +7131,8 @@ export class AgentEngine {
           isSelfTrigger: opts.isSelfTrigger,
           content: "[对方发了一张图片，但下载暂未成功]",
           imagePaths: [],
-          senderName: msg.senderName || null,
-          quoteText: null,
+          senderName,
+          quoteText: formattedQuote,
         });
       }
       return;
@@ -7040,8 +7163,8 @@ export class AgentEngine {
           isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一条语音，转文字]: ${transcript.trim()}`,
           imagePaths: [],
-          senderName: msg.senderName || null,
-          quoteText: null,
+          senderName,
+          quoteText: formattedQuote,
         });
       } else {
         this.bufferForDebounce(cfg, threadId, {
@@ -7052,8 +7175,8 @@ export class AgentEngine {
           isSelfTrigger: opts.isSelfTrigger,
           content: "[对方发了一条语音，暂未转出文字]",
           imagePaths: [],
-          senderName: msg.senderName || null,
-          quoteText: null,
+          senderName,
+          quoteText: formattedQuote,
         });
       }
       return;
@@ -7077,8 +7200,8 @@ export class AgentEngine {
           isSelfTrigger: opts.isSelfTrigger,
           content: `[对方发了一个文件 (${path.basename(dl.filePath)})，已保存到本地路径: ${dl.filePath}]`,
           imagePaths: [],
-          senderName: msg.senderName || null,
-          quoteText: null,
+          senderName,
+          quoteText: formattedQuote,
         });
       } else {
         this.markProcessed(messageId);
@@ -7169,8 +7292,8 @@ export class AgentEngine {
           isSelfTrigger: opts.isSelfTrigger,
           content: deliveredContent,
           imagePaths: downloadedImages,
-          senderName: msg.senderName || null,
-          quoteText: msg.quote?.body || msg.quote?.text || null,
+          senderName,
+          quoteText: formattedQuote,
         });
         return;
       }
@@ -7231,8 +7354,8 @@ export class AgentEngine {
         isSelfTrigger: opts.isSelfTrigger,
         content: timePrefix + userText + linkExtra,
         imagePaths: [],
-        senderName: msg.senderName || null,
-        quoteText: msg.quote?.body || msg.quote?.text || null,
+        senderName,
+        quoteText: formattedQuote,
       });
       return;
     }
@@ -7241,7 +7364,7 @@ export class AgentEngine {
     if (msg.type === 47 && !opts.isSelfTrigger) {
       this.markInMemorySeen(messageId);
       if (cfg.stickers?.enabled !== false) {
-        const peerLabel = msg.senderName || (await this.getChatLabel(threadId));
+        const peerLabel = senderName || (await this.getChatLabel(threadId));
         const stolen = await this.stickerManager.stealReceivedSticker(
           client,
           accountId,
@@ -7265,8 +7388,8 @@ export class AgentEngine {
             isSelfTrigger: opts.isSelfTrigger,
             content: `[对方发了一个表情包${stolenNote}]`,
             imagePaths: stolen.previewPng ? [stolen.previewPng] : [],
-            senderName: msg.senderName || null,
-            quoteText: null,
+            senderName,
+            quoteText: formattedQuote,
           });
           return;
         }
@@ -7281,8 +7404,8 @@ export class AgentEngine {
         content:
           "[对方发了一个表情包（图片暂时未能加载，看不清画面；如果结合前文语境适合顺口接话或回个表情包就自然回复，不适合硬接直接输出 [[NO_REPLY]]，绝不要提加载失败或网络/技术原因）]",
         imagePaths: [],
-        senderName: msg.senderName || null,
-        quoteText: null,
+        senderName,
+        quoteText: formattedQuote,
       });
       return;
     }
@@ -7342,8 +7465,9 @@ export class AgentEngine {
           for (const m of selected) {
             if (m.id) selectedIds.push(m.id);
             seedId = m.id || seedId;
-            if (m.quote?.body || m.quote?.text) {
-              quoteText = m.quote.body || m.quote.text || quoteText;
+            const mQuote = this.formatMessageQuoteContext(m);
+            if (mQuote) {
+              quoteText = mQuote;
             }
             const ref = this.registerMessageRef(threadId, m.id, m.serverId);
             const refTag = ref ? `[${ref}] ` : "";

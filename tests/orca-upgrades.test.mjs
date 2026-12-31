@@ -19,6 +19,7 @@ import {
   isRateLimitError,
   parseAgyUsageOutput,
 } from "../dist-electron/electron/harness/index.js";
+import { mapMessage } from "../dist-electron/electron/wechat/wechat-client.js";
 
 function makeTempDir(tag) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `was-orca-${tag}-`));
@@ -660,6 +661,209 @@ test("Quote replies: parses bracket/digit/colon variants, retries whole-message 
     assert.equal(sentQuotes[1].quote?.quoteText, undefined, "Failed partial quoteText must retry whole-message quote");
     assert.equal(sentQuotes[2].quote?.messageId, "msg_003");
     assert.equal(sentQuotes[2].text, "秘密得本人亲口说");
+  } finally {
+    engine.shutdownLocalServices();
+  }
+});
+
+test("wx 4.18 quote.embeddedText maps cleanly and quoting the AI in a group triggers a reply with quote context", async () => {
+  // 1) mapMessage parses real wx 4.18.0 quote schema (embeddedText + direction + senderId + serverId)
+  const rawGroupQuote = {
+    id: "msg_group_q7",
+    threadId: "50335531274@chatroom",
+    direction: "incoming",
+    type: 49,
+    appMessageType: 57,
+    body: "你好嚣张哦",
+    createdAt: new Date().toISOString(),
+    senderId: "wxid_zi1641d328rv22",
+    serverId: "5116895557964497498",
+    mentions: { all: false, self: false, userIds: [] },
+    quote: {
+      appMessageType: 57,
+      direction: "outgoing",
+      embeddedImage: false,
+      embeddedText: "我就一普通人啊 你有啥事直接说呗",
+      senderId: "wxid_wcwvdgxr476w22",
+      senderName: "YxY",
+      serverId: "5374928556067434726",
+      state: "embedded",
+      type: 49,
+    },
+  };
+  const mapped = mapMessage(rawGroupQuote);
+  assert.equal(mapped.quote?.body, "我就一普通人啊 你有啥事直接说呗");
+  assert.equal(mapped.quote?.text, "我就一普通人啊 你有啥事直接说呗");
+  assert.equal(mapped.quote?.embeddedText, "我就一普通人啊 你有啥事直接说呗");
+  assert.equal(mapped.quote?.direction, "outgoing");
+  assert.equal(mapped.quote?.senderId, "wxid_wcwvdgxr476w22");
+  assert.equal(mapped.quote?.serverId, "5374928556067434726");
+  assert.equal(mapped.quote?.type, 49);
+  assert.equal(mapped.quote?.appMessageType, 57);
+
+  // 2) shouldRespond & full handleCommittedMessage flow for whitelisted group with groupRequireMention: true
+  const dir = makeTempDir("group-quote-reply");
+  const capturedPrompts = [];
+  const sentTexts = [];
+  const messagesById = new Map([
+    [mapped.id, mapped],
+    [
+      "msg_group_other_quote",
+      mapMessage({
+        ...rawGroupQuote,
+        id: "msg_group_other_quote",
+        body: "哈哈笑死",
+        quote: {
+          ...rawGroupQuote.quote,
+          direction: "incoming",
+          senderId: "wxid_5tbhezpgqwrl12",
+          senderName: "板栗饼",
+          embeddedText: "咋还拉个群",
+        },
+      }),
+    ],
+    [
+      "msg_group_senderid_fallback",
+      mapMessage({
+        ...rawGroupQuote,
+        id: "msg_group_senderid_fallback",
+        quote: {
+          ...rawGroupQuote.quote,
+          direction: null,
+          senderId: "wxid_wcwvdgxr476w22",
+        },
+      }),
+    ],
+  ]);
+
+  const groupCfg = makeBaseConfig({
+    allowGroupThreads: ["50335531274@chatroom"],
+    groupRequireMention: true,
+    debounceMs: 10,
+    replyDelayMs: [0, 0],
+    bubbleDelayMs: [0, 0],
+    threadAliases: {
+      "50335531274@chatroom": "群聊",
+      wxid_zi1641d328rv22: "大YxY",
+    },
+  });
+
+  const stubClient = {
+    listAccounts: async () => [
+      { id: "acc-test", ownUsername: "wxid_wcwvdgxr476w22", authenticated: true, alias: "YxY-wxagent" },
+    ],
+    getChat: async (_acc, tid) => ({
+      id: tid,
+      kind: tid.endsWith("@chatroom") ? "group" : "direct",
+      displayName: tid === "50335531274@chatroom" ? "群聊" : "成员",
+      muted: false,
+    }),
+    listMessages: async () => [],
+    getMessage: async (_acc, mid) => messagesById.get(mid),
+    sendText: async (_acc, tid, text) => {
+      sentTexts.push({ tid, text });
+      return { id: `sent_${sentTexts.length}`, state: "sent" };
+    },
+    markRead: async () => {},
+  };
+
+  const engine = new AgentEngine({
+    hubManager: {
+      ...makeStubHub(),
+      getClient: () => stubClient,
+    },
+    providerManager: makeStubProviderManager(async (_h, _p, req) => {
+      capturedPrompts.push(req.prompt);
+      return {
+        reply: "哪有嚣张 明明很老实",
+        sessionId: "sess-grp-1",
+        elapsedMs: 5,
+        harness: "codex",
+      };
+    }),
+    imageGenService: { ensureToolScript: async () => "" },
+    storeDir: dir,
+    workspaceDir: path.join(dir, "workspace"),
+    getConfig: () => groupCfg,
+  });
+
+  try {
+    engine["running"] = true;
+
+    // Plain group message without @ or quote -> ignored
+    const plainDec = engine["shouldRespond"](
+      groupCfg,
+      { threadId: "50335531274@chatroom", direction: "incoming", origin: "live" },
+      mapMessage({
+        id: "msg_plain",
+        threadId: "50335531274@chatroom",
+        direction: "incoming",
+        type: 1,
+        body: "随便聊聊",
+        createdAt: new Date().toISOString(),
+        mentions: { all: false, self: false, userIds: [] },
+        quote: null,
+      }),
+      "wxid_wcwvdgxr476w22"
+    );
+    assert.equal(plainDec.ok, false);
+    assert.equal(plainDec.reason, "group_missing_mention");
+
+    // Quoting ANOTHER member's message -> ignored
+    const otherDec = engine["shouldRespond"](
+      groupCfg,
+      { threadId: "50335531274@chatroom", direction: "incoming", origin: "live" },
+      messagesById.get("msg_group_other_quote"),
+      "wxid_wcwvdgxr476w22"
+    );
+    assert.equal(otherDec.ok, false);
+    assert.equal(otherDec.reason, "group_missing_mention");
+
+    // Quoting AI's message without direction but matching ownUsername -> accepted
+    const fallbackDec = engine["shouldRespond"](
+      groupCfg,
+      { threadId: "50335531274@chatroom", direction: "incoming", origin: "live" },
+      messagesById.get("msg_group_senderid_fallback"),
+      "wxid_wcwvdgxr476w22"
+    );
+    assert.equal(fallbackDec.ok, true);
+
+    // Quoting AI's message in a NON-whitelisted group -> still ignored
+    const nonWhitelistDec = engine["shouldRespond"](
+      groupCfg,
+      { threadId: "99999@chatroom", direction: "incoming", origin: "live" },
+      { ...mapped, threadId: "99999@chatroom" },
+      "wxid_wcwvdgxr476w22"
+    );
+    assert.equal(nonWhitelistDec.ok, false);
+    assert.equal(nonWhitelistDec.reason, "group_not_in_allowlist");
+
+    // Full end-to-end handleCommittedMessage for quoting AI's own message (direction: "outgoing")
+    await engine["handleCommittedMessage"](
+      {
+        messageId: mapped.id,
+        threadId: "50335531274@chatroom",
+        direction: "incoming",
+        origin: "live",
+      },
+      1
+    );
+    // Wait for 10ms debounce to enqueue work, then await the thread queue to finish
+    for (let i = 0; i < 40 && !engine["threadQueues"].has("50335531274@chatroom") && sentTexts.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await (engine["threadQueues"].get("50335531274@chatroom") || Promise.resolve());
+
+    assert.equal(sentTexts.length, 1, "Quoting the AI in a whitelisted group must trigger a reply");
+    assert.equal(sentTexts[0].text, "哪有嚣张 明明很老实");
+    assert.ok(
+      capturedPrompts[0]?.includes("我之前发的「我就一普通人啊 你有啥事直接说呗」"),
+      "Prompt must include the quoted AI message text"
+    );
+    assert.ok(
+      capturedPrompts[0]?.includes("大YxY: 你好嚣张哦"),
+      "Group chat prompt must identify the group speaker"
+    );
   } finally {
     engine.shutdownLocalServices();
   }

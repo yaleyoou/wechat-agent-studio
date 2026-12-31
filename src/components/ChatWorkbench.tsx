@@ -247,6 +247,21 @@ function getPreviewableMediaKind(msg: WeChatMessage): "image" | "sticker" | null
   return null;
 }
 
+function getQuoteDisplayText(quote: WeChatMessage["quote"]): string | null {
+  if (!quote) return null;
+  const raw = (quote.body || quote.text || quote.embeddedText || "").trim();
+  if (raw) return raw;
+  if (quote.embeddedImage || quote.type === 3) return "[图片]";
+  if (quote.type === 47) return "[表情包]";
+  if (quote.type === 34) return "[语音]";
+  if (quote.type === 43 || quote.type === 62) return "[视频]";
+  if (quote.type === 49 && quote.appMessageType === 6) return "[文件]";
+  if (quote.type === 49 && quote.appMessageType === 19) return "[聊天记录]";
+  if (quote.type === 49 && quote.appMessageType === 5) return "[链接]";
+  if (quote.senderName || quote.serverId || quote.messageId) return "[引用消息]";
+  return null;
+}
+
 function isVoiceMessage(msg: WeChatMessage): boolean {
   if (msg.type === 34) return true;
   if (msg.media && msg.media.length > 0) {
@@ -634,6 +649,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [unreadBelowCount, setUnreadBelowCount] = useState(0);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [quotedJumpTargetId, setQuotedJumpTargetId] = useState<string | null>(null);
+  const quotedJumpTimerRef = useRef<number | null>(null);
 
   const activeAccount =
     accounts.find((a) => a.id === hubStatus.activeAccountId) ||
@@ -650,6 +667,60 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     },
     [agentConfig.threadAliases],
   );
+
+  const memberNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of contacts) {
+      if (c.id && c.displayName) map.set(c.id, c.displayName);
+    }
+    for (const c of chats) {
+      if (c.id && c.displayName && c.kind !== "group") {
+        map.set(c.id, c.displayName);
+      }
+    }
+    for (const [id, alias] of Object.entries(agentConfig.threadAliases || {})) {
+      if (alias?.trim()) map.set(id, alias.trim());
+    }
+    return map;
+  }, [contacts, chats, agentConfig.threadAliases]);
+
+  const resolveMemberDisplayName = useCallback(
+    (senderId?: string | null, senderName?: string | null): string | null => {
+      if (senderId) {
+        const alias = agentConfig.threadAliases?.[senderId]?.trim();
+        if (alias) return alias;
+      }
+      if (senderName && senderName.trim()) return senderName.trim();
+      if (senderId) {
+        const known = memberNameMap.get(senderId);
+        if (known) return known;
+      }
+      return null;
+    },
+    [agentConfig.threadAliases, memberNameMap],
+  );
+
+  const jumpToQuotedMessage = useCallback((targetId: string) => {
+    const el = messageRefs.current[targetId];
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setQuotedJumpTargetId(targetId);
+    if (quotedJumpTimerRef.current !== null) {
+      window.clearTimeout(quotedJumpTimerRef.current);
+    }
+    quotedJumpTimerRef.current = window.setTimeout(() => {
+      setQuotedJumpTargetId(null);
+      quotedJumpTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (quotedJumpTimerRef.current !== null) {
+        window.clearTimeout(quotedJumpTimerRef.current);
+      }
+    };
+  }, []);
 
   const getThreadRoleById = useCallback(
     (threadId: string, kind?: string): RbacRoleState => {
@@ -1976,6 +2047,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         msg.body || "",
         msg.quote?.body || "",
         msg.quote?.text || "",
+        msg.quote?.embeddedText || "",
         msg.link?.title || "",
         msg.link?.description || "",
         msg.senderName || "",
@@ -3449,12 +3521,35 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       skipVoice: voiceMsg,
                       skipFile: fileMsg,
                     });
-                    const quoteText = msg.quote?.body || msg.quote?.text;
+                    const quoteText = getQuoteDisplayText(msg.quote);
+                    const quoteIsSelf = Boolean(
+                      msg.quote &&
+                        (msg.quote.direction === "outgoing" ||
+                          (activeAccount?.ownUsername &&
+                            msg.quote.senderId === activeAccount.ownUsername)),
+                    );
+                    const quoteSenderLabel = msg.quote
+                      ? quoteIsSelf
+                        ? activeAccount?.alias || msg.quote.senderName || "我"
+                        : resolveMemberDisplayName(msg.quote.senderId, msg.quote.senderName) ||
+                          msg.quote.senderName ||
+                          null
+                      : null;
+                    const quoteTargetMsg = msg.quote
+                      ? visibleMessages.find(
+                          (m) =>
+                            (msg.quote?.messageId && m.id === msg.quote.messageId) ||
+                            (msg.quote?.serverId && m.serverId === msg.quote.serverId),
+                        ) || null
+                      : null;
+                    const isQuotedJumpTarget = quotedJumpTargetId === msg.id;
 
                     const senderLabel = outgoing
                       ? activeAccount?.alias || activeAccount?.ownUsername || "我"
                       : selectedChat.kind === "group"
-                        ? msg.senderName || msg.senderId || "群成员"
+                        ? resolveMemberDisplayName(msg.senderId, msg.senderName) ||
+                          msg.senderId ||
+                          "群成员"
                         : getDisplayName(selectedChat.id, msg.senderName || selectedChat.displayName);
                     const quotePreviewText =
                       msg.body?.trim() ||
@@ -3529,16 +3624,30 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                               } ${
                                 isActiveSearchMatch
                                   ? "ring-2 ring-amber-400/75 shadow-md"
-                                  : isSearchMatch
-                                    ? "ring-1 ring-amber-400/35"
-                                    : ""
+                                  : isQuotedJumpTarget
+                                    ? "ring-2 ring-accent/80 shadow-md"
+                                    : isSearchMatch
+                                      ? "ring-1 ring-amber-400/35"
+                                      : ""
                               }`}
                             >
                               {msg.quote && quoteText && (
-                                <div className="pl-3 py-1.5 border-l-2 border-accent/50 bubble-inset rounded-r-lg text-[12.5px] text-muted leading-snug min-w-0">
-                                  {msg.quote.senderName && (
+                                <div
+                                  onClick={
+                                    quoteTargetMsg
+                                      ? () => jumpToQuotedMessage(quoteTargetMsg.id)
+                                      : undefined
+                                  }
+                                  title={quoteTargetMsg ? "点击定位到被引用的原消息" : undefined}
+                                  className={`pl-3 pr-2 py-1.5 border-l-2 border-accent/50 bubble-inset rounded-r-lg text-[12.5px] text-muted leading-snug min-w-0 ${
+                                    quoteTargetMsg
+                                      ? "cursor-pointer hover:bg-surface-2/80 transition-colors"
+                                      : ""
+                                  }`}
+                                >
+                                  {quoteSenderLabel && (
                                     <span className="font-medium text-secondary mr-1.5">
-                                      {msg.quote.senderName}
+                                      {quoteSenderLabel}
                                     </span>
                                   )}
                                   <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">

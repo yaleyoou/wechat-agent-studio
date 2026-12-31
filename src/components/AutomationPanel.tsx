@@ -1039,7 +1039,7 @@ export const AutomationPanel: React.FC<AutomationPanelProps> = ({
                   }
                 />
                 <SwitchRow
-                  title="群聊仅 @ 我时回复"
+                  title="群聊仅 @ 我或引用我时回复"
                   desc="白名单群聊中仅当有人 @ 你或引用你时介入"
                   checked={draft.groupRequireMention}
                   onChange={(v) => setDraft({ ...draft, groupRequireMention: v })}

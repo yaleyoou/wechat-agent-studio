@@ -210,7 +210,7 @@ function mapChatHistory(raw: unknown): WeChatChatHistory | null {
   };
 }
 
-function mapMessage(raw: Record<string, unknown>): WeChatMessage {
+export function mapMessage(raw: Record<string, unknown>): WeChatMessage {
   const mentions = raw.mentions && typeof raw.mentions === "object"
     ? (raw.mentions as Record<string, unknown>)
     : null;
@@ -221,6 +221,17 @@ function mapMessage(raw: Record<string, unknown>): WeChatMessage {
     ? (raw.link as Record<string, unknown>)
     : null;
   const mediaList = Array.isArray(raw.media) ? raw.media : undefined;
+
+  const quoteEmbeddedText =
+    quote && typeof quote.embeddedText === "string" ? quote.embeddedText : null;
+  const quoteBody =
+    quote && typeof quote.body === "string" && quote.body.trim()
+      ? quote.body
+      : quote && typeof quote.text === "string" && quote.text.trim()
+        ? quote.text
+        : quoteEmbeddedText && quoteEmbeddedText.trim()
+          ? quoteEmbeddedText
+          : null;
 
   return {
     id: String(raw.id ?? ""),
@@ -244,9 +255,26 @@ function mapMessage(raw: Record<string, unknown>): WeChatMessage {
       : null,
     quote: quote
       ? {
-          body: typeof quote.body === "string" ? quote.body : null,
-          text: typeof quote.text === "string" ? quote.text : null,
+          body: quoteBody,
+          text: quoteBody,
+          embeddedText: quoteEmbeddedText,
+          embeddedImage: Boolean(quote.embeddedImage),
+          senderId: typeof quote.senderId === "string" ? quote.senderId : null,
           senderName: typeof quote.senderName === "string" ? quote.senderName : null,
+          direction: typeof quote.direction === "string" ? quote.direction : null,
+          serverId:
+            typeof quote.serverId === "string" || typeof quote.serverId === "number"
+              ? String(quote.serverId)
+              : null,
+          messageId:
+            typeof quote.messageId === "string"
+              ? quote.messageId
+              : typeof quote.id === "string"
+                ? quote.id
+                : null,
+          type: typeof quote.type === "number" ? quote.type : null,
+          appMessageType: typeof quote.appMessageType === "number" ? quote.appMessageType : null,
+          state: typeof quote.state === "string" ? quote.state : null,
         }
       : null,
     link: link

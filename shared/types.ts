@@ -194,7 +194,16 @@ export interface WeChatMessage {
   quote?: {
     body?: string | null;
     text?: string | null;
+    embeddedText?: string | null;
+    embeddedImage?: boolean;
+    senderId?: string | null;
     senderName?: string | null;
+    direction?: "incoming" | "outgoing" | string | null;
+    serverId?: string | null;
+    messageId?: string | null;
+    type?: number | null;
+    appMessageType?: number | null;
+    state?: string | null;
   } | null;
   link?: {
     title?: string | null;
