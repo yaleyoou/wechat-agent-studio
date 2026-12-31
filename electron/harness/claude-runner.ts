@@ -70,6 +70,7 @@ function spawnCommand(
     stdinText?: string;
     timeoutMs: number;
     signal?: AbortSignal;
+    onStdoutLine?: (line: string) => void;
   }
 ): Promise<SubprocessOutput> {
   return new Promise((resolve, reject) => {
@@ -129,8 +130,24 @@ function spawnCommand(
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
+    let stdoutLineBuf = "";
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
+      if (options.onStdoutLine) {
+        stdoutLineBuf += chunk;
+        const lines = stdoutLineBuf.split(/\r?\n/);
+        stdoutLineBuf = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim();
+          if (trimmed) {
+            try {
+              options.onStdoutLine(trimmed);
+            } catch {
+              // ignore progress handler errors
+            }
+          }
+        }
+      }
     });
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
@@ -334,19 +351,49 @@ function parseClaudeOutput(stdout: string): ParsedClaudeJson {
       }
     }
   } catch {
-    // Try scanning line-by-line from the end for a JSON result line
+    // NDJSON stream-json output: scan lines, prefer final `type === "result"` record and merge sessionId/usage
     const lines = trimmed.split(/\r?\n/);
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i].trim();
+    let best: ParsedClaudeJson | null = null;
+    let fallbackSessionId: string | null = null;
+    let fallbackText = "";
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
       if (!line.startsWith("{") || !line.endsWith("}")) continue;
       try {
-        const rec = JSON.parse(line) as unknown;
-        if (rec && typeof rec === "object" && !Array.isArray(rec)) {
-          return extractClaudeRecord(rec as Record<string, unknown>);
+        const rec = JSON.parse(line) as Record<string, unknown>;
+        const sid =
+          typeof rec.session_id === "string" && rec.session_id
+            ? rec.session_id
+            : typeof rec.sessionId === "string" && rec.sessionId
+              ? rec.sessionId
+              : null;
+        if (sid) fallbackSessionId = sid;
+        if (rec.type === "assistant" && rec.message && typeof rec.message === "object") {
+          const msg = rec.message as Record<string, unknown>;
+          if (Array.isArray(msg.content)) {
+            const texts = msg.content
+              .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === "object" && (b as Record<string, unknown>).type === "text"))
+              .map((b) => String(b.text || ""))
+              .join("");
+            if (texts.trim()) fallbackText = texts.trim();
+          }
+        }
+        if (rec.type === "result" || typeof rec.result === "string") {
+          best = extractClaudeRecord(rec);
         }
       } catch {
         // continue
       }
+    }
+    if (best) {
+      return {
+        ...best,
+        reply: best.reply || fallbackText,
+        sessionId: best.sessionId ?? fallbackSessionId,
+      };
+    }
+    if (fallbackText || fallbackSessionId) {
+      return { reply: fallbackText, sessionId: fallbackSessionId, isError: false, errorMessage: null };
     }
   }
 
@@ -518,7 +565,9 @@ export class ClaudeRunner implements IHarnessRunner {
     settingsFilePath: string | null,
     resumeSessionId: string | null
   ): string[] {
-    const args: string[] = ["-p", "--output-format", "json"];
+    const args: string[] = req.onProgress
+      ? ["-p", "--output-format", "stream-json", "--verbose"]
+      : ["-p", "--output-format", "json"];
 
     if (req.sandboxMode === "danger-full-access") {
       args.push("--dangerously-skip-permissions");
@@ -568,6 +617,127 @@ export class ClaudeRunner implements IHarnessRunner {
   ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
     const args = this.buildArgs(req, settingsFilePath, resumeSessionId);
     const stdinPrompt = formatPromptWithImages(req.prompt, req.imagePaths);
+    const toolMeta = new Map<string, { kind: "command" | "search" | "tool"; label: string; detail?: string }>();
+    const handleProgressLine = req.onProgress
+      ? (line: string) => {
+          if (!line.startsWith("{")) return;
+          try {
+            const obj = JSON.parse(line) as Record<string, unknown>;
+            const type = String(obj.type || "");
+            if (type === "system" && obj.subtype === "init") {
+              req.onProgress?.({ kind: "status", label: "开始推理" });
+              return;
+            }
+            if (type === "assistant" && obj.message && typeof obj.message === "object") {
+              const msg = obj.message as Record<string, unknown>;
+              const blocks = Array.isArray(msg.content) ? msg.content : [];
+              for (const rawBlock of blocks) {
+                if (!rawBlock || typeof rawBlock !== "object") continue;
+                const b = rawBlock as Record<string, unknown>;
+                const bType = String(b.type || "");
+                if (bType === "thinking") {
+                  const thought = String(b.thinking ?? b.text ?? "").trim();
+                  if (thought) {
+                    req.onProgress?.({
+                      kind: "thinking",
+                      label: "思考",
+                      detail: thought.replace(/\s+/g, " ").slice(0, 420),
+                      done: true,
+                    });
+                  }
+                } else if (bType === "tool_use") {
+                  const id = typeof b.id === "string" ? b.id : undefined;
+                  const name = String(b.name || "工具");
+                  const input =
+                    b.input && typeof b.input === "object" && !Array.isArray(b.input)
+                      ? (b.input as Record<string, unknown>)
+                      : {};
+                  if (name === "TodoWrite" && Array.isArray(input.todos)) {
+                    const plan = input.todos
+                      .map((t) => {
+                        if (!t || typeof t !== "object") return null;
+                        const rec = t as Record<string, unknown>;
+                        const title = String(rec.content ?? rec.title ?? "").trim();
+                        if (!title) return null;
+                        const st = String(rec.status || "").toLowerCase();
+                        const status =
+                          st === "completed" || st === "done"
+                            ? ("done" as const)
+                            : st === "in_progress"
+                              ? ("in_progress" as const)
+                              : ("pending" as const);
+                        return { title: title.slice(0, 120), status };
+                      })
+                      .filter((x): x is { title: string; status: "pending" | "in_progress" | "done" } => Boolean(x));
+                    if (plan.length > 0) {
+                      const doneCount = plan.filter((p) => p.status === "done").length;
+                      req.onProgress?.({
+                        kind: "plan",
+                        itemId: "claude-plan",
+                        label: `执行计划 (${doneCount}/${plan.length})`,
+                        done: doneCount === plan.length,
+                        plan,
+                      });
+                    }
+                    continue;
+                  }
+                  let kind: "command" | "search" | "tool" = "tool";
+                  let label = `调用 ${name}`;
+                  let detail: string | undefined;
+                  if (name === "Bash") {
+                    kind = "command";
+                    label = "执行命令";
+                    detail = String(input.command || "").trim().slice(0, 240) || undefined;
+                  } else if (name === "WebSearch" || name === "WebFetch") {
+                    kind = "search";
+                    label = "联网检索";
+                    detail = String(input.query || input.url || "").trim().slice(0, 200) || undefined;
+                  } else if (name === "Read" || name === "Glob" || name === "Grep") {
+                    label = name === "Read" ? "查阅文件" : "搜索代码";
+                    detail = String(input.file_path || input.pattern || input.path || "").trim().slice(0, 200) || undefined;
+                  } else if (name === "Edit" || name === "Write" || name === "MultiEdit") {
+                    label = "修改文件";
+                    detail = String(input.file_path || "").trim().slice(0, 200) || undefined;
+                  }
+                  if (id) toolMeta.set(id, { kind, label, detail });
+                  req.onProgress?.({ kind, itemId: id, label, detail, done: false });
+                } else if (bType === "text") {
+                  const txt = String(b.text || "").trim();
+                  if (txt) {
+                    req.onProgress?.({
+                      kind: "text",
+                      label: "生成答复",
+                      detail: txt.replace(/\s+/g, " ").slice(0, 200),
+                      done: true,
+                    });
+                  }
+                }
+              }
+            } else if (type === "user" && obj.message && typeof obj.message === "object") {
+              const msg = obj.message as Record<string, unknown>;
+              const blocks = Array.isArray(msg.content) ? msg.content : [];
+              for (const rawBlock of blocks) {
+                if (!rawBlock || typeof rawBlock !== "object") continue;
+                const b = rawBlock as Record<string, unknown>;
+                if (b.type === "tool_result" && typeof b.tool_use_id === "string") {
+                  const meta = toolMeta.get(b.tool_use_id);
+                  if (meta) {
+                    req.onProgress?.({
+                      kind: b.is_error ? "error" : meta.kind,
+                      itemId: b.tool_use_id,
+                      label: b.is_error ? `${meta.label}失败` : `已${meta.label}`,
+                      detail: meta.detail,
+                      done: true,
+                    });
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore non-JSON progress lines
+          }
+        }
+      : undefined;
 
     const res = await spawnCommand(binaryPath, args, {
       cwd: req.workspaceDir,
@@ -575,6 +745,7 @@ export class ClaudeRunner implements IHarnessRunner {
       stdinText: stdinPrompt,
       timeoutMs: req.timeoutMs,
       signal: req.signal,
+      onStdoutLine: handleProgressLine,
     });
 
     if (res.aborted) {

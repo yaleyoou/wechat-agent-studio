@@ -776,21 +776,74 @@ export class CodexRunner implements IHarnessRunner {
                 req.onProgress?.({ kind: "status", label: "开始推理" });
                 return;
               }
-              if (evtType === "item.started" || evtType === "item.completed") {
+              if (evtType === "item.started" || evtType === "item.updated" || evtType === "item.completed") {
                 const item =
                   obj.item && typeof obj.item === "object"
                     ? (obj.item as Record<string, unknown>)
                     : null;
                 if (!item) return;
+                const itemId = typeof item.id === "string" && item.id ? item.id : undefined;
+                const isDone = evtType === "item.completed";
                 const itemType = String(item.type || "").toLowerCase();
-                if (itemType === "command_execution" && evtType === "item.started") {
+
+                if (itemType === "todo_list" || itemType === "plan") {
+                  const rawItems = Array.isArray(item.items)
+                    ? item.items
+                    : Array.isArray(item.steps)
+                      ? item.steps
+                      : [];
+                  const plan = rawItems
+                    .map((entry) => {
+                      if (!entry || typeof entry !== "object") return null;
+                      const rec = entry as Record<string, unknown>;
+                      const title = String(rec.text ?? rec.title ?? rec.step ?? "").trim();
+                      if (!title) return null;
+                      const rawStatus = String(rec.status ?? "").toLowerCase();
+                      const status =
+                        rec.completed === true || rawStatus === "done" || rawStatus === "completed"
+                          ? ("done" as const)
+                          : rawStatus === "in_progress" || rawStatus === "running"
+                            ? ("in_progress" as const)
+                            : rawStatus === "failed" || rawStatus === "error"
+                              ? ("failed" as const)
+                              : ("pending" as const);
+                      return { title: title.slice(0, 120), status };
+                    })
+                    .filter((x): x is { title: string; status: "pending" | "in_progress" | "done" | "failed" } => Boolean(x));
+                  if (plan.length > 0) {
+                    const doneCount = plan.filter((p) => p.status === "done").length;
+                    req.onProgress?.({
+                      kind: "plan",
+                      itemId: itemId || "codex-plan",
+                      label: `执行计划 (${doneCount}/${plan.length})`,
+                      done: doneCount === plan.length,
+                      plan,
+                    });
+                  }
+                  return;
+                }
+
+                if (itemType === "command_execution") {
                   const cmd = typeof item.command === "string" ? item.command.trim() : "";
-                  req.onProgress?.({
-                    kind: "command",
-                    label: "执行命令",
-                    detail: cmd.slice(0, 180) || undefined,
-                  });
-                } else if (itemType === "web_search" && evtType === "item.started") {
+                  if (evtType === "item.started") {
+                    req.onProgress?.({
+                      kind: "command",
+                      itemId,
+                      label: "执行命令",
+                      detail: cmd.slice(0, 240) || undefined,
+                      done: false,
+                    });
+                  } else if (isDone) {
+                    const exitCode = typeof item.exit_code === "number" ? item.exit_code : null;
+                    req.onProgress?.({
+                      kind: exitCode !== null && exitCode !== 0 ? "error" : "command",
+                      itemId,
+                      label: exitCode !== null && exitCode !== 0 ? `命令退出 (${exitCode})` : "已执行命令",
+                      detail: cmd.slice(0, 240) || undefined,
+                      done: true,
+                    });
+                  }
+                } else if (itemType === "web_search") {
                   const q =
                     typeof item.query === "string"
                       ? item.query.trim()
@@ -799,10 +852,12 @@ export class CodexRunner implements IHarnessRunner {
                         : "";
                   req.onProgress?.({
                     kind: "search",
-                    label: "联网检索",
-                    detail: q.slice(0, 180) || undefined,
+                    itemId,
+                    label: isDone ? "已检索网页" : "联网检索",
+                    detail: q.slice(0, 200) || undefined,
+                    done: isDone,
                   });
-                } else if (itemType === "file_change" && evtType === "item.completed") {
+                } else if (itemType === "file_change") {
                   const changes = Array.isArray(item.changes) ? item.changes : [];
                   const paths = changes
                     .map((c) =>
@@ -811,36 +866,44 @@ export class CodexRunner implements IHarnessRunner {
                         : ""
                     )
                     .filter(Boolean)
-                    .slice(0, 3);
+                    .slice(0, 4);
                   req.onProgress?.({
                     kind: "tool",
-                    label: "修改文件",
+                    itemId,
+                    label: isDone ? "已修改文件" : "修改文件",
                     detail: paths.join(", ") || undefined,
+                    done: isDone,
                   });
-                } else if (itemType === "mcp_tool_call" && evtType === "item.started") {
+                } else if (itemType === "mcp_tool_call") {
                   const toolName =
                     [item.server, item.tool].filter((x) => typeof x === "string" && x).join("/") ||
                     "MCP 工具";
                   req.onProgress?.({
                     kind: "tool",
-                    label: `调用 ${toolName}`,
+                    itemId,
+                    label: isDone ? `已调用 ${toolName}` : `调用 ${toolName}`,
+                    done: isDone,
                   });
-                } else if (itemType === "reasoning" && evtType === "item.completed") {
+                } else if (itemType === "reasoning") {
                   const summary = typeof item.text === "string" ? item.text.trim() : "";
-                  if (summary) {
+                  if (summary || evtType === "item.started") {
                     req.onProgress?.({
                       kind: "thinking",
-                      label: "推理思考",
-                      detail: summary.replace(/\s+/g, " ").slice(0, 160),
+                      itemId,
+                      label: isDone ? "思考" : "正在思考",
+                      detail: summary ? summary.replace(/\s+/g, " ").slice(0, 420) : undefined,
+                      done: isDone,
                     });
                   }
-                } else if (itemType === "agent_message" && evtType === "item.completed") {
+                } else if (itemType === "agent_message" && (evtType === "item.updated" || isDone)) {
                   const txt = typeof item.text === "string" ? item.text.trim() : "";
                   if (txt) {
                     req.onProgress?.({
                       kind: "text",
-                      label: "生成答复",
-                      detail: txt.replace(/\s+/g, " ").slice(0, 160),
+                      itemId,
+                      label: isDone ? "已生成答复" : "正在撰写答复",
+                      detail: txt.replace(/\s+/g, " ").slice(0, 200),
+                      done: isDone,
                     });
                   }
                 }

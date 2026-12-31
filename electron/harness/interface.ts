@@ -1,4 +1,5 @@
 import type {
+  AssistantPlanStep,
   FetchModelsRequest,
   FetchModelsResult,
   HarnessDetection,
@@ -29,9 +30,12 @@ export interface HarnessRunRequest {
   extraEnv?: Record<string, string>;
   signal?: AbortSignal;
   onProgress?: (event: {
-    kind: "status" | "thinking" | "search" | "command" | "tool" | "text" | "error";
+    kind: "status" | "thinking" | "search" | "command" | "tool" | "plan" | "text" | "error";
     label: string;
     detail?: string;
+    itemId?: string;
+    done?: boolean;
+    plan?: AssistantPlanStep[];
   }) => void;
 }
 

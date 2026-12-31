@@ -12,7 +12,10 @@ import {
   type AppSnapshot,
   type AssistantActionBadge,
   type AssistantAttachment,
+  type AssistantLiveProgress,
   type AssistantMessage,
+  type AssistantPlanStep,
+  type AssistantProgressStep,
   type CompactMemoryResult,
   type ConsolidateMemoryResult,
   type ContextInjectedBlock,
@@ -501,6 +504,8 @@ export class AgentEngine {
   private readonly activeSubagents = new Map<string, ActiveSubagentTask>();
   private readonly recentSubagents: ActiveSubagentInfo[] = [];
   private readonly pendingSubagentNotes = new Map<string, string[]>();
+  private assistantProgress: AssistantLiveProgress | null = null;
+  private assistantProgressEmitTimer: NodeJS.Timeout | null = null;
   private readonly debounceBuffers = new Map<string, DebounceEntry>();
   private readonly latestThreadSeq = new Map<string, number>();
   private readonly suppressedPriorReply = new Set<string>();
@@ -748,6 +753,15 @@ export class AgentEngine {
       debouncingThreads: Array.from(this.debounceBuffers.keys()),
       activeSubagents,
       recentSubagents: this.recentSubagents.slice(0, MAX_RECENT_SUBAGENTS),
+      assistantProgress: this.assistantProgress
+        ? {
+            ...this.assistantProgress,
+            steps: this.assistantProgress.steps.map((s) => ({ ...s })),
+            ...(this.assistantProgress.plan
+              ? { plan: this.assistantProgress.plan.map((p) => ({ ...p })) }
+              : {}),
+          }
+        : null,
       sessionCount: this.memoryManager.getSessionCount(),
       stickerCount: this.stickerManager.getCount(),
       startedAt: this.startedAt,
@@ -8000,6 +8014,7 @@ export class AgentEngine {
       ...(partial.model ? { model: partial.model } : {}),
       ...(partial.attachments?.length ? { attachments: partial.attachments } : {}),
       ...(partial.actions?.length ? { actions: partial.actions } : {}),
+      ...(partial.thinkingTrace ? { thinkingTrace: partial.thinkingTrace } : {}),
       ...(partial.source ? { source: partial.source } : {}),
     };
     this.assistantMessages = [...this.assistantMessages, msg].slice(-200);
@@ -8125,6 +8140,113 @@ export class AgentEngine {
     ]
       .filter(Boolean)
       .join("\n");
+  }
+
+  private scheduleAssistantProgressEmit(immediate = false): void {
+    if (immediate) {
+      if (this.assistantProgressEmitTimer) {
+        clearTimeout(this.assistantProgressEmitTimer);
+        this.assistantProgressEmitTimer = null;
+      }
+      this.emitRuntimeState();
+      return;
+    }
+    if (this.assistantProgressEmitTimer) return;
+    this.assistantProgressEmitTimer = setTimeout(() => {
+      this.assistantProgressEmitTimer = null;
+      this.emitRuntimeState();
+    }, 100);
+    this.assistantProgressEmitTimer.unref?.();
+  }
+
+  private pushAssistantProgress(ev: {
+    kind: AssistantProgressStep["kind"];
+    label: string;
+    detail?: string;
+    itemId?: string;
+    done?: boolean;
+    plan?: AssistantPlanStep[];
+  }): void {
+    if (!this.assistantProgress || !this.assistantProgress.active) return;
+    const now = Date.now();
+    const prog = this.assistantProgress;
+
+    if (ev.plan && ev.plan.length > 0) {
+      prog.plan = ev.plan.map((p) => ({ ...p }));
+      const activeStep = prog.plan.find((p) => p.status === "in_progress");
+      prog.currentKind = "plan";
+      prog.currentLabel = activeStep ? activeStep.title : ev.label;
+      prog.currentDetail = undefined;
+      this.scheduleAssistantProgressEmit(false);
+      return;
+    }
+
+    if (ev.kind === "status") {
+      prog.currentKind = "status";
+      prog.currentLabel = ev.label || "开始推理";
+      prog.currentDetail = ev.detail;
+      this.scheduleAssistantProgressEmit(false);
+      return;
+    }
+
+    const stepId = ev.itemId || `${ev.kind}-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    const existingIdx = ev.itemId ? prog.steps.findIndex((s) => s.id === ev.itemId) : -1;
+    const nextStatus: "running" | "done" | "error" =
+      ev.kind === "error" ? "error" : ev.done ? "done" : "running";
+
+    if (existingIdx >= 0) {
+      const prev = prog.steps[existingIdx];
+      prog.steps[existingIdx] = {
+        ...prev,
+        kind: ev.kind,
+        label: ev.label || prev.label,
+        detail: ev.detail !== undefined ? ev.detail : prev.detail,
+        status: nextStatus,
+        durationMs: nextStatus === "running" ? undefined : Math.max(100, now - prev.ts),
+      };
+    } else {
+      // Mark earlier running step of same/different kind without itemId as done so durations stay accurate
+      if (!ev.itemId && prog.steps.length > 0) {
+        const last = prog.steps[prog.steps.length - 1];
+        if (last.status === "running") {
+          last.status = "done";
+          last.durationMs = Math.max(100, now - last.ts);
+        }
+      }
+      // Deduplicate identical consecutive step
+      const last = prog.steps[prog.steps.length - 1];
+      const isDup =
+        last &&
+        last.kind === ev.kind &&
+        last.label === ev.label &&
+        (last.detail || "") === (ev.detail || "");
+      if (!isDup) {
+        prog.steps.push({
+          id: stepId,
+          ts: now,
+          kind: ev.kind,
+          label: ev.label,
+          ...(ev.detail ? { detail: ev.detail } : {}),
+          status: nextStatus,
+          ...(nextStatus !== "running" ? { durationMs: 100 } : {}),
+        });
+        if (prog.steps.length > 36) {
+          prog.steps = prog.steps.slice(-36);
+        }
+      }
+    }
+
+    prog.currentKind = ev.kind;
+    prog.currentLabel =
+      nextStatus === "running"
+        ? ev.label
+        : ev.kind === "thinking"
+          ? "继续推理"
+          : ev.kind === "text"
+            ? "整理答复"
+            : "思考中";
+    prog.currentDetail = nextStatus === "running" ? ev.detail : undefined;
+    this.scheduleAssistantProgressEmit(false);
   }
 
   async sendAssistantMessage(req: SendAssistantMessageRequest): Promise<{
@@ -8257,6 +8379,28 @@ export class AgentEngine {
         });
 
         const startedAt = Date.now();
+        this.assistantProgress = {
+          active: true,
+          startedAt,
+          harness,
+          model: activeModelLabel || undefined,
+          currentKind: "status",
+          currentLabel: "正在连接引擎",
+          steps: [],
+        };
+        this.scheduleAssistantProgressEmit(true);
+
+        const onAssistantProgress = (ev: {
+          kind: AssistantProgressStep["kind"];
+          label: string;
+          detail?: string;
+          itemId?: string;
+          done?: boolean;
+          plan?: AssistantPlanStep[];
+        }) => {
+          this.pushAssistantProgress(ev);
+        };
+
         const runTimeoutMs = Math.max(180_000, Number(cfg.turnTimeoutMs || 120_000) * 2);
         let result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
           workspaceDir: ctx.runWorkspaceDir,
@@ -8268,6 +8412,7 @@ export class AgentEngine {
           timeoutMs: runTimeoutMs,
           isolateCodingInstructions: false,
           signal: controller.signal,
+          onProgress: onAssistantProgress,
           ...(providerIdOverride ? { providerIdOverride } : {}),
           ...(modelOverride ? { modelOverride } : {}),
           ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
@@ -8275,6 +8420,11 @@ export class AgentEngine {
         });
 
         if (compat.session?.sessionId && !result.reply.trim() && !controller.signal.aborted) {
+          this.pushAssistantProgress({
+            kind: "status",
+            label: "重建会话上下文",
+            detail: "续聊返回为空，正在以完整上下文重试",
+          });
           await this.memoryManager.resetSession(ASSISTANT_THREAD_ID).catch(() => {});
           result = await this.providerManager.runWithHarness(harness, cfg.activeProviderIds, {
             workspaceDir: ctx.runWorkspaceDir,
@@ -8286,6 +8436,7 @@ export class AgentEngine {
             timeoutMs: runTimeoutMs,
             isolateCodingInstructions: false,
             signal: controller.signal,
+            onProgress: onAssistantProgress,
             ...(providerIdOverride ? { providerIdOverride } : {}),
             ...(modelOverride ? { modelOverride } : {}),
             ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
@@ -8388,6 +8539,24 @@ export class AgentEngine {
         }
 
         const elapsedMs = Date.now() - startedAt;
+        const capturedSteps = (this.assistantProgress?.steps || [])
+          .filter((s) => s.kind !== "text")
+          .map((s) => ({
+            ...s,
+            status: s.status === "running" ? ("done" as const) : s.status,
+            durationMs: s.durationMs ?? Math.max(100, Date.now() - s.ts),
+          }))
+          .slice(-24);
+        const capturedPlan = this.assistantProgress?.plan?.map((p) => ({ ...p }));
+        const thinkingTrace =
+          capturedSteps.length > 0 || (capturedPlan && capturedPlan.length > 0)
+            ? {
+                elapsedMs,
+                steps: capturedSteps,
+                ...(capturedPlan && capturedPlan.length > 0 ? { plan: capturedPlan } : {}),
+              }
+            : undefined;
+
         const replyMessage = this.appendAssistantMessage({
           role: "assistant",
           text:
@@ -8401,6 +8570,7 @@ export class AgentEngine {
           model: activeModelLabel || undefined,
           attachments: replyAttachments.length > 0 ? replyAttachments : undefined,
           actions: actionBadges.length > 0 ? actionBadges : undefined,
+          ...(thinkingTrace ? { thinkingTrace } : {}),
           source: req.source || "studio",
         });
 
@@ -8439,6 +8609,11 @@ export class AgentEngine {
         });
         return { ok: false, userMessage, error: msg };
       } finally {
+        if (this.assistantProgressEmitTimer) {
+          clearTimeout(this.assistantProgressEmitTimer);
+          this.assistantProgressEmitTimer = null;
+        }
+        this.assistantProgress = null;
         this.inFlightThreads.delete(ASSISTANT_THREAD_ID);
         if (this.threadAbortControllers.get(ASSISTANT_THREAD_ID) === controller) {
           this.threadAbortControllers.delete(ASSISTANT_THREAD_ID);

@@ -797,9 +797,42 @@ export interface ActivityEvent {
 
 export interface SubagentStepEvent {
   ts: number;
-  kind: "status" | "thinking" | "search" | "command" | "tool" | "text" | "error";
+  kind: "status" | "thinking" | "search" | "command" | "tool" | "plan" | "text" | "error";
   label: string;
   detail?: string;
+}
+
+export interface AssistantPlanStep {
+  title: string;
+  status: "pending" | "in_progress" | "done" | "failed";
+}
+
+export interface AssistantProgressStep {
+  id: string;
+  ts: number;
+  kind: "status" | "thinking" | "search" | "command" | "tool" | "plan" | "text" | "error";
+  label: string;
+  detail?: string;
+  durationMs?: number;
+  status?: "running" | "done" | "error";
+}
+
+export interface AssistantLiveProgress {
+  active: boolean;
+  startedAt: number;
+  harness: HarnessId;
+  model?: string;
+  currentKind: AssistantProgressStep["kind"];
+  currentLabel: string;
+  currentDetail?: string;
+  steps: AssistantProgressStep[];
+  plan?: AssistantPlanStep[];
+}
+
+export interface AssistantThinkingTrace {
+  elapsedMs: number;
+  steps: AssistantProgressStep[];
+  plan?: AssistantPlanStep[];
 }
 
 export interface ActiveSubagentInfo {
@@ -829,6 +862,7 @@ export interface AgentRuntimeState {
   debouncingThreads: string[];
   activeSubagents?: ActiveSubagentInfo[];
   recentSubagents?: ActiveSubagentInfo[];
+  assistantProgress?: AssistantLiveProgress | null;
   sessionCount: number;
   stickerCount: number;
   startedAt: number | null;
@@ -891,6 +925,7 @@ export interface AssistantMessage {
   model?: string;
   attachments?: AssistantAttachment[];
   actions?: AssistantActionBadge[];
+  thinkingTrace?: AssistantThinkingTrace;
   source?: "studio" | "pet" | "schedule" | "subagent" | "memo";
 }
 

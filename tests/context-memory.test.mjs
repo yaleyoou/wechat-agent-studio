@@ -115,6 +115,7 @@ function makeStubHub({ accountId = "acc-1", messagesByThread = {} } = {}) {
     },
     getClient: () => client,
     getActiveAccountId: () => currentAccountId,
+    getConfig: () => ({ mode: "managed", host: "127.0.0.1", port: 16174, dataDir: "" }),
     resolveBinary: (name) => name,
     getStatus: () => ({ running: true, healthy: true, activeAccountId: currentAccountId }),
   };
@@ -551,6 +552,71 @@ test("Proposal 7: Telemetry distinguishes reported 0 from unreported null, never
     console.log(
       `[Context Benchmark] Legacy re-dump: ${legacyInstruction.length} chars | New incremental sync: ${newDelta.length} chars | Saved: ${reductionPct.toFixed(1)}%`
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Personal Assistant streams live thinking, commands, and plan progress and saves thinkingTrace", async () => {
+  const dir = makeTempDir("assistant-progress");
+  try {
+    const storeDir = path.join(dir, "store");
+    const workspaceDir = path.join(dir, "workspace");
+    const cfg = makeBaseConfig();
+    const hub = makeStubHub({ accountId: "acc-A" });
+    const observedProgress = [];
+
+    const providerManager = makeStubHarnessHarness(async (_h, _ids, req) => {
+      assert.equal(typeof req.onProgress, "function", "sendAssistantMessage must wire onProgress");
+      req.onProgress({ kind: "thinking", itemId: "r1", label: "正在思考", detail: "分析 MegaKDA 算子源码结构", done: false });
+      req.onProgress({ kind: "thinking", itemId: "r1", label: "思考", detail: "分析 MegaKDA 算子源码结构与接口", done: true });
+      req.onProgress({ kind: "command", itemId: "c1", label: "执行命令", detail: "git log -3 --oneline", done: false });
+      req.onProgress({ kind: "command", itemId: "c1", label: "已执行命令", detail: "git log -3 --oneline", done: true });
+      req.onProgress({
+        kind: "plan",
+        itemId: "p1",
+        label: "执行计划 (1/2)",
+        plan: [
+          { title: "阅读 MegaKDA 调度源码", status: "done" },
+          { title: "讲解 Attention 前向流程", status: "in_progress" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 140));
+      return {
+        reply: "我们从 MegaKDA 调度框架开始讲。",
+        sessionId: "sess-assistant-1",
+        elapsedMs: 180,
+        harness: "codex",
+      };
+    });
+
+    const engine = new AgentEngine({
+      hubManager: hub,
+      providerManager,
+      imageGenService: stubImageGen,
+      storeDir,
+      workspaceDir,
+      getConfig: () => cfg,
+      onStateChanged: (patch) => {
+        if (patch.agentState?.assistantProgress) {
+          observedProgress.push(patch.agentState.assistantProgress);
+        }
+      },
+    });
+
+    const res = await engine.sendAssistantMessage({ text: "现在开始给我教学1", source: "studio" });
+    assert.equal(res.ok, true);
+    assert.ok(observedProgress.length >= 1, "Must stream live assistantProgress snapshots");
+    const lastLive = observedProgress[observedProgress.length - 1];
+    assert.ok(lastLive.steps.some((s) => s.kind === "thinking" && s.detail?.includes("MegaKDA")));
+    assert.ok(lastLive.steps.some((s) => s.kind === "command" && s.detail?.includes("git log")));
+    assert.equal(lastLive.plan?.length, 2);
+
+    // After completion, live progress clears cleanly and thinkingTrace is persisted on replyMessage
+    assert.equal(engine.getRuntimeState().assistantProgress, null);
+    assert.ok(res.replyMessage?.thinkingTrace);
+    assert.equal(res.replyMessage.thinkingTrace.steps.length, 2);
+    assert.equal(res.replyMessage.thinkingTrace.plan?.length, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

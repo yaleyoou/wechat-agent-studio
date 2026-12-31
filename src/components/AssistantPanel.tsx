@@ -51,6 +51,10 @@ import {
 } from "@shared/types";
 import { HARNESS_LABELS } from "./Sidebar";
 import { ModelCombobox } from "./ModelCombobox";
+import {
+  AssistantLiveProgressView,
+  AssistantTraceSummary,
+} from "./AssistantProgressView";
 
 interface AssistantPanelProps {
   agentConfig: AgentConfig;
@@ -956,9 +960,12 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     return () => window.clearTimeout(t);
   }, [copiedMsgId]);
 
+  const liveProgress = agentState.assistantProgress || null;
+  const liveProgressCount = (liveProgress?.steps?.length || 0) + (liveProgress?.plan?.length || 0);
+
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, isBusy]);
+  }, [messages.length, isBusy, liveProgressCount]);
 
   useEffect(() => {
     const el = composerRef.current;
@@ -1528,6 +1535,9 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     )}
 
                     <div className="w-full min-w-0 space-y-2.5">
+                      {msg.thinkingTrace && (
+                        <AssistantTraceSummary trace={msg.thinkingTrace} />
+                      )}
                       <AssistantMarkdown
                         text={msg.text}
                         onCopyCode={async (code) => {
@@ -1627,10 +1637,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
               })}
 
               {isBusy && (
-                <div className="flex items-center gap-2 py-1 text-[13px] text-muted">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />
-                  <span>思考中…</span>
-                </div>
+                <AssistantLiveProgressView progress={liveProgress} />
               )}
               <div ref={timelineEndRef} />
             </div>

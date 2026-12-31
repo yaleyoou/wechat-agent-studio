@@ -80,6 +80,7 @@ function spawnCommand(
     env: NodeJS.ProcessEnv;
     timeoutMs: number;
     signal?: AbortSignal;
+    onStdoutLine?: (line: string) => void;
   }
 ): Promise<SubprocessOutput> {
   return new Promise((resolve, reject) => {
@@ -139,8 +140,24 @@ function spawnCommand(
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
+    let stdoutLineBuf = "";
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
+      if (options.onStdoutLine) {
+        stdoutLineBuf += chunk;
+        const lines = stdoutLineBuf.split(/\r?\n/);
+        stdoutLineBuf = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim();
+          if (trimmed) {
+            try {
+              options.onStdoutLine(trimmed);
+            } catch {
+              // ignore progress errors
+            }
+          }
+        }
+      }
     });
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
@@ -280,19 +297,49 @@ function parseAgyOutput(stdout: string): ParsedAgyJson {
       return extractAgyRecord(parsed as Record<string, unknown>);
     }
   } catch {
-    // Scan lines backwards for a JSON object if banner/log text preceded JSON output
+    // Scan NDJSON stream-json lines, collecting sessionId/usage and preferring final result/response record
     const lines = trimmed.split(/\r?\n/);
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i].trim();
+    let best: ParsedAgyJson | null = null;
+    let fallbackSessionId: string | null = null;
+    let fallbackUsage: HarnessTokenUsage | undefined;
+    let streamedText = "";
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
       if (!line.startsWith("{") || !line.endsWith("}")) continue;
       try {
-        const rec = JSON.parse(line) as unknown;
-        if (rec && typeof rec === "object" && !Array.isArray(rec)) {
-          return extractAgyRecord(rec as Record<string, unknown>);
+        const rec = JSON.parse(line) as Record<string, unknown>;
+        const parsed = extractAgyRecord(rec);
+        if (parsed.sessionId) fallbackSessionId = parsed.sessionId;
+        if (parsed.usage) fallbackUsage = parsed.usage;
+        const rType = String(rec.type || "").toLowerCase();
+        if (rType === "result" || rType === "final" || typeof rec.response === "string" || typeof rec.result === "string") {
+          best = parsed;
+        } else if (rType === "text" || rType === "delta" || rType === "assistant") {
+          const chunk = typeof rec.text === "string" ? rec.text : typeof rec.content === "string" ? rec.content : "";
+          if (chunk) streamedText += chunk;
+        } else if (parsed.isError) {
+          best = parsed;
         }
       } catch {
         // continue
       }
+    }
+    if (best) {
+      return {
+        ...best,
+        reply: best.reply || streamedText.trim(),
+        sessionId: best.sessionId ?? fallbackSessionId,
+        usage: best.usage ?? fallbackUsage,
+      };
+    }
+    if (streamedText.trim() || fallbackSessionId) {
+      return {
+        reply: streamedText.trim(),
+        sessionId: fallbackSessionId,
+        isError: false,
+        errorMessage: null,
+        ...(fallbackUsage ? { usage: fallbackUsage } : {}),
+      };
     }
   }
 
@@ -397,7 +444,7 @@ export class AgyRunner implements IHarnessRunner {
     const timeoutSec = hasTimeout ? Math.max(5, Math.ceil(req.timeoutMs / 1000)) : 0;
     const args: string[] = [
       "--output-format",
-      "json",
+      req.onProgress ? "stream-json" : "json",
       "--mode",
       mode,
       "--add-dir",
@@ -444,11 +491,148 @@ export class AgyRunner implements IHarnessRunner {
     omitEffort = false
   ): Promise<{ reply: string; sessionId: string | null; usage?: HarnessTokenUsage }> {
     const args = this.buildArgs(req, resumeSessionId, useNoServer, omitEffort);
+    const handleProgressLine = req.onProgress
+      ? (line: string) => {
+          if (!line.startsWith("{")) return;
+          try {
+            const obj = JSON.parse(line) as Record<string, unknown>;
+            const evtType = String(obj.type || obj.event || "").toLowerCase();
+            if (evtType === "init" || evtType === "start" || evtType === "turn.started") {
+              req.onProgress?.({ kind: "status", label: "开始推理" });
+              return;
+            }
+            // Thinking / reasoning events
+            const thoughtText =
+              typeof obj.thinking === "string"
+                ? obj.thinking
+                : typeof obj.thought === "string"
+                  ? obj.thought
+                  : evtType.includes("think") || evtType.includes("reason")
+                    ? String(obj.text ?? obj.content ?? obj.delta ?? "")
+                    : "";
+            if (thoughtText.trim()) {
+              req.onProgress?.({
+                kind: "thinking",
+                itemId: typeof obj.id === "string" ? obj.id : undefined,
+                label: evtType.includes("complete") || evtType.includes("end") ? "思考" : "正在思考",
+                detail: thoughtText.replace(/\s+/g, " ").trim().slice(0, 420),
+                done: evtType.includes("complete") || evtType.includes("end"),
+              });
+              return;
+            }
+            // Plan / steps updates
+            if (Array.isArray(obj.steps)) {
+              const plan = obj.steps
+                .map((s) => {
+                  if (!s || typeof s !== "object") return null;
+                  const rec = s as Record<string, unknown>;
+                  const title = String(rec.title ?? rec.text ?? "").trim();
+                  if (!title) return null;
+                  const st = String(rec.status || "").toLowerCase();
+                  const status =
+                    st === "done" || st === "completed"
+                      ? ("done" as const)
+                      : st === "in_progress" || st === "running"
+                        ? ("in_progress" as const)
+                        : st === "failed"
+                          ? ("failed" as const)
+                          : ("pending" as const);
+                  return { title: title.slice(0, 120), status };
+                })
+                .filter((x): x is { title: string; status: "pending" | "in_progress" | "done" | "failed" } => Boolean(x));
+              if (plan.length > 0) {
+                const doneCount = plan.filter((p) => p.status === "done").length;
+                req.onProgress?.({
+                  kind: "plan",
+                  itemId: "agy-plan",
+                  label: `执行计划 (${doneCount}/${plan.length})`,
+                  done: doneCount === plan.length,
+                  plan,
+                });
+                return;
+              }
+            }
+            // Tool calls
+            const toolName = String(obj.tool ?? obj.tool_name ?? obj.name ?? "").trim();
+            if (toolName && (evtType.includes("tool") || evtType.includes("call"))) {
+              const argsObj =
+                obj.args && typeof obj.args === "object"
+                  ? (obj.args as Record<string, unknown>)
+                  : obj.input && typeof obj.input === "object"
+                    ? (obj.input as Record<string, unknown>)
+                    : {};
+              const isDone = evtType.includes("result") || evtType.includes("complete") || evtType.includes("end");
+              if (toolName === "update_steps" && Array.isArray(argsObj.steps)) {
+                const plan = argsObj.steps
+                  .map((s) => {
+                    if (!s || typeof s !== "object") return null;
+                    const rec = s as Record<string, unknown>;
+                    const title = String(rec.title ?? "").trim();
+                    if (!title) return null;
+                    const st = String(rec.status || "").toLowerCase();
+                    const status =
+                      st === "done" ? ("done" as const) : st === "in_progress" ? ("in_progress" as const) : st === "failed" ? ("failed" as const) : ("pending" as const);
+                    return { title: title.slice(0, 120), status };
+                  })
+                  .filter((x): x is { title: string; status: "pending" | "in_progress" | "done" | "failed" } => Boolean(x));
+                if (plan.length > 0) {
+                  const doneCount = plan.filter((p) => p.status === "done").length;
+                  req.onProgress?.({ kind: "plan", itemId: "agy-plan", label: `执行计划 (${doneCount}/${plan.length})`, done: doneCount === plan.length, plan });
+                  return;
+                }
+              }
+              const lowerTool = toolName.toLowerCase();
+              const kind: "command" | "search" | "tool" =
+                lowerTool.includes("command") || lowerTool === "bash"
+                  ? "command"
+                  : lowerTool.includes("search_web") || lowerTool.includes("web")
+                    ? "search"
+                    : "tool";
+              const label =
+                kind === "command"
+                  ? isDone
+                    ? "已执行命令"
+                    : "执行命令"
+                  : kind === "search"
+                    ? isDone
+                      ? "已检索网页"
+                      : "联网检索"
+                    : lowerTool.includes("read")
+                      ? isDone
+                        ? "已查阅文件"
+                        : "查阅文件"
+                      : lowerTool.includes("edit") || lowerTool.includes("write")
+                        ? isDone
+                          ? "已修改文件"
+                          : "修改文件"
+                        : isDone
+                          ? `已调用 ${toolName}`
+                          : `调用 ${toolName}`;
+              const detail = String(
+                argsObj.CommandLine ?? argsObj.command ?? argsObj.query ?? argsObj.Path ?? argsObj.file_path ?? ""
+              )
+                .trim()
+                .slice(0, 240) || undefined;
+              req.onProgress?.({
+                kind,
+                itemId: typeof obj.id === "string" ? obj.id : typeof obj.call_id === "string" ? obj.call_id : undefined,
+                label,
+                detail,
+                done: isDone,
+              });
+            }
+          } catch {
+            // ignore non-JSON progress lines
+          }
+        }
+      : undefined;
+
     const res = await spawnCommand(binaryPath, args, {
       cwd: req.workspaceDir,
       env,
       timeoutMs: req.timeoutMs,
       signal: req.signal,
+      onStdoutLine: handleProgressLine,
     });
 
     if (res.aborted) {
