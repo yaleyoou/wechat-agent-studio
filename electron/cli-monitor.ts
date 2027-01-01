@@ -1,0 +1,1374 @@
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type {
+  CliHookInstallStatus,
+  CliMonitorSession,
+  CliMonitorState,
+  CliMonitorTool,
+} from "../shared/types.js";
+
+const execFileAsync = promisify(execFile);
+
+const HOOK_SCRIPT_BASENAME = "cli-monitor-hook.sh";
+const AGY_HOOK_KEY = "wechat-agent-studio";
+
+export interface FocusedTerminalContext {
+  bundleId: string;
+  cmuxSurfaceId?: string | null;
+  cmuxWorkspaceId?: string | null;
+  tty?: string | null;
+  windowTitle?: string | null;
+}
+
+interface InternalCliSession extends CliMonitorSession {
+  filePath: string;
+  focusedAtReady?: boolean;
+}
+
+export interface CliMonitorOptions {
+  baseDir: string;
+  homeDir?: string;
+  enabled?: boolean;
+  soundEnabled?: boolean;
+  onSessionsChanged?: (sessions: CliMonitorSession[]) => void;
+  onSessionAlert?: (session: CliMonitorSession) => void;
+  /** Test hooks for dependency injection */
+  queryFocusImpl?: () => Promise<FocusedTerminalContext | null>;
+  queryHidIdleSecondsImpl?: () => Promise<number | null>;
+  isPidAliveImpl?: (pid: number) => boolean;
+  playSoundImpl?: (state: CliMonitorState) => void;
+  focusTerminalImpl?: (session: CliMonitorSession) => Promise<boolean>;
+}
+
+function writeFileAtomic(filePath: string, content: string, mode = 0o600): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+  fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode });
+  try {
+    fs.chmodSync(tmpPath, mode);
+  } catch {
+    // ignore
+  }
+  fs.renameSync(tmpPath, filePath);
+}
+
+function readJsonRecord(filePath: string): Record<string, unknown> {
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function backupOnce(filePath: string): void {
+  if (!fs.existsSync(filePath)) return;
+  const bakPath = `${filePath}.bak-was`;
+  if (!fs.existsSync(bakPath)) {
+    try {
+      fs.copyFileSync(filePath, bakPath);
+    } catch {
+      // best effort
+    }
+  }
+}
+
+function isPidAliveDefault(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    // EPERM means process exists but owned by another user
+    return code === "EPERM";
+  }
+}
+
+function containsStudioHookMarker(entry: unknown): boolean {
+  if (!entry || typeof entry !== "object") return false;
+  const rec = entry as Record<string, unknown>;
+  if (typeof rec.command === "string" && rec.command.includes(HOOK_SCRIPT_BASENAME)) {
+    return true;
+  }
+  if (Array.isArray(rec.hooks)) {
+    return rec.hooks.some((h) => containsStudioHookMarker(h));
+  }
+  return false;
+}
+
+function quoteForSh(raw: string): string {
+  return `"${raw.replace(/(["\\$`])/g, "\\$1")}"`;
+}
+
+function buildHookScriptContent(sessionsDir: string): string {
+  const escapedDir = sessionsDir.replace(/\\/g, "\\\\").replace(/'/g, "'\\''");
+  const pyCode = `import json, os, re, subprocess, sys, time
+
+cli = (sys.argv[1] if len(sys.argv) > 1 else "unknown").strip().lower()
+action = (sys.argv[2] if len(sys.argv) > 2 else "running").strip().lower()
+sessions_dir = sys.argv[3] if len(sys.argv) > 3 else ""
+
+raw_stdin = ""
+try:
+    if not sys.stdin.isatty():
+        raw_stdin = sys.stdin.read()
+except Exception:
+    raw_stdin = ""
+
+payload = {}
+if raw_stdin.strip():
+    try:
+        parsed = json.loads(raw_stdin)
+        if isinstance(parsed, dict):
+            payload = parsed
+    except Exception:
+        payload = {}
+
+if cli not in ("agy", "codex", "claude") or not sessions_dir:
+    sys.exit(0)
+
+hook_event = str(payload.get("hookEventName") or payload.get("hook_event_name") or "").strip()
+reason = ""
+
+if cli == "agy":
+    if action == "ready":
+        term_reason = str(payload.get("terminationReason") or "").strip()
+        if term_reason == "USER_CANCELED":
+            action = "end"
+        else:
+            reason = term_reason or "completed"
+    elif action == "waiting":
+        tool_call = payload.get("toolCall")
+        if isinstance(tool_call, dict) and tool_call.get("name"):
+            reason = str(tool_call.get("name"))
+        else:
+            reason = str(payload.get("notification_type") or payload.get("type") or "waiting")
+elif action == "waiting":
+    reason = str(
+        payload.get("notification_type")
+        or payload.get("notificationType")
+        or ("permission" if "Permission" in hook_event else "waiting")
+    )
+elif action == "ready":
+    reason = str(payload.get("stop_reason") or payload.get("terminationReason") or "completed")
+
+def inspect_ancestors():
+    pid = os.getppid()
+    shell_names = {"sh", "bash", "zsh", "fish", "dash", "python", "python3", "env", "cli-monitor-hook.sh"}
+    found_pid = pid
+    found_tty = ""
+    best_cli_pid = 0
+    for _ in range(8):
+        if pid <= 1:
+            break
+        try:
+            out = subprocess.check_output(
+                ["/bin/ps", "-o", "ppid=,tty=,comm=", "-p", str(pid)],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=0.4,
+            ).strip()
+        except Exception:
+            break
+        if not out:
+            break
+        parts = out.split(None, 2)
+        if len(parts) < 3:
+            break
+        try:
+            ppid = int(parts[0])
+        except Exception:
+            ppid = 0
+        tty_raw = parts[1].strip()
+        comm = os.path.basename(parts[2].strip()).lower()
+        if tty_raw and tty_raw not in ("??", "?") and not found_tty:
+            found_tty = tty_raw if tty_raw.startswith("/dev/") else f"/dev/{tty_raw}"
+        if comm not in shell_names:
+            best_cli_pid = pid
+            if any(tok in comm for tok in ("agy", "antigravity", "codex", "claude", "node")):
+                break
+        found_pid = pid
+        if ppid <= 1 or ppid == pid:
+            break
+        pid = ppid
+    return (best_cli_pid or found_pid), found_tty
+
+cli_pid, tty_path = inspect_ancestors()
+
+cmux_surface = (os.environ.get("CMUX_SURFACE_ID") or os.environ.get("CMUX_PANEL_ID") or "").strip()
+cmux_workspace = (os.environ.get("CMUX_WORKSPACE_ID") or os.environ.get("CMUX_TAB_ID") or "").strip()
+cmux_socket = (os.environ.get("CMUX_SOCKET_PATH") or "").strip()
+cmux_cli = (os.environ.get("CMUX_BUNDLED_CLI_PATH") or "").strip()
+term_program = (os.environ.get("TERM_PROGRAM") or "").strip()
+
+workspace_paths = payload.get("workspacePaths")
+first_ws = workspace_paths[0] if isinstance(workspace_paths, list) and workspace_paths else None
+cwd = str(
+    payload.get("cwd")
+    or first_ws
+    or os.environ.get("CMUX_AGENT_LAUNCH_CWD")
+    or os.getcwd()
+    or ""
+).strip()
+label = os.path.basename(cwd.rstrip("/")) if cwd else cli.upper()
+
+session_id = str(
+    payload.get("conversationId")
+    or payload.get("session_id")
+    or payload.get("sessionId")
+    or payload.get("thread_id")
+    or payload.get("threadId")
+    or cmux_surface
+    or tty_path
+    or cli_pid
+).strip()
+
+safe_id = re.sub(r"[^a-zA-Z0-9._-]+", "_", session_id)[:80]
+safe_key = f"{cli}-{safe_id}.json"
+os.makedirs(sessions_dir, mode=0o700, exist_ok=True)
+target_path = os.path.join(sessions_dir, safe_key)
+
+if action == "end":
+    try:
+        if os.path.exists(target_path):
+            os.unlink(target_path)
+    except Exception:
+        pass
+    sys.exit(0)
+
+now_ms = int(time.time() * 1000)
+prev = {}
+try:
+    if os.path.exists(target_path):
+        with open(target_path, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                prev = loaded
+except Exception:
+    prev = {}
+
+state = action if action in ("running", "ready", "waiting") else "running"
+record = {
+    "id": f"{cli}:{session_id}",
+    "cli": cli,
+    "sessionId": session_id,
+    "state": state,
+    "reason": reason or None,
+    "label": label or cli.upper(),
+    "cwd": cwd or None,
+    "pid": cli_pid if cli_pid > 1 else prev.get("pid"),
+    "tty": tty_path or prev.get("tty") or None,
+    "termProgram": term_program or prev.get("termProgram") or None,
+    "cmuxSurfaceId": cmux_surface or prev.get("cmuxSurfaceId") or None,
+    "cmuxWorkspaceId": cmux_workspace or prev.get("cmuxWorkspaceId") or None,
+    "cmuxSocketPath": cmux_socket or prev.get("cmuxSocketPath") or None,
+    "cmuxCliPath": cmux_cli or prev.get("cmuxCliPath") or None,
+    "startedAt": prev.get("startedAt") or now_ms,
+    "updatedAt": now_ms,
+    "readyAt": now_ms if state in ("ready", "waiting") else None,
+}
+
+tmp_path = f"{target_path}.tmp.{os.getpid()}"
+with open(tmp_path, "w", encoding="utf-8") as fh:
+    json.dump(record, fh, ensure_ascii=False)
+os.replace(tmp_path, target_path)
+`;
+  const escapedPy = pyCode.replace(/'/g, "'\\''");
+  return `#!/bin/sh
+# Managed by WeChat Agent Studio — Terminal CLI Star Monitor Hook
+# Fast-path skip Studio's own internal CLI subprocesses (< 1ms)
+if [ "\${WAS_STUDIO_INTERNAL:-}" = "1" ]; then
+  cat >/dev/null 2>/dev/null || true
+  printf '{}\\n'
+  exit 0
+fi
+
+CLI="\${1:-unknown}"
+ACTION="\${2:-running}"
+SESSIONS_DIR='${escapedDir}'
+
+PY_BIN="/usr/bin/python3"
+if [ ! -x "$PY_BIN" ]; then
+  PY_BIN="$(command -v python3 2>/dev/null || true)"
+fi
+
+if [ -z "$PY_BIN" ]; then
+  cat >/dev/null 2>/dev/null || true
+  printf '{}\\n'
+  exit 0
+fi
+
+"$PY_BIN" -c '${escapedPy}' "$CLI" "$ACTION" "$SESSIONS_DIR" 2>/dev/null || true
+
+printf '{}\\n'
+exit 0
+`;
+}
+
+export function normalizeBundleIdForTermProgram(termProgram?: string | null): string[] {
+  const lower = (termProgram || "").trim().toLowerCase();
+  if (!lower) return [];
+  if (lower.includes("apple_terminal")) return ["com.apple.terminal"];
+  if (lower.includes("iterm")) return ["com.googlecode.iterm2"];
+  if (lower.includes("ghostty")) return ["com.cmuxterm.app", "com.mitchellh.ghostty"];
+  if (lower.includes("warp")) return ["dev.warp.warp-stable", "dev.warp.warp"];
+  if (lower.includes("wezterm")) return ["com.github.wez.wezterm"];
+  if (lower.includes("vscode")) return ["com.microsoft.vscode", "com.todesktop.230313mzl4w4u92"];
+  if (lower.includes("cursor")) return ["com.todesktop.230313mzl4w4u92"];
+  if (lower.includes("kitty")) return ["net.kovidgoyal.kitty"];
+  return [];
+}
+
+export function matchesFocusedTerminal(
+  session: CliMonitorSession,
+  focus: FocusedTerminalContext | null,
+  allReadyInSameAppCount = 1
+): boolean {
+  if (!focus || !focus.bundleId) return false;
+  const bundle = focus.bundleId.trim().toLowerCase();
+
+  // 1) cmux exact surface match (highest precision — differentiates individual tabs & split panes!)
+  if (session.cmuxSurfaceId) {
+    if (bundle !== "com.cmuxterm.app") return false;
+    if (!focus.cmuxSurfaceId) return false;
+    return focus.cmuxSurfaceId.trim().toLowerCase() === session.cmuxSurfaceId.trim().toLowerCase();
+  }
+
+  // 2) Terminal.app / iTerm2 exact tty match
+  if (bundle === "com.apple.terminal" || bundle === "com.googlecode.iterm2") {
+    if (session.tty && focus.tty) {
+      return session.tty.trim().toLowerCase() === focus.tty.trim().toLowerCase();
+    }
+    const expectedBundles = normalizeBundleIdForTermProgram(session.termProgram);
+    if (expectedBundles.includes(bundle) && allReadyInSameAppCount === 1) {
+      return true;
+    }
+    return false;
+  }
+
+  // 3) Other terminals/IDEs (Ghostty, Warp, WezTerm, Cursor, VS Code)
+  const expectedBundles = normalizeBundleIdForTermProgram(session.termProgram);
+  if (!expectedBundles.includes(bundle)) return false;
+
+  const winTitle = (focus.windowTitle || "").trim().toLowerCase();
+  const label = (session.label || "").trim().toLowerCase();
+  if (winTitle && label && winTitle.includes(label)) {
+    return true;
+  }
+  return allReadyInSameAppCount <= 1;
+}
+
+export class CliMonitorManager {
+  private readonly baseDir: string;
+  private readonly homeDir: string;
+  private readonly sessionsDir: string;
+  private readonly hooksDir: string;
+  private readonly scriptPath: string;
+
+  private enabled: boolean;
+  private soundEnabled: boolean;
+  private readonly onSessionsChanged?: (sessions: CliMonitorSession[]) => void;
+  private readonly onSessionAlert?: (session: CliMonitorSession) => void;
+  private readonly queryFocusImpl: () => Promise<FocusedTerminalContext | null>;
+  private readonly queryHidIdleSecondsImpl: () => Promise<number | null>;
+  private readonly isPidAliveImpl: (pid: number) => boolean;
+  private readonly playSoundImpl: (state: CliMonitorState) => void;
+  private readonly focusTerminalImpl: (session: CliMonitorSession) => Promise<boolean>;
+
+  private readonly sessions = new Map<string, InternalCliSession>();
+  /** Tracks (sessionId -> updatedAt) already dismissed/read by user */
+  private readonly acknowledgedUpdatedAt = new Map<string, number>();
+  /** Tracks (sessionId -> updatedAt) that already played alert chime */
+  private readonly alertedUpdatedAt = new Map<string, number>();
+
+  private watcher: fs.FSWatcher | null = null;
+  private scanDebounceTimer: NodeJS.Timeout | null = null;
+  private livenessTimer: NodeJS.Timeout | null = null;
+  private focusTimer: NodeJS.Timeout | null = null;
+  private focusChecking = false;
+  private lastSoundAt = 0;
+  private lastEmittedJson = "";
+  private started = false;
+
+  constructor(opts: CliMonitorOptions) {
+    this.baseDir = path.resolve(opts.baseDir);
+    this.homeDir = path.resolve(opts.homeDir || os.homedir());
+    this.sessionsDir = path.join(this.baseDir, "cli-sessions");
+    this.hooksDir = path.join(this.baseDir, "hooks");
+    this.scriptPath = path.join(this.hooksDir, HOOK_SCRIPT_BASENAME);
+    this.enabled = opts.enabled !== false;
+    this.soundEnabled = opts.soundEnabled !== false;
+    this.onSessionsChanged = opts.onSessionsChanged;
+    this.onSessionAlert = opts.onSessionAlert;
+    this.queryFocusImpl = opts.queryFocusImpl ?? (() => this.queryFocusedTerminalMac());
+    this.queryHidIdleSecondsImpl = opts.queryHidIdleSecondsImpl ?? (() => this.queryHidIdleSecondsMac());
+    this.isPidAliveImpl = opts.isPidAliveImpl ?? isPidAliveDefault;
+    this.playSoundImpl = opts.playSoundImpl ?? ((st) => this.playAlertSoundMac(st));
+    this.focusTerminalImpl = opts.focusTerminalImpl ?? ((s) => this.focusTerminalMac(s));
+  }
+
+  getSessionsDir(): string {
+    return this.sessionsDir;
+  }
+
+  getScriptPath(): string {
+    return this.scriptPath;
+  }
+
+  setConfig(cfg: { enabled?: boolean; soundEnabled?: boolean }): void {
+    const prevEnabled = this.enabled;
+    if (typeof cfg.enabled === "boolean") this.enabled = cfg.enabled;
+    if (typeof cfg.soundEnabled === "boolean") this.soundEnabled = cfg.soundEnabled;
+
+    if (prevEnabled !== this.enabled) {
+      if (!this.enabled) {
+        this.stopFocusLoop();
+        this.emitSnapshot(true);
+      } else {
+        void this.rescan();
+      }
+    }
+  }
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    fs.mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
+
+    try {
+      this.watcher = fs.watch(this.sessionsDir, () => {
+        this.scheduleRescan(40);
+      });
+      this.watcher.on("error", () => {
+        // Fallback polling timer remains active
+      });
+    } catch {
+      this.watcher = null;
+    }
+
+    this.livenessTimer = setInterval(() => {
+      void this.rescan();
+    }, 2500);
+    this.livenessTimer.unref?.();
+
+    void this.rescan();
+  }
+
+  stop(): void {
+    this.started = false;
+    if (this.watcher) {
+      try {
+        this.watcher.close();
+      } catch {
+        // ignore
+      }
+      this.watcher = null;
+    }
+    if (this.scanDebounceTimer) {
+      clearTimeout(this.scanDebounceTimer);
+      this.scanDebounceTimer = null;
+    }
+    if (this.livenessTimer) {
+      clearInterval(this.livenessTimer);
+      this.livenessTimer = null;
+    }
+    this.stopFocusLoop();
+  }
+
+  getSessions(): CliMonitorSession[] {
+    if (!this.enabled) return [];
+    return Array.from(this.sessions.values())
+      .map(({ filePath: _fp, focusedAtReady: _fr, ...pub }) => pub)
+      .sort((a, b) => {
+        // Waiting / ready green stars first, then running yellow stars, newest first
+        const rank = (s: CliMonitorState) => (s === "waiting" ? 0 : s === "ready" ? 1 : 2);
+        const dr = rank(a.state) - rank(b.state);
+        if (dr !== 0) return dr;
+        return a.startedAt - b.startedAt;
+      });
+  }
+
+  private scheduleRescan(delayMs = 50): void {
+    if (this.scanDebounceTimer) clearTimeout(this.scanDebounceTimer);
+    this.scanDebounceTimer = setTimeout(() => {
+      this.scanDebounceTimer = null;
+      void this.rescan();
+    }, delayMs);
+    this.scanDebounceTimer.unref?.();
+  }
+
+  private emitSnapshot(force = false): void {
+    const list = this.getSessions();
+    const encoded = JSON.stringify(
+      list.map((s) => ({
+        id: s.id,
+        cli: s.cli,
+        state: s.state,
+        label: s.label,
+        reason: s.reason || null,
+        updatedAt: s.updatedAt,
+      }))
+    );
+    if (!force && encoded === this.lastEmittedJson) return;
+    this.lastEmittedJson = encoded;
+    this.onSessionsChanged?.(list);
+  }
+
+  async rescan(): Promise<CliMonitorSession[]> {
+    fs.mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(this.sessionsDir).filter((f) => f.endsWith(".json"));
+    } catch {
+      files = [];
+    }
+
+    const now = Date.now();
+    const seenIds = new Set<string>();
+    const newlyReady: InternalCliSession[] = [];
+
+    for (const file of files) {
+      const fullPath = path.join(this.sessionsDir, file);
+      let raw: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8")) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        raw = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      const cli = raw.cli === "agy" || raw.cli === "codex" || raw.cli === "claude" ? raw.cli : null;
+      const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : null;
+      const sessionId =
+        typeof raw.sessionId === "string" && raw.sessionId.trim() ? raw.sessionId.trim() : null;
+      const state: CliMonitorState =
+        raw.state === "ready" || raw.state === "waiting" || raw.state === "running"
+          ? raw.state
+          : "running";
+      if (!cli || !id || !sessionId) continue;
+
+      const pid = typeof raw.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 1 ? raw.pid : null;
+      const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now;
+      const startedAt = typeof raw.startedAt === "number" && Number.isFinite(raw.startedAt) ? raw.startedAt : updatedAt;
+
+      // Auto-clean dead terminal CLI processes (Ctrl+C / window closed)
+      if (pid && !this.isPidAliveImpl(pid)) {
+        try {
+          fs.unlinkSync(fullPath);
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+
+      // Safety expiry for orphan records without a valid PID
+      if (!pid && now - updatedAt > 60 * 60 * 1000) {
+        try {
+          fs.unlinkSync(fullPath);
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+
+      // Skip already-acknowledged green stars until a newer event arrives
+      const ackAt = this.acknowledgedUpdatedAt.get(id) || 0;
+      if ((state === "ready" || state === "waiting") && updatedAt <= ackAt) {
+        continue;
+      }
+
+      // If transitioning back to running with newer timestamp, clear old acknowledgment
+      if (state === "running" && updatedAt > ackAt) {
+        this.acknowledgedUpdatedAt.delete(id);
+      }
+
+      const prev = this.sessions.get(id);
+      const next: InternalCliSession = {
+        id,
+        cli,
+        sessionId,
+        state,
+        reason: typeof raw.reason === "string" ? raw.reason : null,
+        label:
+          typeof raw.label === "string" && raw.label.trim()
+            ? raw.label.trim()
+            : typeof raw.cwd === "string" && raw.cwd.trim()
+              ? path.basename(raw.cwd.trim())
+              : cli.toUpperCase(),
+        cwd: typeof raw.cwd === "string" ? raw.cwd : null,
+        pid,
+        tty: typeof raw.tty === "string" ? raw.tty : null,
+        termProgram: typeof raw.termProgram === "string" ? raw.termProgram : null,
+        cmuxSurfaceId: typeof raw.cmuxSurfaceId === "string" ? raw.cmuxSurfaceId : null,
+        cmuxWorkspaceId: typeof raw.cmuxWorkspaceId === "string" ? raw.cmuxWorkspaceId : null,
+        cmuxWindowId: typeof raw.cmuxWindowId === "string" ? raw.cmuxWindowId : null,
+        cmuxSocketPath: typeof raw.cmuxSocketPath === "string" ? raw.cmuxSocketPath : null,
+        cmuxCliPath: typeof raw.cmuxCliPath === "string" ? raw.cmuxCliPath : null,
+        startedAt: prev?.startedAt ?? startedAt,
+        updatedAt,
+        readyAt:
+          state === "ready" || state === "waiting"
+            ? prev && (prev.state === "ready" || prev.state === "waiting") && prev.updatedAt === updatedAt
+              ? prev.readyAt ?? now
+              : now
+            : null,
+        filePath: fullPath,
+        focusedAtReady:
+          prev && (prev.state === "ready" || prev.state === "waiting") && prev.updatedAt === updatedAt
+            ? prev.focusedAtReady
+            : undefined,
+      };
+
+      const prevAlertedAt = this.alertedUpdatedAt.get(id) || 0;
+      if (
+        (state === "ready" || state === "waiting") &&
+        updatedAt > prevAlertedAt &&
+        now - updatedAt <= 30_000
+      ) {
+        this.alertedUpdatedAt.set(id, updatedAt);
+        newlyReady.push(next);
+      }
+
+      this.sessions.set(id, next);
+      seenIds.add(id);
+    }
+
+    for (const id of Array.from(this.sessions.keys())) {
+      if (!seenIds.has(id)) {
+        this.sessions.delete(id);
+      }
+    }
+
+    if (newlyReady.length > 0 && this.enabled) {
+      const currentFocus = await this.queryFocusImpl().catch(() => null);
+      for (const s of newlyReady) {
+        const sameAppCount = this.countGreenInSameApp(s);
+        s.focusedAtReady = matchesFocusedTerminal(s, currentFocus, sameAppCount);
+        this.onSessionAlert?.(s);
+        if (this.soundEnabled) {
+          this.triggerAlertSound(s.state);
+        }
+      }
+    }
+
+    this.syncFocusLoopState();
+    this.emitSnapshot();
+    return this.getSessions();
+  }
+
+  private countGreenInSameApp(target: CliMonitorSession): number {
+    const targetBundles = normalizeBundleIdForTermProgram(target.termProgram);
+    let count = 0;
+    for (const s of this.sessions.values()) {
+      if (s.state !== "ready" && s.state !== "waiting") continue;
+      if (target.cmuxSurfaceId && s.cmuxSurfaceId) {
+        count++;
+        continue;
+      }
+      const b = normalizeBundleIdForTermProgram(s.termProgram);
+      if (targetBundles.some((tb) => b.includes(tb))) {
+        count++;
+      }
+    }
+    return Math.max(1, count);
+  }
+
+  private hasGreenStars(): boolean {
+    if (!this.enabled) return false;
+    for (const s of this.sessions.values()) {
+      if (s.state === "ready" || s.state === "waiting") return true;
+    }
+    return false;
+  }
+
+  private syncFocusLoopState(): void {
+    if (this.hasGreenStars()) {
+      if (!this.focusTimer && this.started) {
+        this.focusTimer = setInterval(() => {
+          void this.checkFocusedTerminalAndDismiss();
+        }, 650);
+        this.focusTimer.unref?.();
+      }
+    } else {
+      this.stopFocusLoop();
+    }
+  }
+
+  private stopFocusLoop(): void {
+    if (this.focusTimer) {
+      clearInterval(this.focusTimer);
+      this.focusTimer = null;
+    }
+  }
+
+  async checkFocusedTerminalAndDismiss(): Promise<string[]> {
+    if (!this.hasGreenStars() || this.focusChecking) return [];
+    this.focusChecking = true;
+    const dismissed: string[] = [];
+    try {
+      const focus = await this.queryFocusImpl().catch(() => null);
+      if (!focus) return dismissed;
+
+      const greenSessions = Array.from(this.sessions.values()).filter(
+        (s) => s.state === "ready" || s.state === "waiting"
+      );
+      if (greenSessions.length === 0) return dismissed;
+
+      let hidIdleSec: number | null | undefined = undefined;
+      const now = Date.now();
+
+      for (const s of greenSessions) {
+        const sameAppCount = this.countGreenInSameApp(s);
+        const focusedNow = matchesFocusedTerminal(s, focus, sameAppCount);
+        if (!focusedNow) {
+          if (s.focusedAtReady) {
+            s.focusedAtReady = false;
+          }
+          continue;
+        }
+
+        if (!s.focusedAtReady) {
+          // User explicitly switched / clicked into this terminal after completion!
+          this.acknowledgeSessionInternal(s);
+          dismissed.push(s.id);
+          continue;
+        }
+
+        // Terminal was already focused when AI finished: wait until user physically interacts after readyAt
+        const elapsedMs = now - (s.readyAt ?? s.updatedAt);
+        if (elapsedMs >= 1200) {
+          if (hidIdleSec === undefined) {
+            hidIdleSec = await this.queryHidIdleSecondsImpl().catch(() => null);
+          }
+          if (hidIdleSec !== null && hidIdleSec < elapsedMs / 1000 - 0.25) {
+            this.acknowledgeSessionInternal(s);
+            dismissed.push(s.id);
+          }
+        }
+      }
+
+      if (dismissed.length > 0) {
+        this.syncFocusLoopState();
+        this.emitSnapshot();
+      }
+      return dismissed;
+    } finally {
+      this.focusChecking = false;
+    }
+  }
+
+  private acknowledgeSessionInternal(session: InternalCliSession): void {
+    this.acknowledgedUpdatedAt.set(session.id, session.updatedAt);
+    this.sessions.delete(session.id);
+    try {
+      if (session.filePath && fs.existsSync(session.filePath)) {
+        fs.unlinkSync(session.filePath);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  dismissSession(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId);
+    if (!s) return false;
+    this.acknowledgeSessionInternal(s);
+    this.syncFocusLoopState();
+    this.emitSnapshot();
+    return true;
+  }
+
+  dismissAllReady(): number {
+    let count = 0;
+    for (const s of Array.from(this.sessions.values())) {
+      if (s.state === "ready" || s.state === "waiting") {
+        this.acknowledgeSessionInternal(s);
+        count++;
+      }
+    }
+    if (count > 0) {
+      this.syncFocusLoopState();
+      this.emitSnapshot();
+    }
+    return count;
+  }
+
+  async focusAndAcknowledge(sessionId: string): Promise<{ ok: boolean }> {
+    const s = this.sessions.get(sessionId);
+    if (!s) return { ok: false };
+    const snapshot: CliMonitorSession = { ...s };
+    if (s.state === "ready" || s.state === "waiting") {
+      this.acknowledgeSessionInternal(s);
+      this.syncFocusLoopState();
+      this.emitSnapshot();
+    }
+    const ok = await this.focusTerminalImpl(snapshot).catch(() => false);
+    return { ok };
+  }
+
+  /** Trigger a short synthetic preview cycle (yellow -> green + chime) for testing in Settings */
+  async triggerTestDemo(): Promise<void> {
+    fs.mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
+    const id = "codex:studio-demo";
+    const filePath = path.join(this.sessionsDir, "codex-studio-demo.json");
+    const now = Date.now();
+    const base = {
+      id,
+      cli: "codex",
+      sessionId: "studio-demo",
+      label: "演示终端",
+      cwd: this.baseDir,
+      pid: process.pid,
+      startedAt: now,
+      updatedAt: now,
+    };
+    writeFileAtomic(filePath, JSON.stringify({ ...base, state: "running", reason: null }), 0o600);
+    await this.rescan();
+
+    const t1 = setTimeout(() => {
+      const doneAt = Date.now();
+      try {
+        writeFileAtomic(
+          filePath,
+          JSON.stringify({ ...base, state: "ready", reason: "completed", updatedAt: doneAt, readyAt: doneAt }),
+          0o600
+        );
+      } catch {
+        // ignore
+      }
+      void this.rescan();
+    }, 1800);
+    t1.unref?.();
+
+    const t2 = setTimeout(() => {
+      this.dismissSession(id);
+    }, 9500);
+    t2.unref?.();
+  }
+
+  private triggerAlertSound(state: CliMonitorState): void {
+    const now = Date.now();
+    if (now - this.lastSoundAt < 600) return;
+    this.lastSoundAt = now;
+    try {
+      this.playSoundImpl(state);
+    } catch {
+      // ignore sound errors
+    }
+  }
+
+  private playAlertSoundMac(state: CliMonitorState): void {
+    if (process.platform !== "darwin") return;
+    const soundFile =
+      state === "waiting"
+        ? "/System/Library/Sounds/Ping.aiff"
+        : "/System/Library/Sounds/Glass.aiff";
+    if (!fs.existsSync(soundFile)) return;
+    try {
+      const child = spawn("/usr/bin/afplay", ["-v", "0.65", soundFile], {
+        stdio: "ignore",
+        detached: true,
+      });
+      child.unref();
+    } catch {
+      // ignore
+    }
+  }
+
+  private resolveCmuxCli(preferred?: string | null): string | null {
+    const candidates = [
+      preferred || "",
+      "/Applications/cmux.app/Contents/Resources/bin/cmux",
+      "/usr/local/bin/cmux",
+      "/opt/homebrew/bin/cmux",
+    ].filter(Boolean);
+    for (const c of candidates) {
+      try {
+        fs.accessSync(c, fs.constants.X_OK);
+        return c;
+      } catch {
+        // next
+      }
+    }
+    return null;
+  }
+
+  private async queryHidIdleSecondsMac(): Promise<number | null> {
+    if (process.platform !== "darwin") return null;
+    try {
+      const { stdout } = await execFileAsync(
+        "/usr/sbin/ioreg",
+        ["-c", "IOHIDSystem", "-d", "4"],
+        { timeout: 1000 }
+      );
+      const match = /"HIDIdleTime"\s*=\s*(\d+)/.exec(stdout);
+      if (!match) return null;
+      const ns = Number(match[1]);
+      return Number.isFinite(ns) ? ns / 1e9 : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async queryFocusedTerminalMac(): Promise<FocusedTerminalContext | null> {
+    if (process.platform !== "darwin") return null;
+    let bundleId = "";
+    try {
+      const { stdout } = await execFileAsync(
+        "/usr/bin/osascript",
+        [
+          "-e",
+          'tell application "System Events" to get bundle identifier of first application process whose frontmost is true',
+        ],
+        { timeout: 1000 }
+      );
+      bundleId = stdout.trim();
+    } catch {
+      return null;
+    }
+    if (!bundleId) return null;
+    const lower = bundleId.toLowerCase();
+
+    if (lower === "com.cmuxterm.app") {
+      const anyCmuxSession = Array.from(this.sessions.values()).find((s) => s.cmuxCliPath || s.cmuxSocketPath);
+      const cmuxBin = this.resolveCmuxCli(anyCmuxSession?.cmuxCliPath);
+      if (cmuxBin) {
+        try {
+          const args = ["--id-format", "both", "identify", "--no-caller"];
+          if (anyCmuxSession?.cmuxSocketPath && fs.existsSync(anyCmuxSession.cmuxSocketPath)) {
+            args.unshift("--socket", anyCmuxSession.cmuxSocketPath);
+          }
+          const { stdout } = await execFileAsync(cmuxBin, args, { timeout: 1200 });
+          const parsed = JSON.parse(stdout) as {
+            focused?: { surface_id?: string; workspace_id?: string };
+          };
+          return {
+            bundleId,
+            cmuxSurfaceId: parsed?.focused?.surface_id || null,
+            cmuxWorkspaceId: parsed?.focused?.workspace_id || null,
+          };
+        } catch {
+          return { bundleId };
+        }
+      }
+      return { bundleId };
+    }
+
+    if (lower === "com.apple.terminal") {
+      try {
+        const { stdout } = await execFileAsync(
+          "/usr/bin/osascript",
+          ["-e", 'tell application "Terminal" to get tty of selected tab of front window'],
+          { timeout: 1000 }
+        );
+        return { bundleId, tty: stdout.trim() || null };
+      } catch {
+        return { bundleId };
+      }
+    }
+
+    if (lower === "com.googlecode.iterm2") {
+      try {
+        const { stdout } = await execFileAsync(
+          "/usr/bin/osascript",
+          ["-e", 'tell application "iTerm2" to get tty of current session of current window'],
+          { timeout: 1000 }
+        );
+        return { bundleId, tty: stdout.trim() || null };
+      } catch {
+        return { bundleId };
+      }
+    }
+
+    const otherTerminalBundles = new Set([
+      "com.mitchellh.ghostty",
+      "dev.warp.warp-stable",
+      "dev.warp.warp",
+      "com.github.wez.wezterm",
+      "com.microsoft.vscode",
+      "com.todesktop.230313mzl4w4u92",
+      "net.kovidgoyal.kitty",
+    ]);
+    if (otherTerminalBundles.has(lower)) {
+      try {
+        const { stdout } = await execFileAsync(
+          "/usr/bin/osascript",
+          [
+            "-e",
+            'tell application "System Events" to get name of front window of (first application process whose frontmost is true)',
+          ],
+          { timeout: 1000 }
+        );
+        return { bundleId, windowTitle: stdout.trim() || null };
+      } catch {
+        return { bundleId };
+      }
+    }
+
+    return { bundleId };
+  }
+
+  private async focusTerminalMac(session: CliMonitorSession): Promise<boolean> {
+    if (process.platform !== "darwin") return false;
+
+    if (session.cmuxSurfaceId) {
+      try {
+        await execFileAsync("/usr/bin/open", ["-a", "cmux"], { timeout: 2000 }).catch(() => {});
+        const cmuxBin = this.resolveCmuxCli(session.cmuxCliPath);
+        if (cmuxBin) {
+          const baseArgs: string[] = [];
+          if (session.cmuxSocketPath && fs.existsSync(session.cmuxSocketPath)) {
+            baseArgs.push("--socket", session.cmuxSocketPath);
+          }
+          if (session.cmuxWorkspaceId) {
+            await execFileAsync(
+              cmuxBin,
+              [...baseArgs, "select-workspace", "--workspace", session.cmuxWorkspaceId],
+              { timeout: 2000 }
+            ).catch(() => {});
+          }
+          await execFileAsync(
+            cmuxBin,
+            [
+              ...baseArgs,
+              "focus-panel",
+              "--panel",
+              session.cmuxSurfaceId,
+              ...(session.cmuxWorkspaceId ? ["--workspace", session.cmuxWorkspaceId] : []),
+            ],
+            { timeout: 2000 }
+          ).catch(() => {});
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    const bundles = normalizeBundleIdForTermProgram(session.termProgram);
+    if (bundles.includes("com.apple.terminal") && session.tty) {
+      const safeTty = session.tty.replace(/"/g, "");
+      const script = `tell application "Terminal"
+  activate
+  repeat with w in windows
+    repeat with t in tabs of w
+      if tty of t is "${safeTty}" then
+        set selected of t to true
+        set index of w to 1
+        return
+      end if
+    end repeat
+  end repeat
+end tell`;
+      try {
+        await execFileAsync("/usr/bin/osascript", ["-e", script], { timeout: 2000 });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    if (bundles.includes("com.googlecode.iterm2") && session.tty) {
+      const safeTty = session.tty.replace(/"/g, "");
+      const script = `tell application "iTerm2"
+  activate
+  repeat with w in windows
+    repeat with t in tabs of w
+      repeat with s in sessions of t
+        if tty of s is "${safeTty}" then
+          select t
+          select s
+          return
+        end if
+      end repeat
+    end repeat
+  end repeat
+end tell`;
+      try {
+        await execFileAsync("/usr/bin/osascript", ["-e", script], { timeout: 2000 });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    const appNameMap: Record<string, string> = {
+      "com.apple.terminal": "Terminal",
+      "com.googlecode.iterm2": "iTerm",
+      "com.cmuxterm.app": "cmux",
+      "com.mitchellh.ghostty": "Ghostty",
+      "dev.warp.warp-stable": "Warp",
+      "com.github.wez.wezterm": "WezTerm",
+      "com.microsoft.vscode": "Visual Studio Code",
+      "com.todesktop.230313mzl4w4u92": "Cursor",
+      "net.kovidgoyal.kitty": "kitty",
+    };
+    for (const b of bundles) {
+      const name = appNameMap[b];
+      if (!name) continue;
+      try {
+        await execFileAsync("/usr/bin/open", ["-a", name], { timeout: 2000 });
+        return true;
+      } catch {
+        // try next
+      }
+    }
+    return false;
+  }
+
+  // --- Global Hook Management (AGY, Codex, Claude Code) ---
+
+  private getHookConfigPaths(): { agy: string; codex: string; claude: string } {
+    return {
+      agy: path.join(this.homeDir, ".gemini", "config", "hooks.json"),
+      codex: path.join(this.homeDir, ".codex", "hooks.json"),
+      claude: path.join(this.homeDir, ".claude", "settings.json"),
+    };
+  }
+
+  ensureHookScript(): string {
+    const content = buildHookScriptContent(this.sessionsDir);
+    let needsWrite = true;
+    try {
+      if (fs.existsSync(this.scriptPath)) {
+        const cur = fs.readFileSync(this.scriptPath, "utf8");
+        if (cur === content) needsWrite = false;
+      }
+    } catch {
+      needsWrite = true;
+    }
+    if (needsWrite) {
+      writeFileAtomic(this.scriptPath, content, 0o755);
+    } else {
+      try {
+        fs.chmodSync(this.scriptPath, 0o755);
+      } catch {
+        // ignore
+      }
+    }
+    return this.scriptPath;
+  }
+
+  getHookStatus(): CliHookInstallStatus {
+    const paths = this.getHookConfigPaths();
+    const scriptInstalled = fs.existsSync(this.scriptPath);
+
+    const agyJson = readJsonRecord(paths.agy);
+    const agyInstalled =
+      scriptInstalled &&
+      Boolean(agyJson[AGY_HOOK_KEY]) &&
+      JSON.stringify(agyJson[AGY_HOOK_KEY]).includes(HOOK_SCRIPT_BASENAME);
+
+    const codexJson = readJsonRecord(paths.codex);
+    const codexHooks =
+      codexJson.hooks && typeof codexJson.hooks === "object"
+        ? (codexJson.hooks as Record<string, unknown>)
+        : {};
+    const codexInstalled =
+      scriptInstalled &&
+      Object.values(codexHooks).some(
+        (arr) => Array.isArray(arr) && arr.some((item) => containsStudioHookMarker(item))
+      );
+
+    const claudeJson = readJsonRecord(paths.claude);
+    const claudeHooks =
+      claudeJson.hooks && typeof claudeJson.hooks === "object"
+        ? (claudeJson.hooks as Record<string, unknown>)
+        : {};
+    const claudeInstalled =
+      scriptInstalled &&
+      Object.values(claudeHooks).some(
+        (arr) => Array.isArray(arr) && arr.some((item) => containsStudioHookMarker(item))
+      );
+
+    return {
+      scriptPath: this.scriptPath,
+      scriptInstalled,
+      agy: {
+        installed: agyInstalled,
+        configPath: paths.agy,
+        available: fs.existsSync(path.join(this.homeDir, ".gemini")),
+      },
+      codex: {
+        installed: codexInstalled,
+        configPath: paths.codex,
+        available: fs.existsSync(path.join(this.homeDir, ".codex")),
+      },
+      claude: {
+        installed: claudeInstalled,
+        configPath: paths.claude,
+        available: fs.existsSync(path.join(this.homeDir, ".claude")),
+      },
+    };
+  }
+
+  installHooks(): CliHookInstallStatus {
+    const script = this.ensureHookScript();
+    const paths = this.getHookConfigPaths();
+    const quoted = quoteForSh(script);
+
+    // 1) AGY CLI (~/.gemini/config/hooks.json) — independent top-level named hook, coexists cleanly with cmux!
+    if (fs.existsSync(path.join(this.homeDir, ".gemini"))) {
+      backupOnce(paths.agy);
+      const agyJson = readJsonRecord(paths.agy);
+      agyJson[AGY_HOOK_KEY] = {
+        PreInvocation: [{ type: "command", command: `${quoted} agy running`, timeout: 5 }],
+        PreToolUse: [
+          {
+            matcher: "ask_question",
+            hooks: [{ type: "command", command: `${quoted} agy waiting`, timeout: 5 }],
+          },
+        ],
+        Notification: [{ type: "command", command: `${quoted} agy waiting`, timeout: 5 }],
+        Stop: [{ type: "command", command: `${quoted} agy ready`, timeout: 5 }],
+        SessionEnd: [{ type: "command", command: `${quoted} agy end`, timeout: 5 }],
+      };
+      writeFileAtomic(paths.agy, JSON.stringify(agyJson, null, 2) + "\n", 0o644);
+    }
+
+    // 2) Codex CLI (~/.codex/hooks.json)
+    if (fs.existsSync(path.join(this.homeDir, ".codex"))) {
+      backupOnce(paths.codex);
+      const codexJson = readJsonRecord(paths.codex);
+      const hooksObj: Record<string, unknown[]> =
+        codexJson.hooks && typeof codexJson.hooks === "object" && !Array.isArray(codexJson.hooks)
+          ? { ...(codexJson.hooks as Record<string, unknown[]>) }
+          : {};
+      const codexSpec: Array<{ event: string; action: string }> = [
+        { event: "UserPromptSubmit", action: "running" },
+        { event: "PostToolUse", action: "running" },
+        { event: "PermissionRequest", action: "waiting" },
+        { event: "Stop", action: "ready" },
+        { event: "Interrupt", action: "end" },
+        { event: "SessionEnd", action: "end" },
+      ];
+      for (const { event, action } of codexSpec) {
+        const existing = Array.isArray(hooksObj[event])
+          ? hooksObj[event].filter((item) => !containsStudioHookMarker(item))
+          : [];
+        existing.push({
+          hooks: [
+            {
+              type: "command",
+              command: `${quoted} codex ${action}`,
+              timeout: 5,
+              async: true,
+            },
+          ],
+        });
+        hooksObj[event] = existing;
+      }
+      codexJson.hooks = hooksObj;
+      writeFileAtomic(paths.codex, JSON.stringify(codexJson, null, 2) + "\n", 0o644);
+    }
+
+    // 3) Claude Code CLI (~/.claude/settings.json)
+    if (fs.existsSync(path.join(this.homeDir, ".claude"))) {
+      backupOnce(paths.claude);
+      const claudeJson = readJsonRecord(paths.claude);
+      const hooksObj: Record<string, unknown[]> =
+        claudeJson.hooks && typeof claudeJson.hooks === "object" && !Array.isArray(claudeJson.hooks)
+          ? { ...(claudeJson.hooks as Record<string, unknown[]>) }
+          : {};
+      const claudeSpec: Array<{ event: string; action: string; matcher?: string }> = [
+        { event: "UserPromptSubmit", action: "running" },
+        { event: "PostToolUse", action: "running" },
+        { event: "PermissionRequest", action: "waiting" },
+        {
+          event: "Notification",
+          action: "waiting",
+          matcher: "permission_prompt|elicitation_dialog|idle_prompt",
+        },
+        { event: "Stop", action: "ready" },
+        { event: "SessionEnd", action: "end" },
+      ];
+      for (const { event, action, matcher } of claudeSpec) {
+        const existing = Array.isArray(hooksObj[event])
+          ? hooksObj[event].filter((item) => !containsStudioHookMarker(item))
+          : [];
+        existing.push({
+          ...(matcher ? { matcher } : {}),
+          hooks: [
+            {
+              type: "command",
+              command: `${quoted} claude ${action}`,
+              timeout: 5,
+              async: true,
+            },
+          ],
+        });
+        hooksObj[event] = existing;
+      }
+      claudeJson.hooks = hooksObj;
+      writeFileAtomic(paths.claude, JSON.stringify(claudeJson, null, 2) + "\n", 0o600);
+    }
+
+    return this.getHookStatus();
+  }
+
+  uninstallHooks(): CliHookInstallStatus {
+    const paths = this.getHookConfigPaths();
+
+    // 1) AGY
+    if (fs.existsSync(paths.agy)) {
+      const agyJson = readJsonRecord(paths.agy);
+      if (AGY_HOOK_KEY in agyJson) {
+        delete agyJson[AGY_HOOK_KEY];
+        writeFileAtomic(paths.agy, JSON.stringify(agyJson, null, 2) + "\n", 0o644);
+      }
+    }
+
+    // 2) Codex
+    if (fs.existsSync(paths.codex)) {
+      const codexJson = readJsonRecord(paths.codex);
+      if (codexJson.hooks && typeof codexJson.hooks === "object" && !Array.isArray(codexJson.hooks)) {
+        const nextHooks: Record<string, unknown[]> = {};
+        for (const [ev, list] of Object.entries(codexJson.hooks as Record<string, unknown>)) {
+          if (!Array.isArray(list)) continue;
+          const filtered = list.filter((item) => !containsStudioHookMarker(item));
+          if (filtered.length > 0) nextHooks[ev] = filtered;
+        }
+        if (Object.keys(nextHooks).length === 0 && Object.keys(codexJson).length === 1) {
+          try {
+            fs.unlinkSync(paths.codex);
+          } catch {
+            // ignore
+          }
+        } else {
+          codexJson.hooks = nextHooks;
+          writeFileAtomic(paths.codex, JSON.stringify(codexJson, null, 2) + "\n", 0o644);
+        }
+      }
+    }
+
+    // 3) Claude Code
+    if (fs.existsSync(paths.claude)) {
+      const claudeJson = readJsonRecord(paths.claude);
+      if (claudeJson.hooks && typeof claudeJson.hooks === "object" && !Array.isArray(claudeJson.hooks)) {
+        const nextHooks: Record<string, unknown[]> = {};
+        for (const [ev, list] of Object.entries(claudeJson.hooks as Record<string, unknown>)) {
+          if (!Array.isArray(list)) continue;
+          const filtered = list.filter((item) => !containsStudioHookMarker(item));
+          if (filtered.length > 0) nextHooks[ev] = filtered;
+        }
+        if (Object.keys(nextHooks).length === 0) {
+          delete claudeJson.hooks;
+        } else {
+          claudeJson.hooks = nextHooks;
+        }
+        writeFileAtomic(paths.claude, JSON.stringify(claudeJson, null, 2) + "\n", 0o600);
+      }
+    }
+
+    return this.getHookStatus();
+  }
+}

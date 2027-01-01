@@ -56,6 +56,7 @@ import { clampMainWindowToVisibleDisplay, createWorkbenchWindow, revealWorkbench
 import { resolvePetBoardTaskScope } from "./agent/pet-board-scope.js";
 import { createScreenCapture, permissionFailure } from "./screen-capture.js";
 import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
+import { CliMonitorManager } from "./cli-monitor.js";
 import {
   DesktopPetManager,
   type DesktopPetFocusTimer,
@@ -120,6 +121,7 @@ let tray: Tray | null = null;
 let notificationBanner: NotificationBanner | null = null;
 let desktopPet: DesktopPetManager | null = null;
 let petBoard: PetBoardManager | null = null;
+let cliMonitor: CliMonitorManager | null = null;
 let isQuitting = false;
 let activeViewState: { tab: string; threadId: string | null } = { tab: "chat", threadId: null };
 let lastSoundAt = 0;
@@ -828,6 +830,12 @@ function emitState(patch: Partial<AppSnapshot>): void {
     }
     if (desktopPet && nextCfg.desktopPet) {
       void desktopPet.syncConfig(nextCfg.desktopPet, nextCfg.uiSkin);
+    }
+    if (cliMonitor && nextCfg.desktopPet) {
+      cliMonitor.setConfig({
+        enabled: nextCfg.desktopPet.monitorCliAgents !== false,
+        soundEnabled: nextCfg.desktopPet.cliMonitorSound !== false,
+      });
     }
     if (petBoard && nextCfg.uiSkin) {
       petBoard.syncSkin(nextCfg.uiSkin);
@@ -2530,6 +2538,58 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  ipcMain.handle("studio:getCliMonitorStatus", async () => {
+    if (!cliMonitor) {
+      const tmp = new CliMonitorManager({ baseDir: store.baseDir });
+      return { hooks: tmp.getHookStatus(), sessions: [] };
+    }
+    return { hooks: cliMonitor.getHookStatus(), sessions: cliMonitor.getSessions() };
+  });
+
+  ipcMain.handle("studio:installCliMonitorHooks", async () => {
+    if (!cliMonitor) {
+      cliMonitor = new CliMonitorManager({ baseDir: store.baseDir });
+    }
+    const hooks = cliMonitor.installHooks();
+    const cur = store.getAgentConfig();
+    if (cur.desktopPet?.cliMonitorHooksDisabled) {
+      const updated = store.updateAgentConfig({
+        desktopPet: { ...cur.desktopPet, cliMonitorHooksDisabled: false, monitorCliAgents: true },
+      });
+      emitState({ agentConfig: updated });
+    }
+    emitActivity("success", "system", "已安装终端 CLI 状态监控 Hook（AGY / Codex / Claude）");
+    return { ok: true, hooks };
+  });
+
+  ipcMain.handle("studio:uninstallCliMonitorHooks", async () => {
+    if (!cliMonitor) {
+      const tmp = new CliMonitorManager({ baseDir: store.baseDir });
+      return { ok: true, hooks: tmp.uninstallHooks() };
+    }
+    const hooks = cliMonitor.uninstallHooks();
+    const cur = store.getAgentConfig();
+    if (cur.desktopPet) {
+      const updated = store.updateAgentConfig({
+        desktopPet: { ...cur.desktopPet, cliMonitorHooksDisabled: true },
+      });
+      emitState({ agentConfig: updated });
+    }
+    emitActivity("info", "system", "已卸载终端 CLI 状态监控 Hook");
+    return { ok: true, hooks };
+  });
+
+  ipcMain.handle("studio:testCliMonitorStars", async () => {
+    if (!cliMonitor) return { ok: false };
+    await cliMonitor.triggerTestDemo();
+    return { ok: true };
+  });
+
+  ipcMain.handle("studio:dismissCliMonitorSession", async (_e, id: string) => {
+    if (!cliMonitor) return { ok: false };
+    return { ok: cliMonitor.dismissSession(String(id || "")) };
+  });
+
   // Local Full-Access Personal Assistant (independent of WeChat)
   ipcMain.handle("studio:listAssistantSessions", async () => {
     return agentEngine.listAssistantSessions();
@@ -3634,6 +3694,15 @@ async function bootstrapServices(): Promise<void> {
       showAndFocusWindow();
       pushWhenReady("studio:openSubagentDrawer", null);
     },
+    onFocusCliSession: (id) => {
+      void cliMonitor?.focusAndAcknowledge(id);
+    },
+    onDismissCliSession: (id) => {
+      cliMonitor?.dismissSession(id);
+    },
+    onDismissAllReadyCli: () => {
+      cliMonitor?.dismissAllReady();
+    },
     onPatchConfig: (petPatch) => {
       const cur = store.getAgentConfig();
       const basePet = cur.desktopPet ?? {
@@ -3694,6 +3763,29 @@ async function bootstrapServices(): Promise<void> {
     },
   });
 
+  cliMonitor = new CliMonitorManager({
+    baseDir: store.baseDir,
+    enabled: initialCfg.desktopPet?.monitorCliAgents !== false,
+    soundEnabled: initialCfg.desktopPet?.cliMonitorSound !== false,
+    onSessionsChanged: (sessions) => {
+      void desktopPet?.syncCliSessions(sessions);
+    },
+    onSessionAlert: () => {
+      void desktopPet?.notifyCliSessionAlert();
+    },
+  });
+  if (
+    initialCfg.desktopPet?.monitorCliAgents !== false &&
+    !initialCfg.desktopPet?.cliMonitorHooksDisabled
+  ) {
+    try {
+      cliMonitor.installHooks();
+    } catch {
+      // Best-effort auto-install on startup
+    }
+  }
+  cliMonitor.start();
+
   void desktopPet
     .syncConfig(
       initialCfg.desktopPet ?? {
@@ -3711,6 +3803,9 @@ async function bootstrapServices(): Promise<void> {
     .then(() => {
       syncDesktopPetRuntime();
       syncPetMemoBadges();
+      if (cliMonitor) {
+        void desktopPet?.syncCliSessions(cliMonitor.getSessions());
+      }
       void petBoard?.restoreIfPinned();
     });
   if (petRuntimeSyncTimer) clearInterval(petRuntimeSyncTimer);
@@ -3858,6 +3953,12 @@ app.on("before-quit", (event) => {
   try {
     petBoard?.destroy();
     petBoard = null;
+  } catch {
+    // ignore
+  }
+  try {
+    cliMonitor?.stop();
+    cliMonitor = null;
   } catch {
     // ignore
   }

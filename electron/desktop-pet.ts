@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { BrowserWindow, ipcMain, Menu, screen } from "electron";
 import {
   ASSISTANT_THREAD_ID,
+  type CliMonitorSession,
   type DesktopPetCharacterId,
   type DesktopPetConfig,
   type DesktopPetFocusTimerSnapshot,
@@ -629,6 +630,139 @@ const PET_HTML = `<!doctype html>
     background: rgba(251, 191, 36, 0.22);
     color: #f59e0b;
   }
+
+  /* Terminal CLI Star Monitor Bar above Mascot */
+  .cli-stars-slot {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    margin-bottom: 4px;
+    pointer-events: none;
+    position: relative;
+    z-index: 6;
+  }
+  .cli-star-tip {
+    pointer-events: none;
+    margin-bottom: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    color: var(--card-fg);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    max-width: 240px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    opacity: 0;
+    transform: translateY(3px);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+  }
+  .cli-star-tip.visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .cli-star-tip.hidden {
+    display: none;
+  }
+  .cli-stars {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    backdrop-filter: blur(16px) saturate(160%);
+    max-width: calc(100vw - 24px);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+  .cli-stars.has-ready {
+    border-color: rgba(52, 211, 153, 0.55);
+    box-shadow: 0 6px 20px rgba(16, 185, 129, 0.28), 0 2px 8px rgba(0, 0, 0, 0.26);
+  }
+  .cli-stars.hidden {
+    display: none;
+  }
+  .cli-star {
+    position: relative;
+    border: none;
+    background: transparent;
+    padding: 0;
+    width: 19px;
+    height: 19px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    border-radius: 999px;
+    transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cli-star:hover {
+    transform: scale(1.22);
+  }
+  .cli-star svg {
+    width: 16px;
+    height: 16px;
+    overflow: visible;
+    display: block;
+  }
+  .cli-star.state-running svg {
+    filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.8));
+    animation: star-twinkle 1.7s ease-in-out infinite;
+  }
+  .cli-star.state-ready svg {
+    filter: drop-shadow(0 0 7px rgba(52, 211, 153, 0.9));
+    animation: star-ready-pop 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) 1;
+  }
+  .cli-star.state-waiting svg {
+    filter: drop-shadow(0 0 8px rgba(16, 185, 129, 0.95));
+    animation: star-waiting-bounce 1.25s ease-in-out infinite;
+  }
+  .cli-star.state-waiting::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(52, 211, 153, 0.85);
+    animation: star-ring 1.5s ease-out infinite;
+    pointer-events: none;
+  }
+  .cli-star-more {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--card-sub);
+    padding: 0 2px;
+    line-height: 1;
+  }
+  @keyframes star-twinkle {
+    0%, 100% { transform: scale(0.92); opacity: 0.78; }
+    50% { transform: scale(1.09); opacity: 1; }
+  }
+  @keyframes star-ready-pop {
+    0% { transform: scale(0.55) rotate(-18deg); }
+    65% { transform: scale(1.24) rotate(8deg); }
+    100% { transform: scale(1) rotate(0deg); }
+  }
+  @keyframes star-waiting-bounce {
+    0%, 100% { transform: scale(0.96); }
+    50% { transform: scale(1.16); }
+  }
+  @keyframes star-ring {
+    0% { transform: scale(0.85); opacity: 0.9; }
+    100% { transform: scale(1.65); opacity: 0; }
+  }
 </style>
 </head>
 <body>
@@ -647,6 +781,11 @@ const PET_HTML = `<!doctype html>
           <button class="btn-mini primary" id="btnOpen">查看会话</button>
         </div>
       </div>
+    </div>
+
+    <div class="cli-stars-slot">
+      <div class="cli-star-tip hidden" id="cliStarTip"></div>
+      <div class="cli-stars hidden" id="cliStars"></div>
     </div>
 
     <div class="pet-wrap" id="petWrap">
@@ -868,12 +1007,16 @@ const PET_HTML = `<!doctype html>
     const dockMemos = document.getElementById("dockMemos");
     const dockMemoCount = document.getElementById("dockMemoCount");
     const dockTimer = document.getElementById("dockTimer");
+    const cliStarsEl = document.getElementById("cliStars");
+    const cliStarTipEl = document.getElementById("cliStarTip");
 
     let currentChar = "";
     let customPetState = null;
     let locked = false;
     let showTaskStatus = true;
     let runtime = { inFlightCount: 0, subagentCount: 0, latestStep: "", sleeping: false };
+    let cliSessions = [];
+    let hoveredStarId = "";
     let focusTimer = null;
     let focusTickInterval = null;
     let tempState = "";
@@ -886,6 +1029,7 @@ const PET_HTML = `<!doctype html>
     let overBubble = false;
     let overPill = false;
     let overDock = false;
+    let overStars = false;
     let dragging = false;
     let dragMoved = false;
     let firstClickDragged = false;
@@ -894,10 +1038,105 @@ const PET_HTML = `<!doctype html>
     let lastHit = null;
 
     function syncHitTest(force) {
-      const hit = Boolean(dragging || overPet || overBubble || overPill || overDock);
+      const hit = Boolean(dragging || overPet || overBubble || overPill || overDock || overStars);
       if (!force && hit === lastHit) return;
       lastHit = hit;
       window.petBridge && window.petBridge.setHit(hit);
+    }
+
+    const CLI_DISPLAY_NAMES = { agy: "AGY", codex: "Codex", claude: "Claude" };
+
+    function formatCliStarTooltip(sess) {
+      const cliName = CLI_DISPLAY_NAMES[sess.cli] || String(sess.cli || "CLI").toUpperCase();
+      const label = sess.label ? " · " + sess.label : "";
+      if (sess.state === "waiting") return cliName + label + " · 等待决策（点击切回）";
+      if (sess.state === "ready") return cliName + label + " · 已完成（点击切回）";
+      return cliName + label + " · 运行中";
+    }
+
+    function renderCliStars() {
+      const list = Array.isArray(cliSessions) ? cliSessions : [];
+      if (list.length === 0) {
+        cliStarsEl.classList.add("hidden");
+        cliStarsEl.classList.remove("has-ready");
+        cliStarsEl.innerHTML = "";
+        cliStarTipEl.classList.add("hidden");
+        cliStarTipEl.classList.remove("visible");
+        hoveredStarId = "";
+        if (overStars) {
+          overStars = false;
+          syncHitTest();
+        }
+        return;
+      }
+
+      cliStarsEl.classList.remove("hidden");
+      const hasGreen = list.some((s) => s.state === "ready" || s.state === "waiting");
+      cliStarsEl.classList.toggle("has-ready", hasGreen);
+
+      const maxShown = 8;
+      const shown = list.slice(0, maxShown);
+      cliStarsEl.innerHTML = "";
+
+      for (const sess of shown) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cli-star state-" + (sess.state || "running");
+        btn.dataset.sid = sess.id;
+        const fill = sess.state === "running" ? "#FBBF24" : "#34D399";
+        const stroke = sess.state === "running" ? "#FEF3C7" : "#D1FAE5";
+        btn.innerHTML =
+          '<svg viewBox="0 0 24 24" fill="none">' +
+          '<path d="M12 2.4L14.85 8.2L21.25 9.12L16.62 13.63L17.72 20L12 16.98L6.28 20L7.38 13.63L2.75 9.12L9.15 8.2L12 2.4Z" ' +
+          'fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.35" stroke-linejoin="round"/>' +
+          '</svg>';
+        btn.addEventListener("mouseenter", () => {
+          hoveredStarId = sess.id;
+          cliStarTipEl.textContent = formatCliStarTooltip(sess);
+          cliStarTipEl.classList.remove("hidden");
+          requestAnimationFrame(() => cliStarTipEl.classList.add("visible"));
+        });
+        btn.addEventListener("mouseleave", () => {
+          if (hoveredStarId === sess.id) {
+            hoveredStarId = "";
+            cliStarTipEl.classList.remove("visible");
+            setTimeout(() => {
+              if (!hoveredStarId) cliStarTipEl.classList.add("hidden");
+            }, 140);
+          }
+        });
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hoveredStarId = "";
+          cliStarTipEl.classList.remove("visible");
+          cliStarTipEl.classList.add("hidden");
+          window.petBridge && window.petBridge.action("focusCliSession", { id: sess.id });
+        });
+        btn.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          window.petBridge && window.petBridge.action("dismissCliSession", { id: sess.id });
+        });
+        cliStarsEl.appendChild(btn);
+      }
+
+      if (list.length > maxShown) {
+        const more = document.createElement("span");
+        more.className = "cli-star-more";
+        more.textContent = "+" + (list.length - maxShown);
+        cliStarsEl.appendChild(more);
+      }
+
+      if (hoveredStarId) {
+        const still = shown.find((s) => s.id === hoveredStarId);
+        if (still) {
+          cliStarTipEl.textContent = formatCliStarTooltip(still);
+        } else {
+          hoveredStarId = "";
+          cliStarTipEl.classList.remove("visible");
+          cliStarTipEl.classList.add("hidden");
+        }
+      }
     }
 
     function showDock() {
@@ -1119,6 +1358,8 @@ const PET_HTML = `<!doctype html>
     statusPill.addEventListener("mouseleave", () => { overPill = false; scheduleDockHide(); syncHitTest(); });
     miniDock.addEventListener("mouseenter", () => { overDock = true; showDock(); syncHitTest(); });
     miniDock.addEventListener("mouseleave", () => { overDock = false; scheduleDockHide(); syncHitTest(); });
+    cliStarsEl.addEventListener("mouseenter", () => { overStars = true; syncHitTest(); });
+    cliStarsEl.addEventListener("mouseleave", () => { overStars = false; syncHitTest(); });
 
     // Dragging & Click / Double-Click / Right-Click (Pointer Events with capture so rapid drags never stick)
     let activePointerId = null;
@@ -1157,11 +1398,13 @@ const PET_HTML = `<!doctype html>
         const nowOverBubble = Boolean(el && el.closest("#bubble.visible"));
         const nowOverPill = Boolean(el && el.closest("#statusPill:not(.hidden)"));
         const nowOverDock = Boolean(el && el.closest("#miniDock.visible"));
-        if (nowOverPet !== overPet || nowOverBubble !== overBubble || nowOverPill !== overPill || nowOverDock !== overDock) {
+        const nowOverStars = Boolean(el && el.closest("#cliStars:not(.hidden)"));
+        if (nowOverPet !== overPet || nowOverBubble !== overBubble || nowOverPill !== overPill || nowOverDock !== overDock || nowOverStars !== overStars) {
           overPet = nowOverPet;
           overBubble = nowOverBubble;
           overPill = nowOverPill;
           overDock = nowOverDock;
+          overStars = nowOverStars;
           if (overPet || overDock || overPill) showDock();
           else scheduleDockHide();
           syncHitTest();
@@ -1187,6 +1430,7 @@ const PET_HTML = `<!doctype html>
       overBubble = false;
       overPill = false;
       overDock = false;
+      overStars = false;
       miniDock.classList.remove("visible");
       syncHitTest();
     });
@@ -1197,6 +1441,7 @@ const PET_HTML = `<!doctype html>
         overBubble = false;
         overPill = false;
         overDock = false;
+        overStars = false;
         miniDock.classList.remove("visible");
         syncHitTest(true);
       }
@@ -1209,6 +1454,7 @@ const PET_HTML = `<!doctype html>
       overBubble = Boolean(el && el.closest("#bubble.visible"));
       overPill = Boolean(el && el.closest("#statusPill:not(.hidden)"));
       overDock = Boolean(el && el.closest("#miniDock.visible"));
+      overStars = Boolean(el && el.closest("#cliStars:not(.hidden)"));
       syncHitTest(true);
     };
 
@@ -1380,6 +1626,11 @@ const PET_HTML = `<!doctype html>
       applyVisualState();
     };
 
+    window.__petSyncCliSessions = (nextSessions) => {
+      cliSessions = Array.isArray(nextSessions) ? nextSessions : [];
+      renderCliStars();
+    };
+
     window.__petSyncFocusTimer = (nextTimer) => {
       if (
         nextTimer &&
@@ -1482,6 +1733,11 @@ const PET_HTML = `<!doctype html>
           durationMs: 4600,
           showActions: false
         });
+      } else if (payload.type === "cliReady") {
+        spawnHearts("⭐");
+        if (!tempState) {
+          setTempState("happy", 1200);
+        }
       } else if (payload.type === "happy") {
         spawnHearts("💛");
         setTempState("happy", 1600);
@@ -1513,6 +1769,7 @@ export class DesktopPetManager {
     pendingCount: 0,
     overdueCount: 0,
   };
+  private cliSessions: CliMonitorSession[] = [];
 
   private readonly loadPosition: () => DesktopPetPosition | null;
   private readonly savePosition: (pos: DesktopPetPosition) => void;
@@ -1531,6 +1788,9 @@ export class DesktopPetManager {
   private readonly onOpenThread: (threadId: string) => void;
   private readonly onOpenSubagents: () => void;
   private readonly onPatchConfig: (patch: Partial<DesktopPetConfig>) => void;
+  private readonly onFocusCliSession?: (id: string) => void;
+  private readonly onDismissCliSession?: (id: string) => void;
+  private readonly onDismissAllReadyCli?: () => void;
 
   private readonly handleSetHit = (event: Electron.IpcMainEvent, interactive: boolean) => {
     if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
@@ -1643,6 +1903,18 @@ export class DesktopPetManager {
       } else {
         this.onOpenMain();
       }
+    } else if (kind === "focusCliSession") {
+      const id =
+        payload && typeof payload === "object" && "id" in payload
+          ? String((payload as { id?: unknown }).id || "").trim()
+          : "";
+      if (id) this.onFocusCliSession?.(id);
+    } else if (kind === "dismissCliSession") {
+      const id =
+        payload && typeof payload === "object" && "id" in payload
+          ? String((payload as { id?: unknown }).id || "").trim()
+          : "";
+      if (id) this.onDismissCliSession?.(id);
     } else if (kind === "contextMenu") {
       this.popupContextMenu();
     }
@@ -1668,6 +1940,9 @@ export class DesktopPetManager {
     onOpenThread: (threadId: string) => void;
     onOpenSubagents: () => void;
     onPatchConfig: (patch: Partial<DesktopPetConfig>) => void;
+    onFocusCliSession?: (id: string) => void;
+    onDismissCliSession?: (id: string) => void;
+    onDismissAllReadyCli?: () => void;
   }) {
     this.config = { ...opts.initialConfig };
     this.uiSkin = opts.initialSkin || "obsidian";
@@ -1688,6 +1963,9 @@ export class DesktopPetManager {
     this.onOpenThread = opts.onOpenThread;
     this.onOpenSubagents = opts.onOpenSubagents;
     this.onPatchConfig = opts.onPatchConfig;
+    this.onFocusCliSession = opts.onFocusCliSession;
+    this.onDismissCliSession = opts.onDismissCliSession;
+    this.onDismissAllReadyCli = opts.onDismissAllReadyCli;
 
     const persistedTimer = this.loadFocusTimer?.() ?? null;
     if (
@@ -2002,7 +2280,8 @@ export class DesktopPetManager {
         `window.__petApplyConfig && window.__petApplyConfig(${JSON.stringify(renderCfg)});` +
           `window.__petSyncRuntime && window.__petSyncRuntime(${JSON.stringify(this.runtime)});` +
           `window.__petSyncFocusTimer && window.__petSyncFocusTimer(${JSON.stringify(this.focusTimer)});` +
-          `window.__petSyncMemoBadge && window.__petSyncMemoBadge(${JSON.stringify(this.memoBadge)});`,
+          `window.__petSyncMemoBadge && window.__petSyncMemoBadge(${JSON.stringify(this.memoBadge)});` +
+          `window.__petSyncCliSessions && window.__petSyncCliSessions(${JSON.stringify(this.cliSessions)});`,
         true
       )
       .catch(() => {});
@@ -2379,6 +2658,14 @@ export class DesktopPetManager {
         label: "灵宠设置…",
         click: openPetSettings,
       },
+      ...(this.cliSessions.some((s) => s.state === "ready" || s.state === "waiting")
+        ? [
+            {
+              label: "清除已完成终端绿星",
+              click: () => this.onDismissAllReadyCli?.(),
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         label: "隐藏灵宠",
@@ -2474,6 +2761,32 @@ export class DesktopPetManager {
     try {
       await this.win.webContents.executeJavaScript(
         `window.__petSyncRuntime && window.__petSyncRuntime(${JSON.stringify(this.runtime)});`,
+        true
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async syncCliSessions(sessions: CliMonitorSession[]): Promise<void> {
+    this.cliSessions = Array.isArray(sessions) ? sessions : [];
+    if (this.destroyed || !this.config.enabled || !this.win || this.win.isDestroyed()) return;
+    try {
+      await this.win.webContents.executeJavaScript(
+        `window.__petSyncCliSessions && window.__petSyncCliSessions(${JSON.stringify(this.cliSessions)});`,
+        true
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async notifyCliSessionAlert(): Promise<void> {
+    if (this.destroyed || !this.config.enabled || this.config.monitorCliAgents === false) return;
+    if (!this.win || this.win.isDestroyed()) return;
+    try {
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({ type: "cliReady" })});`,
         true
       );
     } catch {

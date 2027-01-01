@@ -20,6 +20,7 @@ import {
   parseAgyUsageOutput,
 } from "../dist-electron/electron/harness/index.js";
 import { WeChatClient, mapMessage } from "../dist-electron/electron/wechat/wechat-client.js";
+import { CliMonitorManager } from "../dist-electron/electron/cli-monitor.js";
 
 function makeTempDir(tag) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `was-orca-${tag}-`));
@@ -1065,4 +1066,209 @@ test("Native typing indicator: Owner 1:1 lights up across generation & bubbles, 
   } finally {
     engine.shutdownLocalServices();
   }
+});
+
+test("CliMonitorManager: zero-conflict hooks, internal-run skip, yellow->green chime, focus-to-dismiss, and dead-PID cleanup", async () => {
+  const dir = makeTempDir("cli-monitor");
+  const fakeHome = path.join(dir, "home");
+  fs.mkdirSync(path.join(fakeHome, ".gemini", "config"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+
+  // Seed existing user configs (including cmux hook in AGY and custom hook in Claude)
+  fs.writeFileSync(
+    path.join(fakeHome, ".gemini", "config", "hooks.json"),
+    JSON.stringify({ cmux: { Stop: [{ type: "command", command: "echo cmux-keep" }] } }, null, 2)
+  );
+  fs.writeFileSync(
+    path.join(fakeHome, ".claude", "settings.json"),
+    JSON.stringify(
+      {
+        customSetting: true,
+        hooks: { Stop: [{ hooks: [{ type: "command", command: "echo user-keep" }] }] },
+      },
+      null,
+      2
+    )
+  );
+
+  let currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-OTHER" };
+  let currentHidIdleSec = 10;
+  let alivePids = new Set([process.pid]);
+  const playedSounds = [];
+  const focusedTargets = [];
+
+  const mgr = new CliMonitorManager({
+    baseDir: path.join(dir, "studio"),
+    homeDir: fakeHome,
+    enabled: true,
+    soundEnabled: true,
+    queryFocusImpl: async () => currentFocus,
+    queryHidIdleSecondsImpl: async () => currentHidIdleSec,
+    isPidAliveImpl: (pid) => alivePids.has(pid),
+    playSoundImpl: (st) => playedSounds.push(st),
+    focusTerminalImpl: async (s) => {
+      focusedTargets.push(s.id);
+      return true;
+    },
+  });
+
+  // 1) Install hooks without clobbering cmux or existing Claude settings
+  const status = mgr.installHooks();
+  assert.equal(status.scriptInstalled, true);
+  assert.equal(status.agy.installed, true);
+  assert.equal(status.codex.installed, true);
+  assert.equal(status.claude.installed, true);
+
+  const agyAfter = JSON.parse(
+    fs.readFileSync(path.join(fakeHome, ".gemini", "config", "hooks.json"), "utf8")
+  );
+  assert.ok(agyAfter.cmux, "Existing cmux AGY hook must remain intact");
+  assert.ok(agyAfter["wechat-agent-studio"]?.Stop, "Studio AGY hook must be registered");
+
+  const claudeAfter = JSON.parse(
+    fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8")
+  );
+  assert.equal(claudeAfter.customSetting, true);
+  assert.equal(claudeAfter.hooks.Stop.length, 2, "Existing Claude Stop hook must be preserved alongside Studio hook");
+
+  // 2) Internal Studio CLI calls (WAS_STUDIO_INTERNAL=1) must be ignored in fast-path
+  const internalOut = execFileSync(mgr.getScriptPath(), ["codex", "running"], {
+    input: JSON.stringify({ session_id: "internal-1", cwd: "/tmp/proj" }),
+    env: { ...process.env, WAS_STUDIO_INTERNAL: "1", CMUX_SURFACE_ID: "SURF-A" },
+    encoding: "utf8",
+  });
+  assert.equal(internalOut.trim(), "{}");
+  assert.equal((await mgr.rescan()).length, 0);
+
+  // 3) Real terminal Codex session: running -> yellow star
+  const runOut = execFileSync(mgr.getScriptPath(), ["codex", "running"], {
+    input: JSON.stringify({ session_id: "sess-1", cwd: "/Users/test/workagents" }),
+    env: { ...process.env, WAS_STUDIO_INTERNAL: "0", CMUX_SURFACE_ID: "SURF-A", CMUX_WORKSPACE_ID: "WS-1" },
+    encoding: "utf8",
+  });
+  assert.equal(runOut.trim(), "{}");
+  // Force alive PID to current process so liveness check treats the spawned hook's ancestor as alive
+  const sessFile = path.join(mgr.getSessionsDir(), "codex-sess-1.json");
+  assert.ok(fs.existsSync(sessFile));
+  const rewritePid = (patch = {}) => {
+    const rec = JSON.parse(fs.readFileSync(sessFile, "utf8"));
+    fs.writeFileSync(sessFile, JSON.stringify({ ...rec, pid: process.pid, ...patch }));
+  };
+  rewritePid();
+
+  let list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+  assert.equal(list[0].label, "workagents");
+  assert.equal(playedSounds.length, 0);
+
+  // 4) Codex finishes -> green star + chime; stays lit while user is on SURF-OTHER
+  execFileSync(mgr.getScriptPath(), ["codex", "ready"], {
+    input: JSON.stringify({ session_id: "sess-1", cwd: "/Users/test/workagents" }),
+    env: { ...process.env, WAS_STUDIO_INTERNAL: "0", CMUX_SURFACE_ID: "SURF-A", CMUX_WORKSPACE_ID: "WS-1" },
+    encoding: "utf8",
+  });
+  rewritePid();
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "ready");
+  assert.equal(playedSounds.length, 1);
+  assert.equal(playedSounds[0], "ready");
+  assert.deepEqual(await mgr.checkFocusedTerminalAndDismiss(), []);
+
+  // 5) User clicks/focuses SURF-A -> green star disappears immediately!
+  currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-A" };
+  const dismissed = await mgr.checkFocusedTerminalAndDismiss();
+  assert.deepEqual(dismissed, ["codex:sess-1"]);
+  assert.equal(mgr.getSessions().length, 0);
+
+  // 6) Already-focused terminal finishes while user is away (idle=10s) -> stays green until user interacts
+  mgr["lastSoundAt"] = 0;
+  fs.writeFileSync(
+    sessFile,
+    JSON.stringify({
+      id: "codex:sess-1",
+      cli: "codex",
+      sessionId: "sess-1",
+      state: "waiting",
+      reason: "permission",
+      label: "workagents",
+      pid: process.pid,
+      cmuxSurfaceId: "SURF-A",
+      startedAt: Date.now() - 5000,
+      updatedAt: Date.now() + 50,
+    })
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "waiting");
+  assert.equal(playedSounds.length, 2);
+  assert.equal(playedSounds[1], "waiting");
+  // Simulate > 1.2s elapsed while user still away (idle=10s) -> must NOT auto-dismiss
+  mgr["sessions"].get("codex:sess-1").readyAt = Date.now() - 3000;
+  currentHidIdleSec = 10;
+  assert.deepEqual(await mgr.checkFocusedTerminalAndDismiss(), []);
+  // User physically moves mouse / types in SURF-A (idle=0.2s) -> dismisses!
+  currentHidIdleSec = 0.2;
+  assert.deepEqual(await mgr.checkFocusedTerminalAndDismiss(), ["codex:sess-1"]);
+  assert.equal(mgr.getSessions().length, 0);
+
+  // 7) Clicking a star focuses terminal & clears green star; dead PID auto-cleans
+  const agyFile = path.join(mgr.getSessionsDir(), "agy-conv-9.json");
+  fs.writeFileSync(
+    agyFile,
+    JSON.stringify({
+      id: "agy:conv-9",
+      cli: "agy",
+      sessionId: "conv-9",
+      state: "ready",
+      label: "demo",
+      pid: process.pid,
+      cmuxSurfaceId: "SURF-Z",
+      startedAt: Date.now() - 2000,
+      updatedAt: Date.now(),
+    })
+  );
+  await mgr.rescan();
+  const focusRes = await mgr.focusAndAcknowledge("agy:conv-9");
+  assert.equal(focusRes.ok, true);
+  assert.deepEqual(focusedTargets, ["agy:conv-9"]);
+  assert.equal(mgr.getSessions().length, 0);
+
+  // Dead PID zombie auto-cleanup
+  const deadFile = path.join(mgr.getSessionsDir(), "claude-dead-1.json");
+  fs.writeFileSync(
+    deadFile,
+    JSON.stringify({
+      id: "claude:dead-1",
+      cli: "claude",
+      sessionId: "dead-1",
+      state: "running",
+      label: "old",
+      pid: 999999,
+      startedAt: Date.now() - 1000,
+      updatedAt: Date.now(),
+    })
+  );
+  assert.equal((await mgr.rescan()).length, 0);
+  assert.equal(fs.existsSync(deadFile), false);
+
+  // 8) Uninstall restores clean configs without harming cmux or user hooks
+  const afterUninstall = mgr.uninstallHooks();
+  assert.equal(afterUninstall.agy.installed, false);
+  assert.equal(afterUninstall.codex.installed, false);
+  assert.equal(afterUninstall.claude.installed, false);
+  const agyFinal = JSON.parse(
+    fs.readFileSync(path.join(fakeHome, ".gemini", "config", "hooks.json"), "utf8")
+  );
+  assert.ok(agyFinal.cmux, "Uninstall must keep cmux hook untouched");
+  assert.equal(agyFinal["wechat-agent-studio"], undefined);
+  const claudeFinal = JSON.parse(
+    fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8")
+  );
+  assert.equal(claudeFinal.customSetting, true);
+  assert.equal(claudeFinal.hooks.Stop.length, 1);
+
+  mgr.stop();
 });

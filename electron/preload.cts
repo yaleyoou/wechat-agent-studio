@@ -205,6 +205,12 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:openPetBoard", opts),
   setPetBoardOptions: (patch) => ipcRenderer.invoke("studio:setPetBoardOptions", patch),
   resetDesktopPetPosition: () => ipcRenderer.invoke("studio:resetDesktopPetPosition"),
+  getCliMonitorStatus: () => ipcRenderer.invoke("studio:getCliMonitorStatus"),
+  installCliMonitorHooks: () => ipcRenderer.invoke("studio:installCliMonitorHooks"),
+  uninstallCliMonitorHooks: () => ipcRenderer.invoke("studio:uninstallCliMonitorHooks"),
+  testCliMonitorStars: () => ipcRenderer.invoke("studio:testCliMonitorStars"),
+  dismissCliMonitorSession: (id: string) =>
+    ipcRenderer.invoke("studio:dismissCliMonitorSession", id),
 
   // Local Full-Access Personal Assistant
   listAssistantSessions: () => ipcRenderer.invoke("studio:listAssistantSessions"),

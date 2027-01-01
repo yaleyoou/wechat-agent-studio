@@ -50,6 +50,39 @@ export interface StickerDnsDiagnosticResult {
   recommendedFilterYaml: string;
 }
 
+export type CliMonitorTool = "agy" | "codex" | "claude";
+
+export type CliMonitorState = "running" | "ready" | "waiting";
+
+export interface CliMonitorSession {
+  id: string;
+  cli: CliMonitorTool;
+  sessionId: string;
+  state: CliMonitorState;
+  reason?: string | null;
+  label: string;
+  cwd?: string | null;
+  pid?: number | null;
+  tty?: string | null;
+  termProgram?: string | null;
+  cmuxSurfaceId?: string | null;
+  cmuxWorkspaceId?: string | null;
+  cmuxWindowId?: string | null;
+  cmuxSocketPath?: string | null;
+  cmuxCliPath?: string | null;
+  startedAt: number;
+  updatedAt: number;
+  readyAt?: number | null;
+}
+
+export interface CliHookInstallStatus {
+  scriptPath: string;
+  scriptInstalled: boolean;
+  agy: { installed: boolean; configPath: string; available: boolean };
+  codex: { installed: boolean; configPath: string; available: boolean };
+  claude: { installed: boolean; configPath: string; available: boolean };
+}
+
 export interface DesktopPetConfig {
   enabled: boolean;
   character: DesktopPetCharacterId;
@@ -59,6 +92,9 @@ export interface DesktopPetConfig {
   notifyIncoming: boolean;
   notifyReminders: boolean;
   showTaskStatus: boolean;
+  monitorCliAgents?: boolean;
+  cliMonitorSound?: boolean;
+  cliMonitorHooksDisabled?: boolean;
   customPets?: CustomDesktopPetItem[];
 }
 
@@ -1345,6 +1381,14 @@ export interface StudioApi {
   }) => Promise<PetBoardState>;
   setPetBoardOptions: (patch: PetBoardOptions) => Promise<PetBoardState>;
   resetDesktopPetPosition: () => Promise<{ ok: boolean }>;
+  getCliMonitorStatus?: () => Promise<{
+    hooks: CliHookInstallStatus;
+    sessions: CliMonitorSession[];
+  }>;
+  installCliMonitorHooks?: () => Promise<{ ok: boolean; hooks: CliHookInstallStatus }>;
+  uninstallCliMonitorHooks?: () => Promise<{ ok: boolean; hooks: CliHookInstallStatus }>;
+  testCliMonitorStars?: () => Promise<{ ok: boolean }>;
+  dismissCliMonitorSession?: (id: string) => Promise<{ ok: boolean }>;
 
   // Local Full-Access Personal Assistant (independent of WeChat)
   listAssistantSessions: () => Promise<AssistantTopicSession[]>;

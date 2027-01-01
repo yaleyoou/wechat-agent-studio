@@ -993,6 +993,7 @@ export class CodexRunner implements IHarnessRunner {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: buildRichPath(process.env.PATH),
+      WAS_STUDIO_INTERNAL: "1",
       ...(req.extraEnv ?? {}),
     };
 

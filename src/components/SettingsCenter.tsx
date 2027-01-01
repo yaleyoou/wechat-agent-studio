@@ -37,6 +37,8 @@ import {
 } from "lucide-react";
 import type {
   AgentConfig,
+  CliHookInstallStatus,
+  CliMonitorSession,
   CustomAppearanceConfig,
   CustomDesktopPetItem,
   DesktopPetConfig,
@@ -312,6 +314,27 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
 
   // Custom pet creator / editor modal
   const [petModalOpen, setPetModalOpen] = useState(false);
+  const [cliMonitorStatus, setCliMonitorStatus] = useState<{
+    hooks: CliHookInstallStatus;
+    sessions: CliMonitorSession[];
+  } | null>(null);
+  const [cliHookBusy, setCliHookBusy] = useState(false);
+
+  const refreshCliMonitorStatus = useCallback(async () => {
+    if (!window.studio?.getCliMonitorStatus) return;
+    try {
+      const res = await window.studio.getCliMonitorStatus();
+      if (res) setCliMonitorStatus(res);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section === "pet") {
+      void refreshCliMonitorStatus();
+    }
+  }, [section, refreshCliMonitorStatus]);
   const [petDraft, setPetDraft] = useState<PetCreatorDraft | null>(null);
   const [generatingPet, setGeneratingPet] = useState(false);
   const [savingPet, setSavingPet] = useState(false);
@@ -1657,7 +1680,119 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                     checked={curPet.showTaskStatus !== false}
                     onChange={(next) => void patchPet({ showTaskStatus: next })}
                   />
+                  <ToggleRow
+                    title="监控终端 CLI 状态星星（AGY / Codex / Claude）"
+                    desc="有终端 AI 在跑时亮黄色星星，完成或待你决策变绿星；聚焦对应终端或点星跳转即自动消失"
+                    checked={curPet.monitorCliAgents !== false}
+                    onChange={(next) => void patchPet({ monitorCliAgents: next })}
+                  />
+                  {curPet.monitorCliAgents !== false && (
+                    <ToggleRow
+                      title="终端 AI 完成 / 待决策提示音"
+                      desc="黄星变绿星时播放清脆短提示音（完成与审批使用不同音效）"
+                      checked={curPet.cliMonitorSound !== false}
+                      onChange={(next) => void patchPet({ cliMonitorSound: next })}
+                    />
+                  )}
                 </div>
+
+                {curPet.monitorCliAgents !== false && (
+                  <div className="pt-2.5 border-t border-hairline space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-[12.5px] font-medium text-secondary">
+                        <Sparkles className="w-4 h-4 text-amber-400" />
+                        <span>终端 CLI Hook 接入状态</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(["agy", "codex", "claude"] as const).map((tool) => {
+                          const info = cliMonitorStatus?.hooks?.[tool];
+                          const installed = Boolean(info?.installed);
+                          const label =
+                            tool === "agy" ? "AGY" : tool === "codex" ? "Codex" : "Claude";
+                          return (
+                            <span
+                              key={tool}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                                installed
+                                  ? "bg-emerald-500/12 text-emerald-tone border-emerald-500/30"
+                                  : "bg-surface-2 text-muted border-hairline"
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  installed ? "bg-emerald-400" : "bg-zinc-500"
+                                }`}
+                              />
+                              {label} {installed ? "已接入" : "未接入"}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={cliHookBusy}
+                        onClick={async () => {
+                          if (!window.studio?.installCliMonitorHooks) return;
+                          setCliHookBusy(true);
+                          try {
+                            const res = await window.studio.installCliMonitorHooks();
+                            if (res?.ok) {
+                              await refreshCliMonitorStatus();
+                              onNotify("success", "已安全写入 AGY / Codex / Claude 全局监控 Hook（保留现有 cmux 配置）");
+                            }
+                          } catch (err) {
+                            onNotify("error", `安装 Hook 失败：${err instanceof Error ? err.message : String(err)}`);
+                          } finally {
+                            setCliHookBusy(false);
+                          }
+                        }}
+                        className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
+                      >
+                        一键安装 / 刷新 Hook
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cliHookBusy}
+                        onClick={async () => {
+                          try {
+                            await window.studio?.testCliMonitorStars?.();
+                            onNotify("info", "已在桌宠上方演示：黄星运行 → 绿星完成 + 提示音");
+                          } catch (err) {
+                            onNotify("error", `触发预览失败：${err instanceof Error ? err.message : String(err)}`);
+                          }
+                        }}
+                        className="studio-btn studio-btn-secondary h-7 px-2.5 text-[12px]"
+                      >
+                        预览黄绿星与提示音
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cliHookBusy}
+                        onClick={async () => {
+                          if (!window.studio?.uninstallCliMonitorHooks) return;
+                          setCliHookBusy(true);
+                          try {
+                            const res = await window.studio.uninstallCliMonitorHooks();
+                            if (res?.ok) {
+                              await refreshCliMonitorStatus();
+                              onNotify("info", "已卸载终端 CLI 监控 Hook");
+                            }
+                          } catch (err) {
+                            onNotify("error", `卸载 Hook 失败：${err instanceof Error ? err.message : String(err)}`);
+                          } finally {
+                            setCliHookBusy(false);
+                          }
+                        }}
+                        className="studio-btn studio-btn-ghost h-7 px-2.5 text-[12px] text-muted"
+                      >
+                        卸载 Hook
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="pt-2 border-t border-hairline flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-secondary">

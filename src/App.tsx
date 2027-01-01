@@ -203,6 +203,9 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       notifyIncoming: true,
       notifyReminders: true,
       showTaskStatus: true,
+      monitorCliAgents: true,
+      cliMonitorSound: true,
+      cliMonitorHooksDisabled: false,
     },
   },
   agentState: {

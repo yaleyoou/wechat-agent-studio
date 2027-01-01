@@ -502,6 +502,9 @@ export function createDefaultAgentConfig(): AgentConfig {
       notifyIncoming: true,
       notifyReminders: true,
       showTaskStatus: true,
+      monitorCliAgents: true,
+      cliMonitorSound: true,
+      cliMonitorHooksDisabled: false,
       customPets: [],
     },
   };
@@ -1191,6 +1194,9 @@ export class AppStore {
           notifyIncoming: true,
           notifyReminders: true,
           showTaskStatus: true,
+          monitorCliAgents: true,
+          cliMonitorSound: true,
+          cliMonitorHooksDisabled: false,
           customPets: [],
         };
         const safeAssetName = (v: unknown): string | null => {
@@ -1290,6 +1296,18 @@ export class AppStore {
             typeof patch.desktopPet?.showTaskStatus === "boolean"
               ? patch.desktopPet.showTaskStatus
               : basePet.showTaskStatus,
+          monitorCliAgents:
+            typeof patch.desktopPet?.monitorCliAgents === "boolean"
+              ? patch.desktopPet.monitorCliAgents
+              : (basePet.monitorCliAgents ?? true),
+          cliMonitorSound:
+            typeof patch.desktopPet?.cliMonitorSound === "boolean"
+              ? patch.desktopPet.cliMonitorSound
+              : (basePet.cliMonitorSound ?? true),
+          cliMonitorHooksDisabled:
+            typeof patch.desktopPet?.cliMonitorHooksDisabled === "boolean"
+              ? patch.desktopPet.cliMonitorHooksDisabled
+              : (basePet.cliMonitorHooksDisabled ?? false),
           customPets,
         };
       })(),
