@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type {
   CliHookInstallStatus,
   CliMonitorSession,
+  CliMonitorSoundPreset,
   CliMonitorState,
   CliMonitorTool,
 } from "../shared/types.js";
@@ -21,6 +22,37 @@ const CMUX_FRESH_ACTIVITY_MS = 15 * 60 * 1000;
 const STALE_RUNNING_RECONCILE_MS = 5 * 60 * 1000;
 /** Minimum time a green star stays visible when its terminal was ALREADY focused at completion */
 const ALREADY_FOCUSED_GRACE_MS = 2500;
+/** Confirmation window for inferred cmux working->idle transitions (eats mid-turn steering blips) */
+const CMUX_IDLE_DEBOUNCE_MS = 3500;
+
+export const CLI_MONITOR_SOUND_FILES: Record<CliMonitorSoundPreset, string> = {
+  hero: "/System/Library/Sounds/Hero.aiff",
+  purr: "/System/Library/Sounds/Purr.aiff",
+  pop: "/System/Library/Sounds/Pop.aiff",
+  tink: "/System/Library/Sounds/Tink.aiff",
+  submarine: "/System/Library/Sounds/Submarine.aiff",
+  funk: "/System/Library/Sounds/Funk.aiff",
+  morse: "/System/Library/Sounds/Morse.aiff",
+  blow: "/System/Library/Sounds/Blow.aiff",
+};
+
+/**
+ * Resolve macOS alert sound for CLI monitor states.
+ * Intentionally avoids Glass.aiff (used by WeChat message notifications) so users can tell them apart instantly.
+ */
+export function resolveCliMonitorSoundFile(
+  state: CliMonitorState,
+  preset: CliMonitorSoundPreset = "hero"
+): string {
+  const safePreset: CliMonitorSoundPreset =
+    preset && preset in CLI_MONITOR_SOUND_FILES ? preset : "hero";
+  if (state === "waiting") {
+    return safePreset === "submarine"
+      ? "/System/Library/Sounds/Ping.aiff"
+      : "/System/Library/Sounds/Submarine.aiff";
+  }
+  return CLI_MONITOR_SOUND_FILES[safePreset];
+}
 
 export interface FocusedTerminalContext {
   bundleId: string;
@@ -90,6 +122,8 @@ export interface CliMonitorOptions {
   homeDir?: string;
   enabled?: boolean;
   soundEnabled?: boolean;
+  soundPreset?: CliMonitorSoundPreset;
+  cmuxIdleDebounceMs?: number;
   onSessionsChanged?: (sessions: CliMonitorSession[]) => void;
   onSessionAlert?: (session: CliMonitorSession) => void;
   /** Test hooks for dependency injection */
@@ -366,7 +400,17 @@ elif action == "waiting":
         or ("permission" if "Permission" in hook_event else "waiting")
     )
 elif action == "ready":
-    reason = str(payload.get("stop_reason") or payload.get("terminationReason") or "completed")
+    raw_stop_reason = str(
+        payload.get("stop_reason")
+        or payload.get("terminationReason")
+        or payload.get("reason")
+        or ""
+    ).strip()
+    low_stop = raw_stop_reason.lower()
+    if any(tok in low_stop for tok in ("user_canceled", "user_cancelled", "interrupt", "cancel", "abort")):
+        action = "end"
+    else:
+        reason = raw_stop_reason or "completed"
 
 STUDIO_BUNDLE_ID = "io.github.yaleyoou.wechat-agent-studio"
 
@@ -736,6 +780,8 @@ export class CliMonitorManager {
 
   private enabled: boolean;
   private soundEnabled: boolean;
+  private soundPreset: CliMonitorSoundPreset;
+  private readonly cmuxIdleDebounceMs: number;
   private readonly onSessionsChanged?: (sessions: CliMonitorSession[]) => void;
   private readonly onSessionAlert?: (session: CliMonitorSession) => void;
   private readonly queryFocusImpl: () => Promise<FocusedTerminalContext | null>;
@@ -761,6 +807,8 @@ export class CliMonitorManager {
   >();
   /** Tracks (cli:surfaceIdLower -> timestamp) when cmux sidebar waiting state first began (prevents re-alerting after dismiss) */
   private readonly observedCmuxWaitingSince = new Map<string, number>();
+  /** Tracks (cli:surfaceIdLower -> firstIdleAt) for debouncing transient cmux working->idle blips */
+  private readonly pendingCmuxIdleSince = new Map<string, number>();
   /** Tracks synthetic cmux ready/waiting sessions until focused/dismissed */
   private readonly syntheticCmuxSessions = new Map<string, InternalCliSession>();
 
@@ -788,6 +836,12 @@ export class CliMonitorManager {
     this.scriptPath = path.join(this.hooksDir, HOOK_SCRIPT_BASENAME);
     this.enabled = opts.enabled !== false;
     this.soundEnabled = opts.soundEnabled !== false;
+    this.soundPreset =
+      opts.soundPreset && opts.soundPreset in CLI_MONITOR_SOUND_FILES ? opts.soundPreset : "hero";
+    this.cmuxIdleDebounceMs =
+      typeof opts.cmuxIdleDebounceMs === "number" && Number.isFinite(opts.cmuxIdleDebounceMs)
+        ? Math.max(0, opts.cmuxIdleDebounceMs)
+        : CMUX_IDLE_DEBOUNCE_MS;
     this.onSessionsChanged = opts.onSessionsChanged;
     this.onSessionAlert = opts.onSessionAlert;
     this.queryFocusImpl = opts.queryFocusImpl ?? (() => this.queryFocusedTerminalMac());
@@ -809,10 +863,17 @@ export class CliMonitorManager {
     return this.scriptPath;
   }
 
-  setConfig(cfg: { enabled?: boolean; soundEnabled?: boolean }): void {
+  setConfig(cfg: {
+    enabled?: boolean;
+    soundEnabled?: boolean;
+    soundPreset?: CliMonitorSoundPreset;
+  }): void {
     const prevEnabled = this.enabled;
     if (typeof cfg.enabled === "boolean") this.enabled = cfg.enabled;
     if (typeof cfg.soundEnabled === "boolean") this.soundEnabled = cfg.soundEnabled;
+    if (cfg.soundPreset && cfg.soundPreset in CLI_MONITOR_SOUND_FILES) {
+      this.soundPreset = cfg.soundPreset;
+    }
 
     if (prevEnabled !== this.enabled) {
       if (!this.enabled) {
@@ -1393,6 +1454,7 @@ export class CliMonitorManager {
 
         if (ag.state === "working" && isFresh) {
           freshWorkingKeys.add(key);
+          this.pendingCmuxIdleSince.delete(key);
           const prevObs = this.observedCmuxRunning.get(key);
           const labelStartedAt = prevObs?.startedAt ?? ag.lastActivityMs ?? now;
           const isWaiting = Boolean(cliSidebar?.waiting);
@@ -1450,8 +1512,42 @@ export class CliMonitorManager {
             source: "cmux",
           });
         } else if (ag.state === "idle" && this.observedCmuxRunning.has(key)) {
-          // Observed running in cmux -> just transitioned to idle! Flip to green star!
+          // Debounce transient cmux working->idle blips (e.g. mid-turn user steering on old processes without hooks)
           const obs = this.observedCmuxRunning.get(key)!;
+          let firstIdleAt = this.pendingCmuxIdleSince.get(key);
+          if (firstIdleAt === undefined) {
+            firstIdleAt = now;
+            this.pendingCmuxIdleSince.set(key, firstIdleAt);
+          }
+          if (this.cmuxIdleDebounceMs > 0 && now - firstIdleAt < this.cmuxIdleDebounceMs) {
+            // Hold steady yellow star until idle persists past the confirmation window
+            mergedMap.set(synthId, {
+              id: synthId,
+              cli: ag.cli,
+              sessionId: ag.sessionId || surf.surfaceId,
+              state: "running",
+              reason: null,
+              label,
+              cwd: null,
+              pid: null,
+              tty: null,
+              termProgram: "ghostty",
+              appBundleId: "com.cmuxterm.app",
+              cmuxSurfaceId: surf.surfaceId,
+              cmuxWorkspaceId: surf.workspaceId,
+              cmuxWindowId: surf.windowId || null,
+              cmuxSocketPath: snapshot.socketPath || null,
+              cmuxCliPath: snapshot.cliPath || null,
+              startedAt: obs.startedAt,
+              updatedAt: obs.lastSeenAt,
+              readyAt: null,
+              filePath: null,
+              source: "cmux",
+            });
+            continue;
+          }
+
+          this.pendingCmuxIdleSince.delete(key);
           this.observedCmuxRunning.delete(key);
           const doneAt = Math.max(ag.lastActivityMs ?? now, now);
           const ackAt = this.acknowledgedUpdatedAt.get(synthId) || 0;
@@ -1467,6 +1563,7 @@ export class CliMonitorManager {
               pid: null,
               tty: null,
               termProgram: "ghostty",
+              appBundleId: "com.cmuxterm.app",
               cmuxSurfaceId: surf.surfaceId,
               cmuxWorkspaceId: surf.workspaceId,
               cmuxWindowId: surf.windowId || null,
@@ -1573,6 +1670,7 @@ export class CliMonitorManager {
       if (!snapshot.surfacesById.has(obs.surfaceId.toLowerCase())) {
         this.observedCmuxRunning.delete(key);
         this.observedCmuxWaitingSince.delete(key);
+        this.pendingCmuxIdleSince.delete(key);
       }
     }
   }
@@ -1684,6 +1782,7 @@ export class CliMonitorManager {
     if (session.cmuxSurfaceId) {
       const obsKey = `${session.cli}:${session.cmuxSurfaceId.toLowerCase()}`;
       this.observedCmuxRunning.delete(obsKey);
+      this.pendingCmuxIdleSince.delete(obsKey);
       this.acknowledgedSurfaceCliAt.set(obsKey, ackTs);
       this.acknowledgedUpdatedAt.set(`cmux:${session.cli}:${session.cmuxSurfaceId}`, ackTs);
       if (session.state === "waiting") {
@@ -1792,12 +1891,15 @@ export class CliMonitorManager {
     }
   }
 
-  private playAlertSoundMac(state: CliMonitorState): void {
+  previewSound(preset?: CliMonitorSoundPreset, state: "ready" | "waiting" = "ready"): void {
+    const targetPreset =
+      preset && preset in CLI_MONITOR_SOUND_FILES ? preset : this.soundPreset;
+    this.playAlertSoundMac(state, targetPreset);
+  }
+
+  private playAlertSoundMac(state: CliMonitorState, overridePreset?: CliMonitorSoundPreset): void {
     if (process.platform !== "darwin") return;
-    const soundFile =
-      state === "waiting"
-        ? "/System/Library/Sounds/Ping.aiff"
-        : "/System/Library/Sounds/Glass.aiff";
+    const soundFile = resolveCliMonitorSoundFile(state, overridePreset ?? this.soundPreset);
     if (!fs.existsSync(soundFile)) return;
     try {
       const child = spawn("/usr/bin/afplay", ["-v", "0.65", soundFile], {

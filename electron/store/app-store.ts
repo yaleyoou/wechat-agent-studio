@@ -504,6 +504,7 @@ export function createDefaultAgentConfig(): AgentConfig {
       showTaskStatus: true,
       monitorCliAgents: true,
       cliMonitorSound: true,
+      cliMonitorSoundPreset: "hero",
       cliMonitorHooksDisabled: false,
       customPets: [],
     },
@@ -1196,6 +1197,7 @@ export class AppStore {
           showTaskStatus: true,
           monitorCliAgents: true,
           cliMonitorSound: true,
+          cliMonitorSoundPreset: "hero",
           cliMonitorHooksDisabled: false,
           customPets: [],
         };
@@ -1304,6 +1306,18 @@ export class AppStore {
             typeof patch.desktopPet?.cliMonitorSound === "boolean"
               ? patch.desktopPet.cliMonitorSound
               : (basePet.cliMonitorSound ?? true),
+          cliMonitorSoundPreset: (() => {
+            const valid = new Set(["hero", "purr", "pop", "tink", "submarine", "funk", "morse", "blow"]);
+            const nextPreset = patch.desktopPet?.cliMonitorSoundPreset;
+            if (typeof nextPreset === "string" && valid.has(nextPreset)) {
+              return nextPreset as DesktopPetConfig["cliMonitorSoundPreset"];
+            }
+            const curPreset = basePet.cliMonitorSoundPreset;
+            if (typeof curPreset === "string" && valid.has(curPreset)) {
+              return curPreset;
+            }
+            return "hero";
+          })(),
           cliMonitorHooksDisabled:
             typeof patch.desktopPet?.cliMonitorHooksDisabled === "boolean"
               ? patch.desktopPet.cliMonitorHooksDisabled

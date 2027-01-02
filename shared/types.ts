@@ -54,6 +54,16 @@ export type CliMonitorTool = "agy" | "codex" | "claude";
 
 export type CliMonitorState = "running" | "ready" | "waiting";
 
+export type CliMonitorSoundPreset =
+  | "hero"
+  | "purr"
+  | "pop"
+  | "tink"
+  | "submarine"
+  | "funk"
+  | "morse"
+  | "blow";
+
 export interface CliMonitorSession {
   id: string;
   cli: CliMonitorTool;
@@ -96,6 +106,7 @@ export interface DesktopPetConfig {
   showTaskStatus: boolean;
   monitorCliAgents?: boolean;
   cliMonitorSound?: boolean;
+  cliMonitorSoundPreset?: CliMonitorSoundPreset;
   cliMonitorHooksDisabled?: boolean;
   customPets?: CustomDesktopPetItem[];
 }
@@ -1390,6 +1401,10 @@ export interface StudioApi {
   installCliMonitorHooks?: () => Promise<{ ok: boolean; hooks: CliHookInstallStatus }>;
   uninstallCliMonitorHooks?: () => Promise<{ ok: boolean; hooks: CliHookInstallStatus }>;
   testCliMonitorStars?: () => Promise<{ ok: boolean }>;
+  previewCliMonitorSound?: (
+    preset?: CliMonitorSoundPreset,
+    state?: "ready" | "waiting"
+  ) => Promise<{ ok: boolean }>;
   dismissCliMonitorSession?: (id: string) => Promise<{ ok: boolean }>;
 
   // Local Full-Access Personal Assistant (independent of WeChat)

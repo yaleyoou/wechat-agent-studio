@@ -209,6 +209,8 @@ const api: StudioApi = {
   installCliMonitorHooks: () => ipcRenderer.invoke("studio:installCliMonitorHooks"),
   uninstallCliMonitorHooks: () => ipcRenderer.invoke("studio:uninstallCliMonitorHooks"),
   testCliMonitorStars: () => ipcRenderer.invoke("studio:testCliMonitorStars"),
+  previewCliMonitorSound: (preset?: string, state?: "ready" | "waiting") =>
+    ipcRenderer.invoke("studio:previewCliMonitorSound", preset, state),
   dismissCliMonitorSession: (id: string) =>
     ipcRenderer.invoke("studio:dismissCliMonitorSession", id),
 

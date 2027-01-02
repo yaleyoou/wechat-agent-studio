@@ -21,11 +21,13 @@ import {
 } from "../dist-electron/electron/harness/index.js";
 import { WeChatClient, mapMessage } from "../dist-electron/electron/wechat/wechat-client.js";
 import {
+  CLI_MONITOR_SOUND_FILES,
   CliMonitorManager,
   formatCmuxSessionLabel,
   isValidUuid,
   matchesFocusedTerminal,
   parseCmuxSidebarStateText,
+  resolveCliMonitorSoundFile,
   resolveSessionBundleIds,
 } from "../dist-electron/electron/cli-monitor.js";
 
@@ -1735,6 +1737,177 @@ test("CliMonitorManager: Codex Desktop App & generic GUI app detection, click-to
   const orcaSess = list.find((s) => s.id === "claude:orca-sess-1");
   assert.equal(orcaSess?.appBundleId, "com.stablyai.orca");
   assert.equal(matchesFocusedTerminal(orcaSess, { bundleId: "com.stablyai.orca" }, 1), true);
+
+  mgr.stop();
+});
+
+test("CliMonitorManager: distinct non-WeChat alert sounds, terminal-agnostic cancel-stop guard, and cmux idle debounce", async () => {
+  // 1) Alert sounds must never collide with WeChat's Glass.aiff
+  const readyDefault = resolveCliMonitorSoundFile("ready");
+  const waitingDefault = resolveCliMonitorSoundFile("waiting");
+  assert.equal(readyDefault, "/System/Library/Sounds/Hero.aiff");
+  assert.equal(waitingDefault, "/System/Library/Sounds/Submarine.aiff");
+  assert.notEqual(readyDefault, "/System/Library/Sounds/Glass.aiff");
+  assert.notEqual(waitingDefault, readyDefault);
+  assert.equal(
+    resolveCliMonitorSoundFile("waiting", "submarine"),
+    "/System/Library/Sounds/Ping.aiff",
+    "Waiting sound must stay distinct even when user picks submarine for ready"
+  );
+  for (const soundPath of Object.values(CLI_MONITOR_SOUND_FILES)) {
+    assert.ok(!soundPath.endsWith("/Glass.aiff"), "No CLI preset should collide with WeChat Glass.aiff");
+  }
+
+  // 2) Terminal-agnostic cancel/interrupt Stop hook guard (Apple Terminal & VS Code, NO cmux!)
+  const dir = makeTempDir("cli-monitor-debounce");
+  const homeDir = path.join(dir, "home");
+  fs.mkdirSync(path.join(homeDir, ".codex"), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
+
+  const sounds = [];
+  let cmuxSnap = null;
+  const mgr = new CliMonitorManager({
+    baseDir: dir,
+    homeDir,
+    enabled: true,
+    soundEnabled: true,
+    cmuxIdleDebounceMs: 120,
+    queryFocusImpl: async () => ({ bundleId: "com.apple.finder" }),
+    queryHidIdleSecondsImpl: async () => 10,
+    queryCmuxSnapshotImpl: async () => cmuxSnap,
+    isPidAliveImpl: () => true,
+    playSoundImpl: (st) => sounds.push(st),
+  });
+  mgr.installHooks();
+  const scriptPath = mgr.getScriptPath();
+
+  const runHook = (cli, action, payload, envOverrides = {}) => {
+    execFileSync("/bin/sh", [scriptPath, cli, action], {
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: homeDir, ...envOverrides },
+      encoding: "utf8",
+    });
+  };
+
+  runHook("codex", "running", { session_id: "term-codex-1", cwd: "/tmp/p1" }, { TERM_PROGRAM: "Apple_Terminal" });
+  let list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+
+  // Interrupted Stop clears the star cleanly without flashing green or playing completion chime
+  runHook(
+    "codex",
+    "ready",
+    { session_id: "term-codex-1", stop_reason: "interrupted", cwd: "/tmp/p1" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 0);
+  assert.equal(sounds.length, 0, "Interrupted Stop must not play completion sound");
+
+  // Claude in VS Code with user_canceled Stop also clears cleanly without green flash
+  runHook("claude", "running", { session_id: "vscode-claude-1", cwd: "/tmp/p2" }, { TERM_PROGRAM: "vscode" });
+  assert.equal((await mgr.rescan()).length, 1);
+  runHook(
+    "claude",
+    "ready",
+    { session_id: "vscode-claude-1", reason: "user_canceled", cwd: "/tmp/p2" },
+    { TERM_PROGRAM: "vscode" }
+  );
+  assert.equal((await mgr.rescan()).length, 0);
+  assert.equal(sounds.length, 0);
+
+  // 3) cmux synthetic working -> transient idle -> working debounce eats mid-turn steering blips!
+  const t0 = Date.now();
+  cmuxSnap = {
+    fetchedAt: t0,
+    surfacesById: new Map([
+      [
+        "surf-steer",
+        {
+          surfaceId: "SURF-STEER",
+          workspaceId: "WS-STEER",
+          workspaceTitle: "steer-test",
+          surfaceTitle: "steer-test",
+          agents: [{ cli: "codex", state: "working", sessionId: "steer-1", lastActivityMs: t0 }],
+        },
+      ],
+    ]),
+    sidebarByWorkspace: new Map(),
+    notifications: [],
+  };
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+
+  // Brief idle blip (< 120ms debounce) -> must stay yellow, zero sound!
+  cmuxSnap = {
+    ...cmuxSnap,
+    fetchedAt: Date.now(),
+    surfacesById: new Map([
+      [
+        "surf-steer",
+        {
+          surfaceId: "SURF-STEER",
+          workspaceId: "WS-STEER",
+          workspaceTitle: "steer-test",
+          surfaceTitle: "steer-test",
+          agents: [{ cli: "codex", state: "idle", sessionId: "steer-1", lastActivityMs: Date.now() }],
+        },
+      ],
+    ]),
+  };
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running", "Transient cmux idle blip must keep yellow star during debounce");
+  assert.equal(sounds.length, 0);
+
+  // Agent resumes working before debounce expires -> cancels pending idle cleanly!
+  cmuxSnap = {
+    ...cmuxSnap,
+    fetchedAt: Date.now(),
+    surfacesById: new Map([
+      [
+        "surf-steer",
+        {
+          surfaceId: "SURF-STEER",
+          workspaceId: "WS-STEER",
+          workspaceTitle: "steer-test",
+          surfaceTitle: "steer-test",
+          agents: [{ cli: "codex", state: "working", sessionId: "steer-1", lastActivityMs: Date.now() }],
+        },
+      ],
+    ]),
+  };
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+  assert.equal(sounds.length, 0);
+
+  // Now sustained idle past debounce window -> confirms green star + chime!
+  cmuxSnap = {
+    ...cmuxSnap,
+    fetchedAt: Date.now(),
+    surfacesById: new Map([
+      [
+        "surf-steer",
+        {
+          surfaceId: "SURF-STEER",
+          workspaceId: "WS-STEER",
+          workspaceTitle: "steer-test",
+          surfaceTitle: "steer-test",
+          agents: [{ cli: "codex", state: "idle", sessionId: "steer-1", lastActivityMs: Date.now() }],
+        },
+      ],
+    ]),
+  };
+  await mgr.rescan(); // starts debounce timer
+  await new Promise((r) => setTimeout(r, 150));
+  cmuxSnap = { ...cmuxSnap, fetchedAt: Date.now() };
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "ready", "Sustained cmux idle past debounce must flip to green ready star");
+  assert.deepEqual(sounds, ["ready"]);
 
   mgr.stop();
 });

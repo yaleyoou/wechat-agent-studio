@@ -835,6 +835,7 @@ function emitState(patch: Partial<AppSnapshot>): void {
       cliMonitor.setConfig({
         enabled: nextCfg.desktopPet.monitorCliAgents !== false,
         soundEnabled: nextCfg.desktopPet.cliMonitorSound !== false,
+        soundPreset: nextCfg.desktopPet.cliMonitorSoundPreset ?? "hero",
       });
     }
     if (petBoard && nextCfg.uiSkin) {
@@ -2585,6 +2586,20 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  ipcMain.handle(
+    "studio:previewCliMonitorSound",
+    async (_e, preset?: string, state?: "ready" | "waiting") => {
+      if (!cliMonitor) return { ok: false };
+      const validPresets = new Set(["hero", "purr", "pop", "tink", "submarine", "funk", "morse", "blow"]);
+      const safePreset =
+        typeof preset === "string" && validPresets.has(preset)
+          ? (preset as "hero" | "purr" | "pop" | "tink" | "submarine" | "funk" | "morse" | "blow")
+          : undefined;
+      cliMonitor.previewSound(safePreset, state === "waiting" ? "waiting" : "ready");
+      return { ok: true };
+    }
+  );
+
   ipcMain.handle("studio:dismissCliMonitorSession", async (_e, id: string) => {
     if (!cliMonitor) return { ok: false };
     return { ok: cliMonitor.dismissSession(String(id || "")) };
@@ -3767,6 +3782,7 @@ async function bootstrapServices(): Promise<void> {
     baseDir: store.baseDir,
     enabled: initialCfg.desktopPet?.monitorCliAgents !== false,
     soundEnabled: initialCfg.desktopPet?.cliMonitorSound !== false,
+    soundPreset: initialCfg.desktopPet?.cliMonitorSoundPreset ?? "hero",
     onSessionsChanged: (sessions) => {
       void desktopPet?.syncCliSessions(sessions);
     },

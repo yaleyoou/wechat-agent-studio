@@ -1687,12 +1687,65 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                     onChange={(next) => void patchPet({ monitorCliAgents: next })}
                   />
                   {curPet.monitorCliAgents !== false && (
-                    <ToggleRow
-                      title="终端 AI 完成 / 待决策提示音"
-                      desc="黄星变绿星时播放清脆短提示音（完成与审批使用不同音效）"
-                      checked={curPet.cliMonitorSound !== false}
-                      onChange={(next) => void patchPet({ cliMonitorSound: next })}
-                    />
+                    <>
+                      <ToggleRow
+                        title="终端 AI 完成 / 待决策提示音"
+                        desc="与微信消息（Glass）使用完全不同音效：完成默认 Hero，待决策 Submarine"
+                        checked={curPet.cliMonitorSound !== false}
+                        onChange={(next) => void patchPet({ cliMonitorSound: next })}
+                      />
+                      {curPet.cliMonitorSound !== false && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pl-1 pt-0.5">
+                          <span className="text-[12px] text-secondary">完成提示音效</span>
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={curPet.cliMonitorSoundPreset ?? "hero"}
+                              onChange={(e) => {
+                                const preset = e.target.value as NonNullable<
+                                  typeof curPet.cliMonitorSoundPreset
+                                >;
+                                void patchPet({ cliMonitorSoundPreset: preset });
+                                void window.studio?.previewCliMonitorSound?.(preset, "ready");
+                              }}
+                              className="h-7 px-2 rounded-md bg-surface-2 border border-hairline text-[12px] text-primary focus:outline-none focus:border-accent"
+                            >
+                              <option value="hero">Hero · 欢快和弦（默认）</option>
+                              <option value="purr">Purr · 轻柔猫呼噜</option>
+                              <option value="pop">Pop · 轻快气泡</option>
+                              <option value="tink">Tink · 清脆叮声</option>
+                              <option value="submarine">Submarine · 深沉声呐</option>
+                              <option value="funk">Funk · 节奏律动</option>
+                              <option value="morse">Morse · 短促摩斯</option>
+                              <option value="blow">Blow · 柔和风铃</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void window.studio?.previewCliMonitorSound?.(
+                                  curPet.cliMonitorSoundPreset ?? "hero",
+                                  "ready"
+                                )
+                              }
+                              className="studio-btn studio-btn-secondary h-7 px-2 text-[11.5px]"
+                            >
+                              试听完成
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void window.studio?.previewCliMonitorSound?.(
+                                  curPet.cliMonitorSoundPreset ?? "hero",
+                                  "waiting"
+                                )
+                              }
+                              className="studio-btn studio-btn-secondary h-7 px-2 text-[11.5px]"
+                            >
+                              试听决策
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 

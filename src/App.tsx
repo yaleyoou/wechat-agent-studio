@@ -205,6 +205,7 @@ const DEFAULT_SNAPSHOT: AppSnapshot = {
       showTaskStatus: true,
       monitorCliAgents: true,
       cliMonitorSound: true,
+      cliMonitorSoundPreset: "hero",
       cliMonitorHooksDisabled: false,
     },
   },
