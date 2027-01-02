@@ -396,6 +396,39 @@ const PET_HTML = `<!doctype html>
   .state-action-yawn .mascot-svg {
     animation: wl-yawn-sway 2.1s ease-in-out 1;
   }
+  .state-action-taichi .mascot-svg {
+    animation: wl-taichi-flow 8.6s ease-in-out 1;
+  }
+  .state-action-cake .mascot-svg {
+    animation: wl-cake-nibble 7.4s ease-in-out 1;
+  }
+  .state-action-hammock .mascot-svg {
+    animation: wl-hammock-swing 12s ease-in-out 1;
+    transform-origin: 50% 70%;
+  }
+
+  @keyframes wl-taichi-flow {
+    0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
+    16% { transform: translateY(2px) rotate(-3deg) scale(1.02, 0.98); }
+    34% { transform: translateY(-4px) rotate(3deg) scale(0.99, 1.02); }
+    52% { transform: translateY(1px) rotate(-2deg) scale(1.02, 0.98); }
+    70% { transform: translateY(-3px) rotate(2deg) scale(0.99, 1.02); }
+    86% { transform: translateY(1px) rotate(-1deg) scale(1.01, 0.99); }
+  }
+  @keyframes wl-cake-nibble {
+    0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
+    18% { transform: translateY(-3px) rotate(-2deg) scale(1.02, 0.98); }
+    34% { transform: translateY(1px) rotate(2deg) scale(0.99, 1.01); }
+    50% { transform: translateY(-4px) rotate(-2deg) scale(1.02, 0.98); }
+    68% { transform: translateY(1px) rotate(2deg) scale(0.99, 1.01); }
+    84% { transform: translateY(-2px) rotate(0deg) scale(1.01, 0.99); }
+  }
+  @keyframes wl-hammock-swing {
+    0%, 100% { transform: translateX(0) rotate(0deg) scale(1); }
+    25% { transform: translateX(-3px) rotate(-3deg) scale(0.99, 1.01); }
+    50% { transform: translateX(2px) rotate(2deg) scale(1.01, 0.99); }
+    75% { transform: translateX(4px) rotate(3deg) scale(0.99, 1.01); }
+  }
 
   @keyframes happy-squish {
     0%, 100% { transform: translateY(0) scale(1, 1); }
@@ -513,6 +546,39 @@ const PET_HTML = `<!doctype html>
     opacity: 0.94;
     transform-origin: 54.5px 58.5px;
     animation: wl-bubble-breathe 3.8s ease-in-out infinite;
+  }
+  .wl-vfx-taichi,
+  .wl-vfx-cake,
+  .wl-vfx-hammock {
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+  .state-action-taichi .wl-vfx-taichi {
+    opacity: 0.9;
+    transform-origin: 60px 64px;
+    animation: wl-taichi-orbit 3.2s ease-in-out infinite;
+  }
+  .state-action-cake .wl-vfx-cake {
+    opacity: 1;
+    transform-origin: 90px 92px;
+    animation: wl-cake-bob 1.55s ease-in-out infinite;
+  }
+  .state-action-hammock .wl-vfx-hammock {
+    opacity: 0.95;
+    transform-origin: 60px 86px;
+    animation: wl-hammock-lines 3.2s ease-in-out infinite;
+  }
+  @keyframes wl-taichi-orbit {
+    0%, 100% { transform: rotate(-7deg) scale(0.96); }
+    50% { transform: rotate(7deg) scale(1.04); }
+  }
+  @keyframes wl-cake-bob {
+    0%, 100% { transform: translate(0, 0) rotate(-3deg); }
+    50% { transform: translate(-4px, -6px) rotate(4deg); }
+  }
+  @keyframes wl-hammock-lines {
+    0%, 100% { transform: rotate(-2deg); }
+    50% { transform: rotate(2deg); }
   }
   @keyframes wl-howl-pulse {
     0% { opacity: 0.25; transform: scale(0.84); }
@@ -1468,6 +1534,51 @@ const PET_HTML = `<!doctype html>
         wolfLine: "哈啊——好困呀…主人忙完记得也歇五分钟哦～",
         genericLine: "伸个大懒腰～记得起来喝口水活动下哦！",
       },
+      {
+        state: "action-taichi",
+        durationMs: 8600,
+        particles: ["☯️", "🌿", "✨"],
+        wolfLine: "懒羊羊太极小课堂开课啦，慢慢来，吸气——呼气——",
+        genericLine: "跟着节奏慢慢动一动～",
+        sequence: [
+          { pose: "idle", holdMs: 1250 },
+          { pose: "happy", holdMs: 1350 },
+          { pose: "fierce", holdMs: 1450 },
+          { pose: "starry", holdMs: 1350 },
+          { pose: "happy", holdMs: 1450 },
+          { pose: "idle", holdMs: 1350 },
+        ],
+      },
+      {
+        state: "action-cake",
+        durationMs: 7400,
+        particles: ["🍰", "🍓", "✨"],
+        wolfLine: "青草蛋糕时间！先给主人看一眼，再偷偷咬一小口～",
+        genericLine: "补充一点甜甜能量～",
+        sequence: [
+          { pose: "grin", holdMs: 1200 },
+          { pose: "happy", holdMs: 1250 },
+          { pose: "grin", holdMs: 1250 },
+          { pose: "starry", holdMs: 1200 },
+          { pose: "happy", holdMs: 1250 },
+          { pose: "grin", holdMs: 1200 },
+        ],
+      },
+      {
+        state: "action-hammock",
+        durationMs: 12000,
+        particles: ["💤", "🌙", "☁️"],
+        wolfLine: "打完太极要去吊床晃一会儿……晚安啦，主人忙完也休息～",
+        genericLine: "吊床摇起来，先眯一小会儿～",
+        sequence: [
+          { pose: "sleepy", holdMs: 2200 },
+          { pose: "sleepy", holdMs: 2200 },
+          { pose: "idle", holdMs: 1800 },
+          { pose: "sleepy", holdMs: 2200 },
+          { pose: "sleepy", holdMs: 2200 },
+          { pose: "sleepy", holdMs: 1400 },
+        ],
+      },
     ];
     let actionDeck = [];
     let lastActionState = "";
@@ -1539,6 +1650,9 @@ const PET_HTML = `<!doctype html>
     let focusTickInterval = null;
     let tempState = "";
     let tempStateTimer = null;
+    let wolfLambPoseOverride = "";
+    let actionSequenceTimer = null;
+    let actionSequenceEndTimer = null;
     let bubbleTimer = null;
     let dockHideTimer = null;
     let currentThreadId = "";
@@ -1728,6 +1842,7 @@ const PET_HTML = `<!doctype html>
     }
 
     function resolveWolfLambPoseName() {
+      if (wolfLambPoseOverride) return wolfLambPoseOverride;
       if (tempState === "action-hop" || tempState === "happy" || tempState === "reminder") return "happy";
       if (tempState === "action-starry" || tempState === "message") return "starry";
       if (tempState === "action-howl") return "fierce";
@@ -1792,6 +1907,23 @@ const PET_HTML = `<!doctype html>
         '<g class="wl-vfx-sleep">' +
           '<circle cx="59.2" cy="61.2" r="5.3" fill="url(#wlVfxBubble)" stroke="#38BDF8" stroke-width="1.25"/>' +
           '<ellipse cx="57.5" cy="59.4" rx="1.8" ry="0.95" fill="#FFFFFF" opacity="0.94" transform="rotate(-24 57.5 59.4)"/>' +
+        '</g>' +
+        '<g class="wl-vfx-taichi">' +
+          '<circle cx="60" cy="64" r="34" stroke="#BAE6FD" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.72"/>' +
+          '<path d="M60 30C76 38 80 54 72 64C64 74 48 70 45 58C42 47 50 39 60 39C69 39 76 46 76 55" stroke="#A7F3D0" stroke-width="1.5" stroke-linecap="round" opacity="0.72"/>' +
+          '<circle cx="52" cy="48" r="2.2" fill="#BAE6FD"/><circle cx="68" cy="70" r="2.2" fill="#A7F3D0"/>' +
+        '</g>' +
+        '<g class="wl-vfx-cake">' +
+          '<ellipse cx="92" cy="103" rx="17" ry="3.3" fill="#000000" opacity="0.18"/>' +
+          '<path d="M78 88H104L101 100H81Z" fill="#F5C58B" stroke="#9A5B35" stroke-width="1.2"/>' +
+          '<path d="M79 88C83 84 87 90 91 86C95 82 98 89 103 85L104 91H78Z" fill="#FFF3D6" stroke="#C47B49" stroke-width="1.1"/>' +
+          '<circle cx="87" cy="86" r="1.7" fill="#F87171"/><circle cx="96" cy="86" r="1.7" fill="#60A5FA"/>' +
+          '<path d="M91 82V77" stroke="#FBBF24" stroke-width="1.2" stroke-linecap="round"/><path d="M89.5 78.5L91 76L92.5 78.5" stroke="#FBBF24" stroke-width="1" fill="none"/>' +
+        '</g>' +
+        '<g class="wl-vfx-hammock">' +
+          '<path d="M8 83C25 101 95 101 112 83" stroke="#93C5FD" stroke-width="2.4" stroke-linecap="round" opacity="0.88"/>' +
+          '<path d="M8 83L4 61M112 83L116 61" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round" opacity="0.75"/>' +
+          '<path d="M14 83C34 94 86 94 106 83" stroke="#E0F2FE" stroke-width="1.1" stroke-linecap="round" opacity="0.85"/>' +
         '</g>';
       stage.appendChild(vfx);
       svgMount.appendChild(stage);
@@ -1811,7 +1943,10 @@ const PET_HTML = `<!doctype html>
         "state-action-howl",
         "state-action-grin",
         "state-action-pout",
-        "state-action-yawn"
+        "state-action-yawn",
+        "state-action-taichi",
+        "state-action-cake",
+        "state-action-hammock"
       );
       if (tempState) {
         canvas.classList.add("state-" + tempState);
@@ -1891,15 +2026,67 @@ const PET_HTML = `<!doctype html>
       }
     }
 
+    function clearActionSequence() {
+      if (actionSequenceTimer) {
+        clearTimeout(actionSequenceTimer);
+        actionSequenceTimer = null;
+      }
+      if (actionSequenceEndTimer) {
+        clearTimeout(actionSequenceEndTimer);
+        actionSequenceEndTimer = null;
+      }
+      wolfLambPoseOverride = "";
+    }
+
     function setTempState(st, ms) {
+      clearActionSequence();
       if (tempStateTimer) clearTimeout(tempStateTimer);
       tempState = st;
       applyVisualState();
       if (ms > 0) {
         tempStateTimer = setTimeout(() => {
           tempState = "";
+          tempStateTimer = null;
           applyVisualState();
         }, ms);
+      }
+    }
+
+    function playWolfLambSequence(st, steps, durationMs) {
+      clearActionSequence();
+      if (tempStateTimer) {
+        clearTimeout(tempStateTimer);
+        tempStateTimer = null;
+      }
+      tempState = st;
+      let index = 0;
+      wolfLambPoseOverride = steps[0]?.pose || "idle";
+      applyVisualState();
+      const advance = () => {
+        actionSequenceTimer = setTimeout(() => {
+          index = (index + 1) % steps.length;
+          wolfLambPoseOverride = steps[index]?.pose || "idle";
+          applyVisualState();
+          advance();
+        }, Math.max(600, Number(steps[index]?.holdMs || 1200)));
+      };
+      advance();
+      actionSequenceEndTimer = setTimeout(() => {
+        clearActionSequence();
+        tempState = "";
+        applyVisualState();
+      }, durationMs);
+    }
+
+    function startPetAction(act) {
+      spawnHearts(act.particles);
+      tempState = "";
+      applyVisualState();
+      void petWrap.offsetWidth;
+      if (currentChar === "wolf-lamb" && Array.isArray(act.sequence) && act.sequence.length > 0) {
+        playWolfLambSequence(act.state, act.sequence, act.durationMs);
+      } else {
+        setTempState(act.state, act.durationMs);
       }
     }
 
@@ -1938,9 +2125,10 @@ const PET_HTML = `<!doctype html>
           !(runtime.inFlightCount > 0 || runtime.subagentCount > 0) &&
           currentChar === "wolf-lamb"
         ) {
-          const subtlePool = ["action-tug", "action-starry", "action-grin", "action-yawn"];
+          const subtlePool = ["action-tug", "action-starry", "action-grin", "action-yawn", "action-taichi", "action-cake", "action-hammock"];
           const pick = subtlePool[Math.floor(Math.random() * subtlePool.length)];
-          setTempState(pick, 1900);
+          const act = INTERACTIVE_ACTIONS.find((item) => item.state === pick);
+          if (act) startPetAction(act);
         }
         scheduleIdleAutonomousPlay();
       }, waitMs);
@@ -2130,12 +2318,8 @@ const PET_HTML = `<!doctype html>
       if (dragMoved || e.detail > 1) return;
       e.stopPropagation();
       const act = pickNextInteractiveAction();
-      spawnHearts(act.particles);
-      // Force animation replay cleanly even on rapid consecutive clicks
-      tempState = "";
-      applyVisualState();
-      void petWrap.offsetWidth;
-      setTempState(act.state, act.durationMs);
+      // Force the complete pose sequence to replay cleanly even on rapid consecutive clicks.
+      startPetAction(act);
       const isAlertBubbleOpen =
         !bubble.classList.contains("hidden") &&
         (bubble.classList.contains("kind-reminder") || bubble.classList.contains("kind-message"));
