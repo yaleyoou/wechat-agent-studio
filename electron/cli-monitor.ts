@@ -107,6 +107,85 @@ function parseEntryTimestampMs(obj: Record<string, unknown>): number | null {
   return null;
 }
 
+export function parseCodexApprovalsReviewer(text: string): string | null {
+  let last: string | null = null;
+  const re = /"approvals_reviewer"\s*:\s*"([^"]+)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(String(text || ""))) !== null) {
+    const val = (m[1] || "").trim().toLowerCase();
+    if (val) last = val;
+  }
+  return last;
+}
+
+export function parseCodexConfigTopLevelReviewer(tomlText: string): string | null {
+  for (const rawLine of String(tomlText || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.startsWith("[")) break;
+    const m = /^approvals_reviewer\s*=\s*["']([^"']+)["']/.exec(line);
+    if (m && m[1]) return m[1].trim().toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * Scan Codex rollout tail for execution activity strictly newer than `afterTsMs`.
+ * Proves a previously waiting PermissionRequest has already been resolved and Codex resumed running.
+ */
+export function findCodexPostApprovalActivityMs(
+  tailText: string,
+  afterTsMs: number
+): number | null {
+  const lines = String(tailText || "").split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line || !line.startsWith("{")) continue;
+    let obj: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      obj = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const tsMs = parseEntryTimestampMs(obj);
+    if (tsMs === null) continue;
+    if (tsMs <= afterTsMs) break;
+
+    if (obj.type === "token_usage_record") {
+      return tsMs;
+    }
+    if (obj.type === "response_item" && obj.payload && typeof obj.payload === "object") {
+      const pType = String((obj.payload as Record<string, unknown>).type || "").trim();
+      if (
+        pType === "custom_tool_call_output" ||
+        pType === "function_call_output" ||
+        pType === "custom_tool_call" ||
+        pType === "function_call" ||
+        pType === "reasoning" ||
+        pType === "message"
+      ) {
+        return tsMs;
+      }
+    }
+    if (obj.type === "event_msg" && obj.payload && typeof obj.payload === "object") {
+      const pType = String((obj.payload as Record<string, unknown>).type || "").trim();
+      if (
+        pType === "raw_response_completed" ||
+        pType === "item_completed" ||
+        pType === "item_started" ||
+        pType === "token_count" ||
+        pType === "task_started" ||
+        pType === "agent_reasoning_delta"
+      ) {
+        return tsMs;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Pure tail parser for CLI session transcripts/rollouts (Codex / AGY / Claude).
  * Catches terminal outcomes that bypass Stop hooks: quota/billing errors, API failures, and Esc interrupts.
@@ -145,6 +224,12 @@ export function inspectCliTranscriptTail(
           return null;
         }
         if (pType === "task_complete") {
+          // Ignore sub-turn / Guardian auto-review task_complete events (turn_id !== root_turn_id)
+          const turnId = typeof payload.turn_id === "string" ? payload.turn_id.trim() : "";
+          const rootTurnId = typeof payload.root_turn_id === "string" ? payload.root_turn_id.trim() : "";
+          if (turnId && rootTurnId && turnId !== rootTurnId) {
+            continue;
+          }
           const effectiveTs = tsMs ?? minTsMs;
           if (payload.error) {
             return { outcome: "error", reason: formatCliErrorReason(payload.error), tsMs: effectiveTs };
@@ -299,6 +384,7 @@ export interface CmuxLiveSnapshot {
 interface InternalCliSession extends CliMonitorSession {
   filePath: string | null;
   transcriptPath?: string | null;
+  hookEvent?: string | null;
   focusedAtReady?: boolean;
   source?: "hook" | "cmux";
   cmuxNotificationId?: string | null;
@@ -567,6 +653,60 @@ if cli not in ("agy", "codex", "claude") or not sessions_dir:
 hook_event = str(payload.get("hookEventName") or payload.get("hook_event_name") or "").strip()
 reason = ""
 
+def detect_codex_approvals_reviewer(tp_hint):
+    def scan_chunk(chunk):
+        val = ""
+        for m in re.finditer(r'"approvals_reviewer"\\s*:\\s*"([^"]+)"', chunk):
+            val = m.group(1).strip().lower()
+        return val
+
+    if tp_hint and os.path.isfile(tp_hint):
+        try:
+            sz = os.path.getsize(tp_hint)
+            with open(tp_hint, "rb") as fh:
+                if sz > 65536:
+                    fh.seek(max(0, sz - 65536))
+                    found = scan_chunk(fh.read(65536).decode("utf-8", errors="ignore"))
+                    if found:
+                        return found
+                    fh.seek(0)
+                found = scan_chunk(fh.read(65536).decode("utf-8", errors="ignore"))
+                if found:
+                    return found
+        except Exception:
+            pass
+
+    cfg_path = os.path.expanduser("~/.codex/config.toml")
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    st = line.strip()
+                    if not st or st.startswith("#"):
+                        continue
+                    if st.startswith("["):
+                        break
+                    m = re.match(r'^approvals_reviewer\\s*=\\s*["\\x27]([^"\\x27]+)["\\x27]', st)
+                    if m:
+                        return m.group(1).strip().lower()
+        except Exception:
+            pass
+    return ""
+
+if cli == "codex" and action == "pre_tool":
+    if payload.get("review_only") is True:
+        sys.exit(0)
+    tool_name_low = str(payload.get("tool_name") or "").strip().lower()
+    if tool_name_low in ("request_user_input", "ask_question", "ask_user_question"):
+        action = "waiting"
+        reason = tool_name_low
+elif cli == "codex" and action == "waiting" and (hook_event == "PermissionRequest" or payload.get("tool_name")):
+    tp_hint = str(payload.get("transcript_path") or payload.get("transcriptPath") or "").strip()
+    if detect_codex_approvals_reviewer(tp_hint) == "auto_review":
+        # Codex Guardian auto_review evaluates sandbox escalations autonomously without prompting the user.
+        action = "running"
+        reason = "auto_review"
+
 if cli == "agy":
     if action == "ready":
         term_reason = str(payload.get("terminationReason") or "").strip()
@@ -592,11 +732,12 @@ if cli == "agy":
         else:
             reason = str(payload.get("notification_type") or payload.get("type") or "waiting")
 elif action == "waiting":
-    reason = str(
-        payload.get("notification_type")
-        or payload.get("notificationType")
-        or ("permission" if "Permission" in hook_event else "waiting")
-    )
+    if not reason:
+        reason = str(
+            payload.get("notification_type")
+            or payload.get("notificationType")
+            or ("permission" if "Permission" in hook_event else "waiting")
+        )
 elif action == "ready":
     raw_err = payload.get("error")
     err_str = ""
@@ -822,8 +963,8 @@ try:
 except Exception:
     prev = {}
 
-# Guard against delayed PostToolUse clobbering an already-finished ready/error state
-if action == "post_tool":
+# Guard against delayed PreToolUse / PostToolUse clobbering an already-finished ready/error state
+if action in ("post_tool", "pre_tool"):
     if prev.get("state") in ("ready", "error"):
         sys.exit(0)
     state = "running"
@@ -1168,6 +1309,7 @@ export class CliMonitorManager {
         ({
           filePath: _fp,
           transcriptPath: _tp,
+          hookEvent: _he,
           focusedAtReady: _fr,
           source: _src,
           cmuxNotificationId: _nid,
@@ -1247,6 +1389,82 @@ export class CliMonitorManager {
     }
   }
 
+  private readHeadSafe(filePath: string, maxBytes = 65536): string {
+    try {
+      const st = fs.statSync(filePath);
+      if (st.size <= 0) return "";
+      const len = Math.min(st.size, maxBytes);
+      const fd = fs.openSync(filePath, "r");
+      try {
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, 0);
+        return buf.toString("utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return "";
+    }
+  }
+
+  private resolveCodexRolloutBySessionId(sessionId: string | null | undefined, now: number): string | null {
+    const cleanId = (sessionId || "").trim();
+    if (!cleanId) return null;
+    const cached = this.codexRolloutPathCache.get(cleanId);
+    if (cached && cached.filePath && fs.existsSync(cached.filePath)) {
+      return cached.filePath;
+    }
+    const sessionsRoot = path.join(this.homeDir, ".codex", "sessions");
+    if (!fs.existsSync(sessionsRoot)) {
+      this.codexRolloutPathCache.set(cleanId, { filePath: null, checkedAt: now });
+      return null;
+    }
+    let found: string | null = null;
+    const needle = `${cleanId}.jsonl`;
+    const walk = (dir: string, depth: number) => {
+      if (found || depth > 4) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => b.name.localeCompare(a.name));
+      for (const ent of entries) {
+        if (found) return;
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (ent.isFile() && ent.name.endsWith(needle)) {
+          found = full;
+          return;
+        }
+      }
+    };
+    walk(sessionsRoot, 0);
+    this.codexRolloutPathCache.set(cleanId, { filePath: found, checkedAt: now });
+    return found;
+  }
+
+  private isCodexAutoReview(filePath: string | null): boolean {
+    if (filePath && fs.existsSync(filePath)) {
+      const tailVal = parseCodexApprovalsReviewer(this.readTailSafe(filePath, 65536));
+      if (tailVal) return tailVal === "auto_review";
+      const headVal = parseCodexApprovalsReviewer(this.readHeadSafe(filePath, 65536));
+      if (headVal) return headVal === "auto_review";
+    }
+    const cfgPath = path.join(this.homeDir, ".codex", "config.toml");
+    if (fs.existsSync(cfgPath)) {
+      try {
+        const cfgVal = parseCodexConfigTopLevelReviewer(fs.readFileSync(cfgPath, "utf8"));
+        if (cfgVal) return cfgVal === "auto_review";
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  }
+
   private resolveTranscriptFile(session: InternalCliSession, now: number): string | null {
     if (session.transcriptPath && fs.existsSync(session.transcriptPath)) {
       return session.transcriptPath;
@@ -1265,41 +1483,7 @@ export class CliMonitorManager {
       return fs.existsSync(cand) ? cand : null;
     }
     if (session.cli === "codex" && session.sessionId) {
-      const cached = this.codexRolloutPathCache.get(session.sessionId);
-      if (cached && cached.filePath && fs.existsSync(cached.filePath)) {
-        return cached.filePath;
-      }
-      const sessionsRoot = path.join(this.homeDir, ".codex", "sessions");
-      if (!fs.existsSync(sessionsRoot)) {
-        this.codexRolloutPathCache.set(session.sessionId, { filePath: null, checkedAt: now });
-        return null;
-      }
-      let found: string | null = null;
-      const needle = `${session.sessionId}.jsonl`;
-      const walk = (dir: string, depth: number) => {
-        if (found || depth > 4) return;
-        let entries: fs.Dirent[];
-        try {
-          entries = fs.readdirSync(dir, { withFileTypes: true });
-        } catch {
-          return;
-        }
-        // Traverse newest year/month/day folders first
-        entries.sort((a, b) => b.name.localeCompare(a.name));
-        for (const ent of entries) {
-          if (found) return;
-          const full = path.join(dir, ent.name);
-          if (ent.isDirectory()) {
-            walk(full, depth + 1);
-          } else if (ent.isFile() && ent.name.endsWith(needle)) {
-            found = full;
-            return;
-          }
-        }
-      };
-      walk(sessionsRoot, 0);
-      this.codexRolloutPathCache.set(session.sessionId, { filePath: found, checkedAt: now });
-      return found;
+      return this.resolveCodexRolloutBySessionId(session.sessionId, now);
     }
     return null;
   }
@@ -1449,6 +1633,7 @@ export class CliMonitorManager {
             : null,
         filePath: fullPath,
         transcriptPath: typeof raw.transcriptPath === "string" ? raw.transcriptPath : null,
+        hookEvent: typeof raw.hookEvent === "string" ? raw.hookEvent : null,
         focusedAtReady:
           prev && isCliAlertState(prev.state) && prev.updatedAt === updatedAt
             ? prev.focusedAtReady
@@ -1456,7 +1641,9 @@ export class CliMonitorManager {
         source: "hook",
       };
 
-      // Inspect transcript/rollout tail for running sessions to catch Esc interrupts & quota/API errors!
+      // Inspect transcript/rollout tail for running & waiting sessions:
+      // 1) Catch Esc interrupts & quota/API errors that bypass Stop hooks.
+      // 2) Recover Codex sessions falsely stuck in waiting (Guardian auto_review OR post-approval execution without PostToolUse).
       if (hookSession.state === "running") {
         const tailOutcome = this.inspectRunningSessionTranscript(hookSession, now);
         if (tailOutcome?.outcome === "canceled") {
@@ -1480,6 +1667,51 @@ export class CliMonitorManager {
           hookSession.readyAt = now;
           if (hookSession.updatedAt <= ackAt) continue;
           this.persistHookStateUpdate(hookSession, "ready", tailOutcome.reason, hookSession.updatedAt);
+        }
+      } else if (hookSession.state === "waiting" && hookSession.cli === "codex") {
+        const rolloutFile = this.resolveTranscriptFile(hookSession, now);
+        const tailText = rolloutFile ? this.readTailSafe(rolloutFile, 24576) : "";
+        const tailOutcome = tailText
+          ? inspectCliTranscriptTail("codex", tailText, hookSession.updatedAt - 3000)
+          : null;
+        if (tailOutcome?.outcome === "canceled") {
+          try {
+            if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+          } catch {
+            // ignore
+          }
+          continue;
+        } else if (tailOutcome?.outcome === "error") {
+          hookSession.state = "error";
+          hookSession.reason = tailOutcome.reason;
+          hookSession.updatedAt = Math.max(hookSession.updatedAt, tailOutcome.tsMs);
+          hookSession.readyAt = now;
+          if (hookSession.updatedAt <= ackAt) continue;
+          this.persistHookStateUpdate(hookSession, "error", tailOutcome.reason, hookSession.updatedAt);
+        } else if (tailOutcome?.outcome === "ready") {
+          hookSession.state = "ready";
+          hookSession.reason = tailOutcome.reason;
+          hookSession.updatedAt = Math.max(hookSession.updatedAt, tailOutcome.tsMs);
+          hookSession.readyAt = now;
+          if (hookSession.updatedAt <= ackAt) continue;
+          this.persistHookStateUpdate(hookSession, "ready", tailOutcome.reason, hookSession.updatedAt);
+        } else {
+          const postApprovalTs = tailText
+            ? findCodexPostApprovalActivityMs(tailText, hookSession.updatedAt + 800)
+            : null;
+          const isAutoReviewPerm =
+            (hookSession.hookEvent === "PermissionRequest" || hookSession.reason === "permission") &&
+            this.isCodexAutoReview(rolloutFile);
+          if (postApprovalTs !== null || isAutoReviewPerm) {
+            hookSession.state = "running";
+            hookSession.reason = isAutoReviewPerm && postApprovalTs === null ? "auto_review" : null;
+            hookSession.readyAt = null;
+            if (postApprovalTs !== null) {
+              hookSession.updatedAt = Math.max(hookSession.updatedAt, postApprovalTs);
+            }
+            this.acknowledgedUpdatedAt.delete(id);
+            this.persistHookStateUpdate(hookSession, "running", hookSession.reason ?? null, hookSession.updatedAt);
+          }
         }
       }
 
@@ -1903,7 +2135,13 @@ export class CliMonitorManager {
           this.pendingCmuxIdleSince.delete(key);
           const prevObs = this.observedCmuxRunning.get(key);
           const labelStartedAt = prevObs?.startedAt ?? ag.lastActivityMs ?? now;
-          const isWaiting = Boolean(cliSidebar?.waiting);
+          let isWaiting = Boolean(cliSidebar?.waiting);
+          if (isWaiting && ag.cli === "codex") {
+            const rolloutForSynth = this.resolveCodexRolloutBySessionId(ag.sessionId, now);
+            if (this.isCodexAutoReview(rolloutForSynth)) {
+              isWaiting = false;
+            }
+          }
 
           if (isWaiting) {
             if (!this.observedCmuxWaitingSince.has(key)) {
@@ -3050,6 +3288,7 @@ end tell`;
           : {};
       const codexSpec: Array<{ event: string; action: string }> = [
         { event: "UserPromptSubmit", action: "running" },
+        { event: "PreToolUse", action: "pre_tool" },
         { event: "PostToolUse", action: "post_tool" },
         { event: "PermissionRequest", action: "waiting" },
         { event: "Stop", action: "ready" },

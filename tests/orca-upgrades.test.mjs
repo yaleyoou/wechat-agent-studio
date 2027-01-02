@@ -27,11 +27,14 @@ import { WeChatClient, mapMessage } from "../dist-electron/electron/wechat/wecha
 import {
   CLI_MONITOR_SOUND_FILES,
   CliMonitorManager,
+  findCodexPostApprovalActivityMs,
   formatCmuxSessionLabel,
   inspectCliTranscriptTail,
   isValidUuid,
   matchesFocusedTerminal,
   parseCmuxSidebarStateText,
+  parseCodexApprovalsReviewer,
+  parseCodexConfigTopLevelReviewer,
   resolveCliMonitorSoundFile,
   resolveSessionBundleIds,
 } from "../dist-electron/electron/cli-monitor.js";
@@ -2503,6 +2506,241 @@ test("CLI Monitor Red Error Star & Esc Interrupt Recovery: catches Codex quota e
   list = await mgr.rescan();
   assert.equal(list.length, 1);
   assert.equal(list[0].state, "error", "AGY Stop(ERROR) must produce RED error star");
+
+  mgr.stop();
+});
+
+test("CLI Monitor Codex Guardian auto_review, PreToolUse, waiting->running rollout recovery & sub-turn task_complete guard", async () => {
+  // 1) Pure helpers
+  assert.equal(
+    parseCodexApprovalsReviewer(
+      '{"type":"turn_context","payload":{"approvals_reviewer":"user"}}\n{"type":"turn_context","payload":{"approvals_reviewer":"auto_review"}}'
+    ),
+    "auto_review",
+    "Must take the latest approvals_reviewer setting in rollout"
+  );
+  assert.equal(
+    parseCodexConfigTopLevelReviewer(
+      '# comment\napproval_policy = "on-request"\napprovals_reviewer = "auto_review"\n[profiles.x]\napprovals_reviewer = "user"\n'
+    ),
+    "auto_review",
+    "Must parse only top-level approvals_reviewer before first [table]"
+  );
+
+  // Sub-turn / Guardian task_complete (turn_id !== root_turn_id) must NOT flip main session ready
+  const tNow = Date.now();
+  const guardianSubturnTail = [
+    JSON.stringify({
+      timestamp: new Date(tNow).toISOString(),
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        turn_id: "guardian-sub-turn-1",
+        root_turn_id: "main-root-turn-1",
+        last_agent_message: '{"outcome":"allow"}',
+      },
+    }),
+  ].join("\n");
+  assert.equal(
+    inspectCliTranscriptTail("codex", guardianSubturnTail, tNow - 5000),
+    null,
+    "Guardian sub-turn task_complete must be ignored"
+  );
+
+  // Trailing item_completed 6ms after root task_complete must NOT hide root task_complete!
+  const trailingItemTail = [
+    JSON.stringify({
+      timestamp: new Date(tNow).toISOString(),
+      type: "event_msg",
+      payload: { type: "task_complete", turn_id: "root-1", root_turn_id: "root-1" },
+    }),
+    JSON.stringify({
+      timestamp: new Date(tNow + 6).toISOString(),
+      type: "event_msg",
+      payload: { type: "item_completed", turn_id: "root-1" },
+    }),
+  ].join("\n");
+  assert.equal(
+    inspectCliTranscriptTail("codex", trailingItemTail, tNow - 5000)?.outcome,
+    "ready",
+    "Trailing item_completed after task_complete must not mask task_complete"
+  );
+
+  // Post-approval rollout activity detector
+  const postActTail = [
+    JSON.stringify({
+      timestamp: new Date(tNow + 2500).toISOString(),
+      type: "event_msg",
+      payload: { type: "raw_response_completed", guardian: { model: "codex-auto-review" } },
+    }),
+    JSON.stringify({
+      timestamp: new Date(tNow + 3100).toISOString(),
+      type: "response_item",
+      payload: { type: "custom_tool_call_output", call_id: "call_1" },
+    }),
+  ].join("\n");
+  assert.equal(findCodexPostApprovalActivityMs(postActTail, tNow + 800), tNow + 3100);
+  assert.equal(findCodexPostApprovalActivityMs(postActTail, tNow + 4000), null);
+
+  // 2) End-to-end CliMonitorManager + hook script tests
+  const baseDir = makeTempDir("cli-monitor-autoreview");
+  const fakeHome = makeTempDir("cli-monitor-autoreview-home");
+  fs.mkdirSync(path.join(fakeHome, ".codex", "sessions", "2027", "01", "02"), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeHome, ".codex", "config.toml"),
+    'approval_policy = "on-request"\napprovals_reviewer = "auto_review"\n'
+  );
+
+  const sounds = [];
+  let cmuxSnap = null;
+  const mgr = new CliMonitorManager({
+    baseDir,
+    homeDir: fakeHome,
+    enabled: true,
+    soundEnabled: true,
+    isPidAliveImpl: () => true,
+    queryFocusImpl: async () => ({ bundleId: "com.apple.finder" }),
+    queryHidIdleSecondsImpl: async () => 10,
+    queryCmuxSnapshotImpl: async () => cmuxSnap,
+    playSoundImpl: (st) => sounds.push(st),
+  });
+  mgr.installHooks();
+  const scriptPath = mgr.getScriptPath();
+
+  // Verify PreToolUse is registered in ~/.codex/hooks.json
+  const codexHooksJson = JSON.parse(fs.readFileSync(path.join(fakeHome, ".codex", "hooks.json"), "utf8"));
+  assert.ok(Array.isArray(codexHooksJson.hooks?.PreToolUse), "Codex hooks.json must register PreToolUse");
+
+  const runHook = (cli, action, payload, envExtra = {}) => {
+    execFileSync("/bin/sh", [scriptPath, cli, action], {
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: fakeHome, ...envExtra },
+      encoding: "utf8",
+    });
+  };
+
+  // A) Under auto_review, Codex PermissionRequest keeps yellow running star with ZERO waiting chime!
+  const autoSid = "01a2d692-auto-review-0001";
+  const autoRollout = path.join(fakeHome, ".codex", "sessions", "2027", "01", "02", `rollout-2027-01-02T21-00-00-${autoSid}.jsonl`);
+  fs.writeFileSync(
+    autoRollout,
+    `${JSON.stringify({
+      timestamp: new Date().toISOString(),
+      type: "turn_context",
+      payload: { approval_policy: "on-request", approvals_reviewer: "auto_review" },
+    })}\n`
+  );
+  runHook("codex", "running", { session_id: autoSid, transcript_path: autoRollout, cwd: "/tmp/workagents" }, { TERM_PROGRAM: "Apple_Terminal" });
+  runHook(
+    "codex",
+    "waiting",
+    { session_id: autoSid, hook_event_name: "PermissionRequest", tool_name: "exec", transcript_path: autoRollout, cwd: "/tmp/workagents" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  let list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running", "Guardian auto_review PermissionRequest must keep YELLOW running star");
+  assert.equal(list[0].reason, "auto_review");
+  assert.equal(sounds.length, 0, "Guardian auto_review PermissionRequest must NOT play waiting chime");
+
+  // PreToolUse with request_user_input STILL flips to GREEN waiting even in auto_review mode!
+  runHook(
+    "codex",
+    "pre_tool",
+    { session_id: autoSid, hook_event_name: "PreToolUse", tool_name: "request_user_input", transcript_path: autoRollout, cwd: "/tmp/workagents" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "waiting", "Explicit request_user_input must still alert user with GREEN waiting star");
+  assert.equal(list[0].reason, "request_user_input");
+  assert.deepEqual(sounds, ["waiting"]);
+  mgr.dismissSession(list[0].id);
+
+  // B) Per-session approvals_reviewer="user" overrides config.toml auto_review -> PermissionRequest DOES flip green!
+  const userSid = "01a2d692-user-review-0002";
+  const userRollout = path.join(fakeHome, ".codex", "sessions", "2027", "01", "02", `rollout-2027-01-02T21-01-00-${userSid}.jsonl`);
+  fs.writeFileSync(
+    userRollout,
+    `${JSON.stringify({
+      timestamp: new Date().toISOString(),
+      type: "turn_context",
+      payload: { approval_policy: "on-request", approvals_reviewer: "user" },
+    })}\n`
+  );
+  mgr["lastSoundAt"] = 0;
+  runHook("codex", "running", { session_id: userSid, transcript_path: userRollout, cwd: "/tmp/workagents" }, { TERM_PROGRAM: "Apple_Terminal" });
+  runHook(
+    "codex",
+    "waiting",
+    { session_id: userSid, hook_event_name: "PermissionRequest", tool_name: "exec", transcript_path: userRollout, cwd: "/tmp/workagents" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "waiting", "approvals_reviewer=user PermissionRequest must flip to GREEN waiting star");
+  assert.equal(sounds.length, 2);
+
+  // C) Once user approves and rollout logs newer execution activity (without PostToolUse!), rescan recovers waiting -> running!
+  const waitFile = path.join(mgr.getSessionsDir(), `codex-${userSid}.json`);
+  const waitRec = JSON.parse(fs.readFileSync(waitFile, "utf8"));
+  const pastWaitTs = Date.now() - 3000;
+  waitRec.updatedAt = pastWaitTs;
+  waitRec.readyAt = pastWaitTs;
+  fs.writeFileSync(waitFile, JSON.stringify(waitRec));
+  fs.appendFileSync(
+    userRollout,
+    `${JSON.stringify({
+      timestamp: new Date(pastWaitTs + 1500).toISOString(),
+      type: "response_item",
+      payload: { type: "custom_tool_call_output", call_id: "call_approved_1" },
+    })}\n`
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running", "Post-approval rollout activity must recover stuck waiting star back to YELLOW running");
+
+  // Also test PreToolUse recovers waiting -> running directly
+  runHook(
+    "codex",
+    "waiting",
+    { session_id: userSid, hook_event_name: "PermissionRequest", tool_name: "exec", transcript_path: userRollout, cwd: "/tmp/workagents" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  assert.equal((await mgr.rescan())[0].state, "waiting");
+  runHook(
+    "codex",
+    "pre_tool",
+    { session_id: userSid, hook_event_name: "PreToolUse", tool_name: "exec", transcript_path: userRollout, cwd: "/tmp/workagents" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  assert.equal((await mgr.rescan())[0].state, "running", "PreToolUse must flip waiting back to running");
+  mgr.dismissSession(`codex:${userSid}`);
+
+  // D) Synthetic cmux session with auto_review ignores cmux's false Approval needed bell while working
+  const synthTs = Date.now();
+  cmuxSnap = {
+    fetchedAt: synthTs,
+    surfacesById: new Map([
+      [
+        "surf-auto",
+        {
+          surfaceId: "SURF-AUTO",
+          workspaceId: "WS-AUTO",
+          workspaceTitle: "wechat-agent",
+          surfaceTitle: "megadsakernel开发 | workagents",
+          agents: [{ cli: "codex", state: "working", sessionId: autoSid, lastActivityMs: synthTs }],
+        },
+      ],
+    ]),
+    sidebarByWorkspace: new Map([
+      ["ws-auto", { codex: { running: true, waiting: true, completed: false, idle: false, waitingReason: "Approval needed" } }],
+    ]),
+    notifications: [],
+  };
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running", "Synthetic cmux working Codex under auto_review must ignore false Approval needed bell");
 
   mgr.stop();
 });
