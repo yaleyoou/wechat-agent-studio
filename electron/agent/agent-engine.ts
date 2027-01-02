@@ -17,6 +17,7 @@ import {
   type AssistantPlanStep,
   type AssistantProgressStep,
   type AssistantTopicSession,
+  type CliMonitorSession,
   type CompactMemoryResult,
   type ConsolidateMemoryResult,
   type ContextInjectedBlock,
@@ -137,6 +138,102 @@ export interface AgentEngineOptions {
   onNeedsYou?: (info: { title: string; question: string; subId: string; threadId: string }) => void;
   onAssistantBackgroundReply?: (message: AssistantMessage) => void;
   getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
+  getCliMonitorSessions?: () => CliMonitorSession[];
+}
+
+const CLI_STAR_DISPLAY_NAMES: Record<CliMonitorSession["cli"], string> = {
+  codex: "Codex",
+  claude: "Claude Code",
+  agy: "AGY",
+};
+
+/**
+ * Format real-time macOS desktop-pet CLI star sessions (Codex / Claude / AGY) into a compact
+ * Owner-only status block. Strictly never called for Friend/Guest roles.
+ */
+export function formatCliMonitorStarsBlock(
+  sessions: CliMonitorSession[],
+  opts?: { enabled?: boolean; now?: number; mode?: "wechat" | "assistant" }
+): string {
+  const mode = opts?.mode || "wechat";
+  if (opts?.enabled === false) {
+    return mode === "assistant"
+      ? "- （终端 AI 星星监控已在设置中关闭）"
+      : "[本机终端 AI 星星实时状态: 已在设置中关闭]";
+  }
+  const list = Array.isArray(sessions) ? sessions : [];
+  if (list.length === 0) {
+    return mode === "assistant"
+      ? "- （当前 0 颗星星，电脑终端暂无活跃或待查看的 AI 任务）"
+      : "[本机终端 AI 星星实时状态: 当前 0 颗（电脑终端暂无活跃或待查看的 AI 任务）]";
+  }
+
+  const now = typeof opts?.now === "number" && Number.isFinite(opts.now) ? opts.now : Date.now();
+  let runningCount = 0;
+  let waitingCount = 0;
+  let readyCount = 0;
+  let errorCount = 0;
+  for (const s of list) {
+    if (s.state === "running") runningCount++;
+    else if (s.state === "waiting") waitingCount++;
+    else if (s.state === "ready") readyCount++;
+    else if (s.state === "error") errorCount++;
+  }
+
+  const countParts: string[] = [];
+  if (runningCount > 0) countParts.push(`🟡运行中 ${runningCount}`);
+  if (waitingCount > 0) countParts.push(`🟢待决策 ${waitingCount}`);
+  if (readyCount > 0) countParts.push(`🟢已完成 ${readyCount}`);
+  if (errorCount > 0) countParts.push(`🔴异常 ${errorCount}`);
+
+  const lines: string[] = [];
+  if (mode === "wechat") {
+    lines.push(`[本机终端 AI 星星实时状态: 共 ${list.length} 颗（${countParts.join(" · ")}）]`);
+  }
+
+  for (const s of list.slice(0, 15)) {
+    const isCodexDesktop =
+      s.cli === "codex" &&
+      ((s.appBundleId || "").toLowerCase() === "com.openai.codex" ||
+        (!s.cmuxSurfaceId && !s.tty && !s.termProgram));
+    const cliName = isCodexDesktop ? "Codex App" : CLI_STAR_DISPLAY_NAMES[s.cli] || s.cli.toUpperCase();
+    const stateTag =
+      s.state === "error"
+        ? "🔴异常停止"
+        : s.state === "waiting"
+          ? "🟢待决策"
+          : s.state === "ready"
+            ? "🟢已完成"
+            : "🟡运行中";
+    const title = s.label ? `${cliName} · ${s.label}` : cliName;
+    const elapsed = formatElapsedDuration(Math.max(0, now - (s.startedAt || s.updatedAt || now)));
+
+    let reasonPart = "";
+    if (s.state === "error" && s.reason) {
+      reasonPart = ` | 原因:${s.reason.slice(0, 72)}`;
+    } else if (s.state === "waiting" && s.reason) {
+      reasonPart = ` | 等待:${s.reason.slice(0, 48)}`;
+    } else if (s.state === "running" && s.reason === "auto_review") {
+      reasonPart = " | 自动审核中";
+    } else if (s.state === "running" && s.reason === "background_tasks") {
+      reasonPart = " | 等待子任务";
+    }
+
+    const locParts: string[] = [];
+    if (s.cwd) locParts.push(`目录:${s.cwd}`);
+    if (s.cmuxSurfaceId) locParts.push(`cmuxSurface:${s.cmuxSurfaceId}`);
+    else if (s.tty) locParts.push(`tty:${s.tty}`);
+    if (s.sessionId && s.sessionId !== s.cmuxSurfaceId) {
+      locParts.push(`session:${s.sessionId}`);
+    }
+    const locSuffix = locParts.length > 0 ? ` | ${locParts.join(" | ")}` : "";
+    lines.push(`- ${stateTag} | ${title} | 已运行:${elapsed}${reasonPart}${locSuffix}`);
+  }
+
+  if (list.length > 15) {
+    lines.push(`- （其余 ${list.length - 15} 颗已省略）`);
+  }
+  return lines.join("\n");
 }
 
 interface DebounceItem {
@@ -604,6 +701,7 @@ export class AgentEngine {
   }) => void;
   private readonly onAssistantBackgroundReply?: (message: AssistantMessage) => void;
   private readonly getPetFocusTimer?: () => DesktopPetFocusTimerSnapshot | null;
+  private readonly getCliMonitorSessions?: () => CliMonitorSession[];
 
   public readonly memoryManager: MemoryManager;
   public readonly contextTelemetry: ContextTelemetryStore;
@@ -698,6 +796,7 @@ export class AgentEngine {
     this.onNeedsYou = opts.onNeedsYou;
     this.onAssistantBackgroundReply = opts.onAssistantBackgroundReply;
     this.getPetFocusTimer = opts.getPetFocusTimer;
+    this.getCliMonitorSessions = opts.getCliMonitorSessions;
 
     this.usageTracker = new HarnessUsageTracker({
       resolveActiveProvider: (harness) => {
@@ -2200,6 +2299,7 @@ export class AgentEngine {
           this.buildAvailableSubagentModelsHint(cfg),
           "  - 系统会立刻发出你的安抚文本并把任务交给独立后台 Subagent 异步执行（**无超时限制**，可同时并行跑多个长任务，期间主聊天完全不阻塞），后台做完后会自动把最终成品发回本会话。",
           "  - **实时感知与取消后台任务（主人专属）**：每轮消息末尾都会附带 `[后台任务实时状态]`，包含当前正在后台运行的所有任务 ID、会话、引擎/模型、任务内容、最新步骤和已运行时间（以及近 1 小时刚完成的任务）。当主人问“现在有几个后台任务在跑 / 都在干嘛 / 跑多久了 / 刚才那个跑完没”时，直接据实回复即可；当主人明确要求取消某个或全部后台任务时，可在回复末尾附带 `[[CANCEL_SUBAGENT:<任务ID>]]` 或 `[[CANCEL_SUBAGENT:all]]`（系统会立刻中止对应任务并在发给微信前自动剥离标记）。",
+          "  - **实时感知电脑终端 AI 星星（主人专属）**：每轮消息末尾都会附带 `[本机终端 AI 星星实时状态]`（与桌宠头顶的黄/绿/红星星实时同步），列出主人电脑终端/IDE/Codex App 里正在运行、等待确认、已完成或异常停止的 Codex / Claude Code / AGY 任务（含任务标题、已运行时长、工作目录、`cmuxSurface` 与 `session` ID）。当主人问“我电脑上现在有哪些任务在跑 / 桌宠星星都在干嘛 / 有没有跑完或报错的”时，请结合 `[本机终端 AI 星星实时状态]` 与 `[后台任务实时状态]` 直接据实汇报；若主人想进一步看某个终端的实时画面、详细进度或给它发指令，可按其 `cmuxSurface`（如 `cmux read-screen`）或 `session` 日志查看，或派后台 Subagent 深入排查。",
           "  - **严禁空口答应却不干活**：一旦你答应帮对方搜书/查资料/找文件/画图，必须要么本轮直接调用工具查完给出结果，要么在回复末尾附带 `[[DELEGATE:写清完整书名、关键词与目标]]` 真正执行，绝不能嘴上说“我帮你再搜一下”却什么都不做。",
           "  - 注意：普通闲聊或几秒能答完的直接回复即可，不要滥用派发。",
         ]
@@ -2869,6 +2969,23 @@ export class AgentEngine {
     }
 
     return "";
+  }
+
+  private buildLiveCliStarsBlock(role: ThreadRole, mode: "wechat" | "assistant" = "wechat"): string {
+    // STRICT RBAC: Never expose host terminal CLI tasks / paths / session IDs to Friend or Guest
+    if (role !== "owner") return "";
+    if (!this.getCliMonitorSessions) return "";
+    const cfg = this.getConfig();
+    const enabled = cfg.desktopPet?.monitorCliAgents !== false;
+    let sessions: CliMonitorSession[] = [];
+    if (enabled) {
+      try {
+        sessions = this.getCliMonitorSessions() || [];
+      } catch {
+        sessions = [];
+      }
+    }
+    return formatCliMonitorStarsBlock(sessions, { enabled, mode });
   }
 
   private buildLiveScheduledTasksBlock(role: ThreadRole, threadId: string): string {
@@ -3867,6 +3984,7 @@ export class AgentEngine {
     const recentSubNotes = [...(this.pendingSubagentNotes.get(threadId) || [])];
     const subNotesPrefix = recentSubNotes.length ? `${recentSubNotes.join("\n")}\n\n` : "";
     const liveSubagentStatus = this.buildLiveSubagentStatusBlock(role, threadId);
+    const liveCliStars = this.buildLiveCliStarsBlock(role, "wechat");
     const liveScheduledTasks = this.buildLiveScheduledTasksBlock(role, threadId);
 
     // Dynamic life-state stays out of static roleNotice; only append when fresh or when time bucket changes
@@ -3943,6 +4061,7 @@ export class AgentEngine {
           ? `${messageBlock}\n[本会话文件/图片输出目录: ${ctx.threadOutbox}]`
           : messageBlock) +
         (liveSubagentStatus ? `\n\n${liveSubagentStatus}` : "") +
+        (liveCliStars ? `\n\n${liveCliStars}` : "") +
         (liveScheduledTasks ? `\n\n${liveScheduledTasks}` : "") +
         lifeTail
       );
@@ -4055,6 +4174,16 @@ export class AgentEngine {
             )
           );
         }
+        if (liveCliStars) {
+          blocks.push(
+            makeInjectedBlock(
+              "cli_stars",
+              "本机终端 AI 星星实时状态",
+              liveCliStars,
+              this.getCliMonitorSessions?.().length
+            )
+          );
+        }
         if (liveScheduledTasks) {
           blocks.push(makeInjectedBlock("schedule", "启用中定时任务", liveScheduledTasks));
         }
@@ -4086,6 +4215,16 @@ export class AgentEngine {
             "subagent",
             "后台任务状态/回执",
             [subNotesPrefix, liveSubagentStatus].filter(Boolean).join("\n")
+          )
+        );
+      }
+      if (liveCliStars) {
+        blocks.push(
+          makeInjectedBlock(
+            "cli_stars",
+            "本机终端 AI 星星实时状态",
+            liveCliStars,
+            this.getCliMonitorSessions?.().length
           )
         );
       }
@@ -5323,6 +5462,7 @@ export class AgentEngine {
       const worktreeNote = worktreeBranch
         ? `- 隔离 Git Worktree：当前目录已在独立分支 \`${worktreeBranch}\` (\`${worktreePath}\`)，你可以放心修改代码与跑测试，绝不会影响主工作区。`
         : "";
+      const ownerCliStarsBlock = role === "owner" ? this.buildLiveCliStarsBlock("owner", "wechat") : "";
 
       const fullStandalonePrompt = [
         instruction,
@@ -5334,6 +5474,7 @@ export class AgentEngine {
         `- 原始任务：${task}`,
         followUpPrompt ? `- 主人最新补充/拍板：${followUpPrompt}` : "",
         worktreeNote,
+        ownerCliStarsBlock,
         `- 触发原始消息：\n${originalMessageBlock}`,
         ctx.allowMediaReturn ? `[本会话文件/图片输出目录: ${ctx.threadOutbox}]` : "",
         "要求：",
@@ -5350,9 +5491,12 @@ export class AgentEngine {
         resumeSessionId && followUpPrompt
           ? [
               `[当前北京时间: ${formatBeijingNow()}]`,
+              ownerCliStarsBlock,
               followUpPrompt,
               "请延续刚才的上下文与工作目录继续彻底完成并给出最终交付结果；仅当再次遇到必须主人拍板的关键分叉时才使用 `[[ASK_OWNER(options=...):...]]`。",
-            ].join("\n\n")
+            ]
+              .filter(Boolean)
+              .join("\n\n")
           : fullStandalonePrompt;
 
       const validImages = imagePaths.filter((p) => typeof p === "string" && fs.existsSync(p));
@@ -9283,6 +9427,9 @@ export class AgentEngine {
             .map((s) => `- (${s.id}) [${s.displayTarget || s.harness}] ${s.task.slice(0, 60)}`)
             .join("\n")
         : "- （当前无运行中的后台任务）";
+    const cliStarLines =
+      this.buildLiveCliStarsBlock("owner", "assistant") ||
+      "- （当前 0 颗星星，电脑终端暂无活跃或待查看的 AI 任务）";
 
     const ownerWx = this.resolveOwnerWxEnv();
     const wxNote =
@@ -9322,6 +9469,8 @@ export class AgentEngine {
       taskLines,
       "- 后台 Subagent 任务：",
       subLines,
+      "- 桌面终端 AI 星星监控（本机 Codex / Claude / AGY 实时任务）：",
+      cliStarLines,
       "",
       "## 可直接调用的桌面联动指令（按需附在回复末尾，系统会自动执行并向主人隐藏原始标签）",
       "1. **设置任意时长桌面灵宠倒计时 / 番茄钟（1～240 分钟任意值）**：",

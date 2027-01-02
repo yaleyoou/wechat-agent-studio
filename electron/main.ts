@@ -3606,6 +3606,7 @@ async function bootstrapServices(): Promise<void> {
       });
     },
     getPetFocusTimer: () => desktopPet?.getFocusTimerSnapshot() ?? { active: false },
+    getCliMonitorSessions: () => cliMonitor?.getSessions() ?? [],
   });
 
   const initialCfg = store.getAgentConfig();

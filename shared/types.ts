@@ -507,6 +507,7 @@ export type ContextInjectedBlockSource =
   | "history_delta"
   | "memory_delta"
   | "subagent"
+  | "cli_stars"
   | "schedule"
   | "sticker"
   | "life_state"

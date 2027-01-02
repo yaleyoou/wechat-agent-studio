@@ -11,6 +11,7 @@ import {
   computeMemoryDeltaBlock,
   createSubagentWorktree,
   findReaddBlockedLines,
+  formatCliMonitorStarsBlock,
   numbersConflict,
   resolveActivePetPersona,
   resolveThreadRole,
@@ -2743,4 +2744,138 @@ test("CLI Monitor Codex Guardian auto_review, PreToolUse, waiting->running rollo
   assert.equal(list[0].state, "running", "Synthetic cmux working Codex under auto_review must ignore false Approval needed bell");
 
   mgr.stop();
+});
+
+test("Owner CLI Star Awareness: injects live desktop-pet stars into Owner WeChat & Personal Assistant while strictly isolating Friend/Guest", async () => {
+  const now = Date.now();
+  const sampleStars = [
+    {
+      id: "codex:01a2d692-star-1",
+      cli: "codex",
+      sessionId: "01a2d692-star-1",
+      state: "running",
+      reason: "auto_review",
+      label: "megadsakernel开发",
+      cwd: "/Users/xingye/Desktop/workagents/megakernel-attn",
+      cmuxSurfaceId: "SURF-910C",
+      startedAt: now - 15 * 60_000,
+      updatedAt: now - 1000,
+    },
+    {
+      id: "codex:01a2d199-star-2",
+      cli: "codex",
+      sessionId: "01a2d199-star-2",
+      state: "error",
+      reason: "额度/限流异常: Quota exceeded",
+      label: "910C-DSA",
+      cwd: "/Users/xingye/Desktop/workagents",
+      appBundleId: "com.openai.codex",
+      startedAt: now - 45 * 60_000,
+      updatedAt: now - 5000,
+    },
+  ];
+
+  // 1) Pure formatter checks
+  const wechatFmt = formatCliMonitorStarsBlock(sampleStars, { enabled: true, now, mode: "wechat" });
+  assert.ok(wechatFmt.includes("共 2 颗"));
+  assert.ok(wechatFmt.includes("🟡运行中"));
+  assert.ok(wechatFmt.includes("🔴异常停止"));
+  assert.ok(wechatFmt.includes("megadsakernel开发"));
+  assert.ok(wechatFmt.includes("SURF-910C"));
+  assert.ok(wechatFmt.includes("Codex App · 910C-DSA"));
+  assert.ok(wechatFmt.includes("自动审核中"));
+  assert.ok(
+    formatCliMonitorStarsBlock([], { enabled: true, now, mode: "wechat" }).includes("当前 0 颗")
+  );
+  assert.ok(
+    formatCliMonitorStarsBlock(sampleStars, { enabled: false, now, mode: "wechat" }).includes("已" + "在设置中关闭")
+  );
+
+  // 2) End-to-end AgentEngine RBAC & live updates (Owner fresh/resume + Personal Assistant vs Friend isolation)
+  const dir = makeTempDir("owner-cli-stars");
+  let liveStars = [...sampleStars];
+  const promptsByThread = new Map();
+  const cfg = makeBaseConfig({
+    desktopPet: {
+      enabled: true,
+      character: "wolf-lamb",
+      size: "md",
+      opacity: 1,
+      locked: false,
+      notifyIncoming: true,
+      notifyReminders: true,
+      showTaskStatus: true,
+      monitorCliAgents: true,
+    },
+  });
+
+  const providerManager = makeStubProviderManager(async (_harness, _ids, req) => {
+    const key = req.prompt.includes("个人助手") || req.prompt.includes("实时桌面状态") ? "__assistant__" : "wechat";
+    const list = promptsByThread.get(key) || [];
+    list.push(req.prompt);
+    promptsByThread.set(key, list);
+    return {
+      reply: "收到，已经看到电脑上在跑的任务了。",
+      sessionId: `sess-${key}-${list.length === 1 ? "1" : "1"}`,
+      elapsedMs: 12,
+      harness: "codex",
+    };
+  });
+
+  const engine = new AgentEngine({
+    hubManager: makeStubHub(),
+    providerManager,
+    imageGenService: { ensureToolScript: async () => "" },
+    storeDir: dir,
+    workspaceDir: path.join(dir, "workspace"),
+    getConfig: () => cfg,
+    getCliMonitorSessions: () => liveStars,
+  });
+
+  // Owner fresh turn in WeChat -> must see both live stars + SURF-910C + telemetry block
+  await engine.callHarnessForThread("wxid_owner", "[m1] 我电脑上现在有哪些任务在跑？");
+  const ownerFreshPrompt = promptsByThread.get("wechat")[0];
+  assert.ok(ownerFreshPrompt.includes("[本机终端 AI 星星实时状态"), "Owner fresh turn must receive live CLI stars");
+  assert.ok(ownerFreshPrompt.includes("megadsakernel开发"));
+  assert.ok(ownerFreshPrompt.includes("SURF-910C"));
+  assert.ok(ownerFreshPrompt.includes("Quota exceeded"));
+  const ownerTelemetry = engine.getContextTelemetry("wxid_owner");
+  assert.ok(
+    ownerTelemetry?.turns?.[0]?.injectedBlocks?.some((b) => b.source === "cli_stars"),
+    "Owner telemetry must record cli_stars injected block"
+  );
+
+  // Live stars change (910C task completes -> green ready star) -> Owner resumed turn sees updated stars!
+  liveStars = [
+    {
+      ...sampleStars[0],
+      state: "ready",
+      reason: "completed",
+      updatedAt: Date.now(),
+    },
+  ];
+  await engine.callHarnessForThread("wxid_owner", "[m2] 那个 910C 任务跑完了吗？");
+  const ownerResumePrompt = promptsByThread.get("wechat")[1];
+  assert.ok(ownerResumePrompt.includes("🟢已完成"), "Owner resumed turn must see real-time updated star state");
+  assert.ok(!ownerResumePrompt.includes("Quota exceeded"), "Cleared star must disappear on resumed turn");
+
+  // Friend turn -> MUST NEVER leak a single character of host CLI stars!
+  await engine.callHarnessForThread("wxid_alice", "[m1] 你电脑上现在在跑啥呢");
+  const friendPrompt = promptsByThread.get("wechat")[2];
+  assert.ok(!friendPrompt.includes("本机终端 AI 星星"), "Friend must NEVER receive CLI star block");
+  assert.ok(!friendPrompt.includes("megadsakernel开发"), "Friend must NEVER see host terminal task labels");
+  assert.ok(!friendPrompt.includes("SURF-910C"), "Friend must NEVER see cmux surface IDs");
+  assert.ok(!friendPrompt.includes("01a2d692-star-1"), "Friend must NEVER see host session IDs");
+
+  // Personal Assistant (Owner desktop pet chat) -> sees live stars on both fresh & resumed turns!
+  await engine.sendAssistantMessage({ text: "现在终端星星都有哪些任务？" });
+  const assistantFresh = promptsByThread.get("__assistant__")[0];
+  assert.ok(assistantFresh.includes("桌面终端 AI 星星监控"), "Personal Assistant fresh turn must see live CLI stars");
+  assert.ok(assistantFresh.includes("megadsakernel开发"));
+  assert.ok(assistantFresh.includes("🟢已完成"));
+
+  liveStars = [];
+  await engine.sendAssistantMessage({ text: "现在还剩几颗星？" });
+  const assistantResume = promptsByThread.get("__assistant__")[1];
+  assert.ok(assistantResume.includes("当前 0 颗星星"), "Personal Assistant resumed turn must reflect cleared stars");
 });

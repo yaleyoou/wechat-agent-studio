@@ -91,6 +91,7 @@ const SOURCE_LABELS: Record<ContextInjectedBlockSource, string> = {
   history_delta: "漏消息补齐",
   memory_delta: "增量同步",
   subagent: "后台任务",
+  cli_stars: "终端星星",
   schedule: "定时任务",
   sticker: "表情包库",
   life_state: "时段状态",
