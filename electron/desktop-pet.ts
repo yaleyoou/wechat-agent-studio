@@ -97,6 +97,7 @@ export interface DesktopPetReminderPayload {
   threadId?: string | null;
   targetLabel?: string | null;
   mode?: "remind" | "subagent";
+  completed?: boolean;
 }
 
 export interface DesktopPetRuntimeStatus {
@@ -349,6 +350,10 @@ const PET_HTML = `<!doctype html>
     transform-origin: 50% 84%;
     animation: idle-breathe 3.4s ease-in-out infinite;
   }
+  #svgMount {
+    position: relative;
+  }
+
   .custom-pet-img {
     width: 96%;
     height: 96%;
@@ -405,6 +410,9 @@ const PET_HTML = `<!doctype html>
   .state-action-hammock .mascot-svg {
     animation: wl-hammock-swing 12s ease-in-out 1;
     transform-origin: 50% 70%;
+  }
+  .state-action-nap .mascot-svg {
+    animation: none !important;
   }
 
   @keyframes wl-taichi-flow {
@@ -489,9 +497,22 @@ const PET_HTML = `<!doctype html>
   /* 3D Multi-Pose Sprite Rig for Wolf-Hood Lazy Goat (zero-flicker preloaded frame stack + floating VFX overlays) */
   .wl-sprite-stage {
     position: relative;
+    z-index: 1;
     width: 100%;
     height: 100%;
     transform-origin: 50% 88%;
+  }
+  .wl-sprite-stage.wl-sequence-stage {
+    animation: none !important;
+  }
+  .wl-vfx-back-layer {
+    position: absolute;
+    z-index: 0;
+    inset: -6%;
+    width: 112%;
+    height: 112%;
+    overflow: visible;
+    pointer-events: none;
   }
   .wl-pose-img {
     position: absolute;
@@ -570,6 +591,10 @@ const PET_HTML = `<!doctype html>
     opacity: 0.95;
     transform-origin: 60px 86px;
     animation: wl-hammock-lines 3.2s ease-in-out infinite;
+  }
+  .state-action-nap .wl-vfx-sleep {
+    opacity: 0.95;
+    animation: wl-bubble-breathe 2.4s ease-in-out infinite;
   }
   @keyframes wl-taichi-orbit {
     0%, 100% { transform: rotate(-7deg) scale(0.96); }
@@ -1544,12 +1569,14 @@ const PET_HTML = `<!doctype html>
         wolfLine: "懒羊羊太极小课堂开课啦，慢慢来，吸气——呼气——",
         genericLine: "跟着节奏慢慢动一动～",
         sequence: [
-          { pose: "idle", holdMs: 1250 },
-          { pose: "happy", holdMs: 1350 },
-          { pose: "fierce", holdMs: 1450 },
-          { pose: "starry", holdMs: 1350 },
-          { pose: "happy", holdMs: 1450 },
-          { pose: "idle", holdMs: 1350 },
+          { pose: "idle", holdMs: 1000, frame: { x: 0, y: 0, rotate: 0, scaleX: 1, scaleY: 1 } },
+          { pose: "happy", holdMs: 1100, frame: { x: -4, y: 2, rotate: -4, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "fierce", holdMs: 1200, frame: { x: 5, y: -2, rotate: 4, scaleX: 0.98, scaleY: 1.02 } },
+          { pose: "starry", holdMs: 1100, frame: { x: 7, y: -5, rotate: 5, scaleX: 1.03, scaleY: 0.98 } },
+          { pose: "happy", holdMs: 1200, frame: { x: 1, y: 1, rotate: -2, scaleX: 0.98, scaleY: 1.02 } },
+          { pose: "fierce", holdMs: 1100, frame: { x: -6, y: -3, rotate: -5, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "starry", holdMs: 1000, frame: { x: -3, y: -5, rotate: -2, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "idle", holdMs: 900, frame: { x: 0, y: 0, rotate: 0, scaleX: 1, scaleY: 1 } },
         ],
       },
       {
@@ -1559,27 +1586,64 @@ const PET_HTML = `<!doctype html>
         wolfLine: "青草蛋糕时间！先给主人看一眼，再偷偷咬一小口～",
         genericLine: "补充一点甜甜能量～",
         sequence: [
-          { pose: "grin", holdMs: 1200 },
-          { pose: "happy", holdMs: 1250 },
-          { pose: "grin", holdMs: 1250 },
-          { pose: "starry", holdMs: 1200 },
-          { pose: "happy", holdMs: 1250 },
-          { pose: "grin", holdMs: 1200 },
+          { pose: "grin", holdMs: 1100, frame: { x: 0, y: 0, rotate: 0, scaleX: 1, scaleY: 1 } },
+          { pose: "happy", holdMs: 1150, frame: { x: 3, y: -2, rotate: 3, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "grin", holdMs: 1100, frame: { x: 6, y: 1, rotate: 5, scaleX: 0.99, scaleY: 1.01 } },
+          { pose: "starry", holdMs: 1050, frame: { x: 4, y: -3, rotate: 2, scaleX: 1.03, scaleY: 0.98 } },
+          { pose: "happy", holdMs: 1150, frame: { x: -2, y: 0, rotate: -3, scaleX: 0.98, scaleY: 1.02 } },
+          { pose: "grin", holdMs: 1050, frame: { x: -4, y: 2, rotate: -4, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "happy", holdMs: 800, frame: { x: 0, y: 0, rotate: 0, scaleX: 1, scaleY: 1 } },
         ],
       },
       {
         state: "action-hammock",
         durationMs: 12000,
         particles: ["💤", "🌙", "☁️"],
-        wolfLine: "打完太极要去吊床晃一会儿……晚安啦，主人忙完也休息～",
-        genericLine: "吊床摇起来，先眯一小会儿～",
+        wolfLine: "跳上吊床啦……晃一会儿再睡，主人忙完也休息～",
+        genericLine: "先跳进吊床，再慢慢摇着睡一觉～",
         sequence: [
-          { pose: "sleepy", holdMs: 2200 },
-          { pose: "sleepy", holdMs: 2200 },
-          { pose: "idle", holdMs: 1800 },
-          { pose: "sleepy", holdMs: 2200 },
-          { pose: "sleepy", holdMs: 2200 },
-          { pose: "sleepy", holdMs: 1400 },
+          { pose: "idle", holdMs: 600, frame: { x: 0, y: 0, rotate: 0, scaleX: 1, scaleY: 1 } },
+          { pose: "idle", holdMs: 600, frame: { x: 0, y: 4, rotate: 0, scaleX: 1.04, scaleY: 0.96 } },
+          { pose: "happy", holdMs: 600, frame: { x: -2, y: 0, rotate: -2, scaleX: 0.98, scaleY: 1.02 } },
+          { pose: "happy", holdMs: 600, frame: { x: -4, y: -10, rotate: -4, scaleX: 0.96, scaleY: 1.04 } },
+          { pose: "starry", holdMs: 600, frame: { x: -7, y: -20, rotate: -5, scaleX: 0.94, scaleY: 1.06 } },
+          { pose: "starry", holdMs: 600, frame: { x: -8, y: -26, rotate: -3, scaleX: 0.97, scaleY: 1.03 } },
+          { pose: "happy", holdMs: 600, frame: { x: -7, y: -20, rotate: -1, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "happy", holdMs: 600, frame: { x: -3, y: -10, rotate: 2, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 1, y: -2, rotate: 4, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 3, y: 1, rotate: 4, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 4, y: 3, rotate: 3, scaleX: 1, scaleY: 1 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 2, y: 4, rotate: 1, scaleX: 0.99, scaleY: 1.01 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 0, y: 3, rotate: -1, scaleX: 1, scaleY: 1 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: -3, y: 1, rotate: -3, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: -4, y: -1, rotate: -4, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: -2, y: -2, rotate: -2, scaleX: 1, scaleY: 1 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 1, y: 0, rotate: 1, scaleX: 0.99, scaleY: 1.01 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 3, y: 2, rotate: 3, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 2, y: 3, rotate: 2, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "sleepy", holdMs: 600, frame: { x: 0, y: 2, rotate: 0, scaleX: 1, scaleY: 1 } },
+        ],
+      },
+      {
+        state: "action-nap",
+        durationMs: 0,
+        loop: true,
+        particles: ["💤", "☁️"],
+        wolfLine: "呼……再睡五分钟……",
+        genericLine: "打个盹，马上就好～",
+        sequence: [
+          { pose: "sleepy", holdMs: 700, frame: { x: 0, y: 1, rotate: 0, scaleX: 1, scaleY: 1 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: 0, y: -1, rotate: -1, scaleX: 0.99, scaleY: 1.01 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: 1, y: -2, rotate: -2, scaleX: 0.98, scaleY: 1.02 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: 2, y: -1, rotate: -1, scaleX: 1, scaleY: 1 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: 1, y: 1, rotate: 1, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: 0, y: 2, rotate: 2, scaleX: 1.02, scaleY: 0.98 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: -1, y: 1, rotate: 1, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: -2, y: -1, rotate: -1, scaleX: 0.99, scaleY: 1.01 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: -1, y: -2, rotate: -2, scaleX: 0.98, scaleY: 1.02 } },
+          { pose: "idle", holdMs: 700, frame: { x: 0, y: -1, rotate: 0, scaleX: 1, scaleY: 1 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: 1, y: 1, rotate: 1, scaleX: 1.01, scaleY: 0.99 } },
+          { pose: "sleepy", holdMs: 700, frame: { x: 0, y: 2, rotate: 0, scaleX: 1.02, scaleY: 0.98 } },
         ],
       },
     ];
@@ -1587,9 +1651,18 @@ const PET_HTML = `<!doctype html>
     let lastActionState = "";
     let idleAutoTimer = null;
 
+    const CLICK_ACTION_STATES = new Set([
+      "action-tug",
+      "action-hop",
+      "action-starry",
+      "action-howl",
+      "action-grin",
+      "action-pout",
+      "action-yawn",
+    ]);
+
     function pickNextInteractiveAction() {
-      const enabledActions = INTERACTIVE_ACTIONS.filter((action) => !disabledActions.includes(action.state));
-      const source = enabledActions.length > 0 ? enabledActions : INTERACTIVE_ACTIONS;
+      const source = INTERACTIVE_ACTIONS.filter((action) => CLICK_ACTION_STATES.has(action.state));
       if (actionDeck.length === 0 || actionDeck.some((action) => !source.includes(action))) {
         actionDeck = source.slice();
         for (let i = actionDeck.length - 1; i > 0; i--) {
@@ -1657,8 +1730,11 @@ const PET_HTML = `<!doctype html>
     let tempState = "";
     let tempStateTimer = null;
     let wolfLambPoseOverride = "";
-    let actionSequenceTimer = null;
+    let wolfLambFrameOverride = null;
+    let actionSequenceRaf = null;
     let actionSequenceEndTimer = null;
+    let lastPetInteractionAt = Date.now();
+    let napActive = false;
     let bubbleTimer = null;
     let dockHideTimer = null;
     let currentThreadId = "";
@@ -1854,7 +1930,7 @@ const PET_HTML = `<!doctype html>
       if (tempState === "action-howl") return "fierce";
       if (tempState === "action-grin") return "grin";
       if (tempState === "action-pout") return "pout";
-      if (tempState === "action-yawn") return "sleepy";
+      if (tempState === "action-yawn" || tempState === "action-nap" || tempState === "action-hammock") return "sleepy";
       if (tempState === "action-tug") return "idle";
       if (showTaskStatus && (runtime.inFlightCount > 0 || runtime.subagentCount > 0)) return "starry";
       if (runtime.sleeping) return "sleepy";
@@ -1877,6 +1953,20 @@ const PET_HTML = `<!doctype html>
         stage.appendChild(img);
         poseEls[pose] = img;
       }
+      // The hammock stays behind the sprite so the pet can jump into it instead of drawing a line across its body.
+      const backVfx = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      backVfx.setAttribute("class", "wl-vfx-back-layer");
+      backVfx.setAttribute("viewBox", "0 0 120 120");
+      backVfx.setAttribute("fill", "none");
+      backVfx.innerHTML =
+        '<g class="wl-vfx-hammock">' +
+          '<path d="M7 91C27 108 93 108 113 91" stroke="#93C5FD" stroke-width="2.8" stroke-linecap="round" opacity="0.92"/>' +
+          '<path d="M7 91L3 57M113 91L117 57" stroke="#CBD5E1" stroke-width="1.6" stroke-linecap="round" opacity="0.82"/>' +
+          '<path d="M14 91C34 103 86 103 106 91" stroke="#E0F2FE" stroke-width="1.2" stroke-linecap="round" opacity="0.9"/>' +
+          '<path d="M22 96C42 105 78 105 98 96" stroke="#60A5FA" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 3" opacity="0.52"/>' +
+        '</g>';
+      svgMount.appendChild(backVfx);
+
       // Subtle floating comic VFX overlays synced with CSS states
       const vfx = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       vfx.setAttribute("class", "wl-vfx-layer");
@@ -1927,11 +2017,7 @@ const PET_HTML = `<!doctype html>
           '<circle cx="87" cy="86" r="1.7" fill="#F87171"/><circle cx="96" cy="86" r="1.7" fill="#60A5FA"/>' +
           '<path d="M91 82V77" stroke="#FBBF24" stroke-width="1.2" stroke-linecap="round"/><path d="M89.5 78.5L91 76L92.5 78.5" stroke="#FBBF24" stroke-width="1" fill="none"/>' +
         '</g>' +
-        '<g class="wl-vfx-hammock">' +
-          '<path d="M7 104C27 115 93 115 113 104" stroke="#93C5FD" stroke-width="2.4" stroke-linecap="round" opacity="0.9"/>' +
-          '<path d="M7 104L3 68M113 104L117 68" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round" opacity="0.78"/>' +
-          '<path d="M14 104C34 111 86 111 106 104" stroke="#E0F2FE" stroke-width="1.1" stroke-linecap="round" opacity="0.88"/>' +
-        '</g>';
+        '';
       stage.appendChild(vfx);
       svgMount.appendChild(stage);
       wolfLambPoseEls = poseEls;
@@ -1953,7 +2039,8 @@ const PET_HTML = `<!doctype html>
         "state-action-yawn",
         "state-action-taichi",
         "state-action-cake",
-        "state-action-hammock"
+        "state-action-hammock",
+        "state-action-nap"
       );
       if (tempState) {
         canvas.classList.add("state-" + tempState);
@@ -1970,6 +2057,7 @@ const PET_HTML = `<!doctype html>
           wolfLambPoseEls[poseKey].classList.toggle("active", poseKey === activePose);
         }
       }
+      applyWolfLambFrame();
 
       // Sync custom image pet alternate state frames (happy / reminder / message / sleep)
       if (customPetState) {
@@ -2033,16 +2121,56 @@ const PET_HTML = `<!doctype html>
       }
     }
 
+    function normalizeWolfLambFrame(frame) {
+      const source = frame || {};
+      const scale = Number.isFinite(Number(source.scale)) ? Number(source.scale) : 1;
+      return {
+        x: Number(source.x || 0),
+        y: Number(source.y || 0),
+        rotate: Number(source.rotate || 0),
+        scaleX: Number.isFinite(Number(source.scaleX)) ? Number(source.scaleX) : scale,
+        scaleY: Number.isFinite(Number(source.scaleY)) ? Number(source.scaleY) : scale,
+      };
+    }
+
+    function interpolateWolfLambFrame(from, to, progress) {
+      return {
+        x: from.x + (to.x - from.x) * progress,
+        y: from.y + (to.y - from.y) * progress,
+        rotate: from.rotate + (to.rotate - from.rotate) * progress,
+        scaleX: from.scaleX + (to.scaleX - from.scaleX) * progress,
+        scaleY: from.scaleY + (to.scaleY - from.scaleY) * progress,
+      };
+    }
+
+    function applyWolfLambFrame() {
+      const stage = svgMount.querySelector(".wl-sprite-stage");
+      if (!stage) return;
+      if (!wolfLambFrameOverride) {
+        stage.classList.remove("wl-sequence-stage");
+        stage.style.transform = "";
+        return;
+      }
+      const frame = wolfLambFrameOverride;
+      stage.classList.add("wl-sequence-stage");
+      stage.style.transform =
+        "translate3d(" + frame.x.toFixed(2) + "px, " + frame.y.toFixed(2) + "px, 0) " +
+        "rotate(" + frame.rotate.toFixed(2) + "deg) " +
+        "scale(" + frame.scaleX.toFixed(4) + ", " + frame.scaleY.toFixed(4) + ")";
+    }
+
     function clearActionSequence() {
-      if (actionSequenceTimer) {
-        clearTimeout(actionSequenceTimer);
-        actionSequenceTimer = null;
+      if (actionSequenceRaf !== null) {
+        cancelAnimationFrame(actionSequenceRaf);
+        actionSequenceRaf = null;
       }
       if (actionSequenceEndTimer) {
         clearTimeout(actionSequenceEndTimer);
         actionSequenceEndTimer = null;
       }
       wolfLambPoseOverride = "";
+      wolfLambFrameOverride = null;
+      applyWolfLambFrame();
     }
 
     function setTempState(st, ms) {
@@ -2059,42 +2187,93 @@ const PET_HTML = `<!doctype html>
       }
     }
 
-    function playWolfLambSequence(st, steps, durationMs) {
+    function playWolfLambSequence(st, steps, durationMs, loop) {
       clearActionSequence();
       if (tempStateTimer) {
         clearTimeout(tempStateTimer);
         tempStateTimer = null;
       }
+      if (!Array.isArray(steps) || steps.length === 0) return;
+      const frames = steps.map((step) => normalizeWolfLambFrame(step.frame));
       tempState = st;
       let index = 0;
-      wolfLambPoseOverride = steps[0]?.pose || "idle";
-      applyVisualState();
-      const advance = () => {
-        actionSequenceTimer = setTimeout(() => {
-          index = (index + 1) % steps.length;
-          wolfLambPoseOverride = steps[index]?.pose || "idle";
-          applyVisualState();
-          advance();
-        }, Math.max(600, Number(steps[index]?.holdMs || 1200)));
-      };
-      advance();
-      actionSequenceEndTimer = setTimeout(() => {
-        clearActionSequence();
-        tempState = "";
+      let stepStartedAt = performance.now();
+      const applyStep = () => {
+        wolfLambPoseOverride = steps[index]?.pose || "idle";
+        wolfLambFrameOverride = frames[index];
         applyVisualState();
-      }, durationMs);
+      };
+      applyStep();
+      const tick = (now) => {
+        const current = frames[index];
+        const hasNext = loop || index < frames.length - 1;
+        const nextIndex = hasNext ? (index + 1) % frames.length : index;
+        const next = frames[nextIndex];
+        const holdMs = Math.max(120, Number(steps[index]?.holdMs || 600));
+        const progress = Math.min(1, Math.max(0, (now - stepStartedAt) / holdMs));
+        const eased = progress * progress * (3 - 2 * progress);
+        wolfLambFrameOverride = interpolateWolfLambFrame(current, next, eased);
+        applyWolfLambFrame();
+        if (progress >= 1 && hasNext) {
+          index = nextIndex;
+          stepStartedAt = now;
+          applyStep();
+        }
+        if (actionSequenceRaf !== null) {
+          actionSequenceRaf = requestAnimationFrame(tick);
+        }
+      };
+      actionSequenceRaf = requestAnimationFrame(tick);
+      if (durationMs > 0) {
+        actionSequenceEndTimer = setTimeout(() => {
+          clearActionSequence();
+          tempState = "";
+          applyVisualState();
+        }, durationMs);
+      }
+    }
+
+    function stopNap() {
+      if (!napActive && tempState !== "action-nap") return;
+      napActive = false;
+      clearActionSequence();
+      tempState = "";
+      applyVisualState();
+    }
+
+    function startNap() {
+      if (napActive || disabledActions.includes("action-nap")) return;
+      if (currentChar !== "wolf-lamb" || dragging || runtime.sleeping || runtime.inFlightCount > 0 || runtime.subagentCount > 0) return;
+      const act = INTERACTIVE_ACTIONS.find((item) => item.state === "action-nap");
+      if (!act || !Array.isArray(act.sequence)) return;
+      napActive = true;
+      spawnHearts(act.particles);
+      playWolfLambSequence(act.state, act.sequence, 0, true);
+    }
+
+    function markPetInteraction() {
+      lastPetInteractionAt = Date.now();
+      stopNap();
     }
 
     function startPetAction(act) {
+      if (napActive) stopNap();
+      napActive = false;
       spawnHearts(act.particles);
       tempState = "";
       applyVisualState();
       void petWrap.offsetWidth;
       if (currentChar === "wolf-lamb" && Array.isArray(act.sequence) && act.sequence.length > 0) {
-        playWolfLambSequence(act.state, act.sequence, act.durationMs);
+        playWolfLambSequence(act.state, act.sequence, act.durationMs, Boolean(act.loop));
       } else {
         setTempState(act.state, act.durationMs);
       }
+    }
+
+    function triggerHappyCompletion() {
+      const act = INTERACTIVE_ACTIONS.find((item) => item.state === "action-hop");
+      if (act) startPetAction(act);
+      else setTempState("happy", 1600);
     }
 
     function spawnHearts(symbol) {
@@ -2125,19 +2304,24 @@ const PET_HTML = `<!doctype html>
       if (idleAutoTimer) clearTimeout(idleAutoTimer);
       const waitMs = 15000 + Math.floor(Math.random() * 11000);
       idleAutoTimer = setTimeout(() => {
-        if (
-          !dragging &&
-          !tempState &&
-          !runtime.sleeping &&
-          !(runtime.inFlightCount > 0 || runtime.subagentCount > 0) &&
-          currentChar === "wolf-lamb"
-        ) {
+        const blocked =
+          dragging ||
+          runtime.sleeping ||
+          runtime.inFlightCount > 0 ||
+          runtime.subagentCount > 0 ||
+          currentChar !== "wolf-lamb";
+        if (blocked) {
+          if (napActive) stopNap();
+        } else if (!napActive && Date.now() - lastPetInteractionAt >= 60000) {
+          startNap();
+        } else if (!napActive && !tempState) {
           const subtlePool = ["action-tug", "action-starry", "action-grin", "action-yawn", "action-taichi", "action-cake", "action-hammock"]
             .filter((id) => !disabledActions.includes(id));
-          const pool = subtlePool.length > 0 ? subtlePool : ["action-tug", "action-starry"];
-          const pick = pool[Math.floor(Math.random() * pool.length)];
-          const act = INTERACTIVE_ACTIONS.find((item) => item.state === pick);
-          if (act) startPetAction(act);
+          if (subtlePool.length > 0) {
+            const pick = subtlePool[Math.floor(Math.random() * subtlePool.length)];
+            const act = INTERACTIVE_ACTIONS.find((item) => item.state === pick);
+            if (act) startPetAction(act);
+          }
         }
         scheduleIdleAutonomousPlay();
       }, waitMs);
@@ -2229,6 +2413,7 @@ const PET_HTML = `<!doctype html>
     let activePointerId = null;
     petWrap.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || memoCorner.contains(e.target)) return;
+      markPetInteraction();
       downX = e.screenX;
       downY = e.screenY;
       dragMoved = false;
@@ -2323,6 +2508,7 @@ const PET_HTML = `<!doctype html>
     };
 
     petWrap.addEventListener("click", (e) => {
+      markPetInteraction();
       if (e.detail === 1) firstClickDragged = dragMoved;
       if (dragMoved || e.detail > 1) return;
       e.stopPropagation();
@@ -2386,6 +2572,7 @@ const PET_HTML = `<!doctype html>
     });
 
     function openContextMenu(e) {
+      markPetInteraction();
       e.preventDefault();
       e.stopPropagation();
       hideDockImmediately();
@@ -2405,7 +2592,7 @@ const PET_HTML = `<!doctype html>
       const mid = currentMemoId;
       spawnHearts("✨");
       hideBubble();
-      setTempState("happy", 1100);
+      triggerHappyCompletion();
       if (mid) {
         window.petBridge && window.petBridge.action("completeMemo", { id: mid });
       }
@@ -2486,6 +2673,13 @@ const PET_HTML = `<!doctype html>
         customPetState = cfg.customPetRender;
         wolfLambPoseEls = null;
         if (renderKey !== currentChar) {
+          clearActionSequence();
+          if (tempStateTimer) {
+            clearTimeout(tempStateTimer);
+            tempStateTimer = null;
+          }
+          tempState = "";
+          napActive = false;
           currentChar = renderKey;
           svgMount.innerHTML = "";
           const img = document.createElement("img");
@@ -2500,6 +2694,13 @@ const PET_HTML = `<!doctype html>
           ? cfg.character
           : "cyber-cat";
         if (charId !== currentChar) {
+          clearActionSequence();
+          if (tempStateTimer) {
+            clearTimeout(tempStateTimer);
+            tempStateTimer = null;
+          }
+          tempState = "";
+          napActive = false;
           currentChar = charId;
           if (charId === "wolf-lamb" && wolfLambSpritePack && wolfLambSpritePack.idle) {
             mountWolfLambStage(wolfLambSpritePack);
@@ -2516,12 +2717,20 @@ const PET_HTML = `<!doctype html>
       document.body.setAttribute("data-light", cfg.isLight ? "true" : "false");
       locked = Boolean(cfg.locked);
       disabledActions = Array.isArray(cfg.disabledActions) ? cfg.disabledActions : [];
+      if (napActive && disabledActions.includes("action-nap")) stopNap();
       showTaskStatus = cfg.showTaskStatus !== false;
       petWrap.classList.toggle("locked", locked);
       applyVisualState();
     };
 
     window.__petSyncRuntime = (nextRuntime) => {
+      if (
+        napActive &&
+        nextRuntime &&
+        (Number(nextRuntime.inFlightCount || 0) > 0 || Number(nextRuntime.subagentCount || 0) > 0 || nextRuntime.sleeping)
+      ) {
+        stopNap();
+      }
       runtime = { ...runtime, ...nextRuntime };
       applyVisualState();
     };
@@ -2576,7 +2785,12 @@ const PET_HTML = `<!doctype html>
       if (!payload) return;
       if (payload.type === "action") {
         const action = INTERACTIVE_ACTIONS.find((item) => item.state === payload.action);
-        if (action) startPetAction(action);
+        if (action) {
+          const previewAction = payload.preview && action.state === "action-nap"
+            ? { ...action, loop: false, durationMs: 10000 }
+            : action;
+          startPetAction(previewAction);
+        }
         return;
       }
       if (payload.type === "memo") {
@@ -2593,7 +2807,11 @@ const PET_HTML = `<!doctype html>
         });
       } else if (payload.type === "reminder") {
         spawnHearts("🔔");
-        setTempState("reminder", 15000);
+        if (payload.completed) {
+          triggerHappyCompletion();
+        } else {
+          setTempState("reminder", 15000);
+        }
         showBubble({
           kind: "reminder",
           tag: payload.mode === "subagent" ? "⏰ 定时任务完成" : "⏰ 到点提醒",
@@ -2628,13 +2846,11 @@ const PET_HTML = `<!doctype html>
           showActions: false
         });
       } else if (payload.type === "cliReady") {
-        spawnHearts("⭐");
-        if (!tempState) {
-          setTempState("happy", 1200);
+        if (!tempState || napActive) {
+          triggerHappyCompletion();
         }
       } else if (payload.type === "happy") {
-        spawnHearts("💛");
-        setTempState("happy", 1600);
+        triggerHappyCompletion();
       } else if (payload.type === "working") {
         setTempState("working", 4000);
       }
@@ -3788,6 +4004,7 @@ export class DesktopPetManager {
         threadId: payload.threadId || "",
         targetLabel: payload.targetLabel || "",
         mode: payload.mode || "remind",
+        completed: Boolean(payload.completed),
       };
       await this.win.webContents.executeJavaScript(
         `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify(data)});`,
@@ -3822,7 +4039,8 @@ export class DesktopPetManager {
       | "action-yawn"
       | "action-taichi"
       | "action-cake"
-      | "action-hammock" = "reminder"
+      | "action-hammock"
+      | "action-nap" = "reminder"
   ): Promise<void> {
     if (this.destroyed) return;
     if (!this.config.enabled) {
@@ -3834,7 +4052,7 @@ export class DesktopPetManager {
 
     if (effect.startsWith("action-")) {
       await this.win.webContents.executeJavaScript(
-        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({ type: "action", action: effect })});`,
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({ type: "action", action: effect, preview: true })});`,
         true
       );
     } else if (effect === "reminder") {

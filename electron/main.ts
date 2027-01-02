@@ -3542,6 +3542,7 @@ async function bootstrapServices(): Promise<void> {
         threadId: task.targetThreadId,
         targetLabel: task.targetLabel,
         mode: task.mode,
+        completed: true,
       });
     },
     onPetTimerCommand: async ({ minutes, label }) => {
@@ -3598,6 +3599,7 @@ async function bootstrapServices(): Promise<void> {
         content: msg.text.slice(0, 140),
         threadId: ASSISTANT_THREAD_ID,
         mode: "subagent",
+        completed: true,
       });
     },
     getPetFocusTimer: () => desktopPet?.getFocusTimerSnapshot() ?? { active: false },

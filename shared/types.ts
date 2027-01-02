@@ -29,7 +29,8 @@ export type DesktopPetActionId =
   | "action-yawn"
   | "action-taichi"
   | "action-cake"
-  | "action-hammock";
+  | "action-hammock"
+  | "action-nap";
 
 export interface CustomDesktopPetItem {
   id: string;

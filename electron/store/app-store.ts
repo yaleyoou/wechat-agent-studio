@@ -1293,6 +1293,7 @@ export class AppStore {
           "action-taichi",
           "action-cake",
           "action-hammock",
+          "action-nap",
         ]);
         const disabledActions = Array.isArray(patch.desktopPet?.disabledActions)
           ? patch.desktopPet.disabledActions.filter((id): id is NonNullable<DesktopPetConfig["disabledActions"]>[number] =>

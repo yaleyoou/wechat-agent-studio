@@ -91,16 +91,17 @@ const PET_ACTIONS: Array<{
   detail: string;
   icon: React.ReactNode;
 }> = [
-  { id: "action-tug", label: "抓狼皮帽", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-hop", label: "开心跳跳", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-starry", label: "星星眼", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-howl", label: "嗷呜", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-grin", label: "坏笑", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-pout", label: "哼唧", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-yawn", label: "打哈欠", detail: "短动作", icon: <Moon className="w-3.5 h-3.5" /> },
-  { id: "action-taichi", label: "打一套太极", detail: "8.6 秒连续动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-cake", label: "吃青草蛋糕", detail: "7.4 秒连续动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
-  { id: "action-hammock", label: "跳上吊床睡觉", detail: "12 秒连续动作", icon: <Moon className="w-3.5 h-3.5" /> },
+  { id: "action-tug", label: "抓狼皮帽", detail: "抓一下帽子", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-hop", label: "开心跳跳", detail: "开心跳两下", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-starry", label: "星星眼", detail: "亮一会儿", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-howl", label: "嗷呜", detail: "嗷呜一声", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-grin", label: "坏笑", detail: "偷偷笑一下", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-pout", label: "哼唧", detail: "哼一声", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-yawn", label: "打哈欠", detail: "打个哈欠", icon: <Moon className="w-3.5 h-3.5" /> },
+  { id: "action-taichi", label: "打一套太极", detail: "慢慢打一套", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-cake", label: "吃青草蛋糕", detail: "吃几口蛋糕", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-hammock", label: "跳上吊床睡觉", detail: "跳上去晃一会儿", icon: <Moon className="w-3.5 h-3.5" /> },
+  { id: "action-nap", label: "持续打盹", detail: "不碰它时自动打盹", icon: <Moon className="w-3.5 h-3.5" /> },
 ];
 
 const BUILTIN_PETS = [
@@ -1501,8 +1502,8 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                 <div className="w-full pt-3 border-t border-hairline text-left space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-[13px] font-semibold text-primary">动作控制台</div>
-                      <div className="text-[11.5px] text-muted mt-0.5">预览动作，或从自动待机循环中移除</div>
+                      <div className="text-[13px] font-semibold text-primary">小动作</div>
+                      <div className="text-[11.5px] text-muted mt-0.5">点一下就能看，也可以关掉自动出现</div>
                     </div>
                     <span className="text-[11px] text-muted">{PET_ACTIONS.length} 个动作</span>
                   </div>
@@ -1524,7 +1525,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                             onClick={() => void window.studio?.testDesktopPetEffect?.(action.id)}
                             className="studio-btn studio-btn-ghost h-6 px-1.5 text-[10.5px] shrink-0"
                           >
-                            预览
+                            看看
                           </button>
                           <button
                             type="button"
@@ -1538,7 +1539,8 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                               disabled ? "studio-btn-primary" : "studio-btn-ghost"
                             }`}
                           >
-                            {disabled ? "加入" : "移除"}
+                            title={disabled ? "让它自动出现" : "不让它自动出现"}
+                            {disabled ? "自动播放" : "不自动播"}
                           </button>
                         </div>
                       );

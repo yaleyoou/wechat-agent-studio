@@ -196,6 +196,36 @@ test("AppStore keeps only known desktop pet action IDs in disabledActions", () =
   }
 });
 
+test("Desktop pet embedded renderer script parses before packaging", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "electron/desktop-pet.ts"), "utf8");
+  const templateStart = source.indexOf("const PET_HTML = `") + "const PET_HTML = `".length;
+  const templateEnd = source.indexOf("`;", templateStart);
+  assert.ok(templateStart > 0);
+  assert.ok(templateEnd > templateStart);
+  const html = source.slice(templateStart, templateEnd);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script);
+  assert.doesNotThrow(() => new Function(script.replaceAll("\\`", "`")));
+});
+
+test("Desktop pet keeps a 20-frame hammock sequence and idle nap loop", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "electron/desktop-pet.ts"), "utf8");
+  const hammockStart = source.indexOf('state: "action-hammock"');
+  const napStart = source.indexOf('state: "action-nap"');
+  assert.ok(hammockStart >= 0);
+  assert.ok(napStart > hammockStart);
+  const hammock = source.slice(hammockStart, napStart);
+  assert.equal((hammock.match(/frame: \{/g) || []).length, 20);
+  assert.match(hammock, /durationMs: 12000/);
+  assert.match(source, /requestAnimationFrame\(tick\)/);
+  assert.match(source, /Date\.now\(\) - lastPetInteractionAt >= 60000/);
+  const clickStatesStart = source.indexOf("const CLICK_ACTION_STATES = new Set");
+  const clickStatesEnd = source.indexOf("function pickNextInteractiveAction", clickStatesStart);
+  assert.ok(clickStatesStart >= 0);
+  assert.ok(clickStatesEnd > clickStatesStart);
+  assert.doesNotMatch(source.slice(clickStatesStart, clickStatesEnd), /action-hammock/);
+});
+
 test("randomInRange respects explicit [0, 0] zero delay instead of falling back", () => {
   assert.equal(randomInRange([0, 0], 1000, 2000), 0);
 });
