@@ -1208,6 +1208,7 @@ export class AppStore {
           cliMonitorSoundPreset: "hero",
           cliMonitorHooksDisabled: false,
           disabledActions: [],
+          deletedActions: ["action-taichi", "action-cake", "action-hammock"],
           customPets: [],
         };
         const safeAssetName = (v: unknown): string | null => {
@@ -1302,6 +1303,14 @@ export class AppStore {
           : Array.isArray(basePet.disabledActions)
             ? basePet.disabledActions.filter((id) => validActionIds.has(id))
             : [];
+        const defaultDeletedActions = ["action-taichi", "action-cake", "action-hammock"] as const;
+        const deletedActions = Array.isArray(patch.desktopPet?.deletedActions)
+          ? patch.desktopPet.deletedActions.filter((id): id is NonNullable<DesktopPetConfig["deletedActions"]>[number] =>
+              typeof id === "string" && validActionIds.has(id),
+            )
+          : Array.isArray(basePet.deletedActions)
+            ? basePet.deletedActions.filter((id) => validActionIds.has(id))
+            : [...defaultDeletedActions];
         const rawSize = patch.desktopPet?.size;
         const size: DesktopPetSize =
           rawSize === "sm" || rawSize === "md" || rawSize === "lg" ? rawSize : basePet.size;
@@ -1359,6 +1368,7 @@ export class AppStore {
               ? patch.desktopPet.cliMonitorHooksDisabled
               : (basePet.cliMonitorHooksDisabled ?? false),
           disabledActions,
+          deletedActions,
           customPets,
         };
       })(),

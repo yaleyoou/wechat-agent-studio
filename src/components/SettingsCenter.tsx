@@ -535,6 +535,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const [imgApiKeyDraft, setImgApiKeyDraft] = useState<string>(agentConfig.imageGen?.apiKey || "");
   const curAppRef = useRef<CustomAppearanceConfig>(curApp);
   curAppRef.current = curApp;
+  const visiblePetActions = PET_ACTIONS.filter((action) => !(curPet.deletedActions || []).includes(action.id));
   const curPetRef = useRef<DesktopPetConfig>(curPet);
   curPetRef.current = curPet;
   const pendingCommitsRef = useRef<Map<string, { timer: number; fn: () => void }>>(new Map());
@@ -1505,10 +1506,10 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                       <div className="text-[13px] font-semibold text-primary">小动作</div>
                       <div className="text-[11.5px] text-muted mt-0.5">点一下就能看，也可以关掉自动出现</div>
                     </div>
-                    <span className="text-[11px] text-muted">{PET_ACTIONS.length} 个动作</span>
+                    <span className="text-[11px] text-muted">{visiblePetActions.length} 个动作</span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {PET_ACTIONS.map((action) => {
+                    {visiblePetActions.map((action) => {
                       const disabled = (curPet.disabledActions || []).includes(action.id);
                       return (
                         <div

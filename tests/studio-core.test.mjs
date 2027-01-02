@@ -191,6 +191,15 @@ test("AppStore keeps only known desktop pet action IDs in disabledActions", () =
       },
     });
     assert.deepEqual(updated.desktopPet?.disabledActions, ["action-taichi"]);
+    assert.deepEqual(updated.desktopPet?.deletedActions, ["action-taichi", "action-cake", "action-hammock"]);
+
+    const restored = store.updateAgentConfig({
+      desktopPet: {
+        ...updated.desktopPet,
+        deletedActions: [],
+      },
+    });
+    assert.deepEqual(restored.desktopPet?.deletedActions, []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -206,6 +215,13 @@ test("Desktop pet embedded renderer script parses before packaging", () => {
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);
   assert.doesNotThrow(() => new Function(script.replaceAll("\\`", "`")));
+});
+
+test("Desktop pet uses the Zzz badge without a face-covering sleep bubble", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "electron/desktop-pet.ts"), "utf8");
+  assert.match(source, /state-action-nap \.zzz-badge/);
+  assert.match(source, /state-action-hammock \.zzz-badge/);
+  assert.doesNotMatch(source, /cx="59\.2" cy="61\.2"/);
 });
 
 test("Desktop pet keeps a 20-frame hammock sequence and idle nap loop", () => {

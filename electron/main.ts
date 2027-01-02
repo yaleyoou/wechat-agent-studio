@@ -3734,6 +3734,9 @@ async function bootstrapServices(): Promise<void> {
     onDismissAllReadyCli: () => {
       cliMonitor?.dismissAllReady();
     },
+    onDismissAllRunningCli: () => {
+      cliMonitor?.dismissAllRunning();
+    },
     onPatchConfig: (petPatch) => {
       const cur = store.getAgentConfig();
       const basePet = cur.desktopPet ?? {

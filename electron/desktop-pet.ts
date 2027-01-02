@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, ipcMain, Menu, screen } from "electron";
+import { BrowserWindow, dialog, ipcMain, Menu, screen } from "electron";
 import {
   ASSISTANT_THREAD_ID,
   type CliMonitorSession,
+  type DesktopPetActionId,
   type DesktopPetCharacterId,
   type DesktopPetConfig,
   type DesktopPetFocusTimerSnapshot,
@@ -70,6 +71,34 @@ function loadWolfLambSpritePack(): Record<WolfLambPose, string> | null {
   cachedWolfLambSprites = fullPack;
   return fullPack;
 }
+
+const DESKTOP_PET_ACTION_IDS: DesktopPetActionId[] = [
+  "action-tug",
+  "action-hop",
+  "action-starry",
+  "action-howl",
+  "action-grin",
+  "action-pout",
+  "action-yawn",
+  "action-taichi",
+  "action-cake",
+  "action-hammock",
+  "action-nap",
+];
+
+const DESKTOP_PET_ACTION_LABELS: Record<DesktopPetActionId, string> = {
+  "action-tug": "抓狼皮帽",
+  "action-hop": "开心跳跳",
+  "action-starry": "星星眼",
+  "action-howl": "嗷呜",
+  "action-grin": "坏笑",
+  "action-pout": "哼唧",
+  "action-yawn": "打哈欠",
+  "action-taichi": "打一套太极",
+  "action-cake": "吃青草蛋糕",
+  "action-hammock": "跳上吊床睡觉",
+  "action-nap": "持续打盹",
+};
 
 const SIZE_DIMS: Record<DesktopPetSize, { width: number; height: number; stagePx: number }> = {
   sm: { width: 266, height: 332, stagePx: 88 },
@@ -773,7 +802,10 @@ const PET_HTML = `<!doctype html>
     color: #4f46e5;
     text-shadow: 0 1px 3px rgba(255, 255, 255, 0.95);
   }
-  .state-sleeping .zzz-badge {
+  .state-sleeping .zzz-badge,
+  .state-action-yawn .zzz-badge,
+  .state-action-nap .zzz-badge,
+  .state-action-hammock .zzz-badge {
     opacity: 0.9;
     animation: zzz-drift 2.8s ease-in-out infinite;
   }
@@ -1186,11 +1218,6 @@ const PET_HTML = `<!doctype html>
               <stop offset="70%" stop-color="#FFDEC5"/>
               <stop offset="100%" stop-color="#EEBD9D"/>
             </radialGradient>
-            <radialGradient id="wlBubbleGrad" cx="32%" cy="30%" r="70%">
-              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
-              <stop offset="45%" stop-color="#BAE6FD" stop-opacity="0.62"/>
-              <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.38"/>
-            </radialGradient>
           </defs>
 
           <!-- Ground soft 3D shadow -->
@@ -1341,11 +1368,6 @@ const PET_HTML = `<!doctype html>
             </g>
             <path class="wl-mouth-shy" d="M56.5 73.2C57.8 71.8 59.2 74.4 60.5 73.2C61.8 72 62.8 73.8 63.8 72.8" stroke="#2E2628" stroke-width="1.8" stroke-linecap="round"/>
 
-            <!-- Sleeping translucent 3D snot/sleep bubble -->
-            <g class="wl-sleep-bubble">
-              <circle cx="66" cy="70.5" r="6.8" fill="url(#wlBubbleGrad)" stroke="#7DD3FC" stroke-width="1.3"/>
-              <ellipse cx="63.8" cy="68.3" rx="2.2" ry="1.15" fill="#FFFFFF" opacity="0.9" transform="rotate(-25 63.8 68.3)"/>
-            </g>
           </g>
 
           <!-- Foreground Right Cream Arm (cleanly above hood cheek for waving & holding snack!) -->
@@ -1662,7 +1684,10 @@ const PET_HTML = `<!doctype html>
     ]);
 
     function pickNextInteractiveAction() {
-      const source = INTERACTIVE_ACTIONS.filter((action) => CLICK_ACTION_STATES.has(action.state));
+      const source = INTERACTIVE_ACTIONS.filter(
+        (action) => CLICK_ACTION_STATES.has(action.state) && !deletedActions.includes(action.state)
+      );
+      if (source.length === 0) return null;
       if (actionDeck.length === 0 || actionDeck.some((action) => !source.includes(action))) {
         actionDeck = source.slice();
         for (let i = actionDeck.length - 1; i > 0; i--) {
@@ -1722,6 +1747,7 @@ const PET_HTML = `<!doctype html>
     let locked = false;
     let showTaskStatus = true;
     let disabledActions = [];
+    let deletedActions = [];
     let runtime = { inFlightCount: 0, subagentCount: 0, latestStep: "", sleeping: false };
     let cliSessions = [];
     let hoveredStarId = "";
@@ -1974,11 +2000,6 @@ const PET_HTML = `<!doctype html>
       vfx.setAttribute("fill", "none");
       vfx.innerHTML =
         '<defs>' +
-          '<radialGradient id="wlVfxBubble" cx="32%" cy="30%" r="70%">' +
-            '<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>' +
-            '<stop offset="48%" stop-color="#BAE6FD" stop-opacity="0.65"/>' +
-            '<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.38"/>' +
-          '</radialGradient>' +
         '</defs>' +
         '<g class="wl-vfx-howl">' +
           '<path d="M22 14L14 7M26 24L16 22M98 14L106 7M94 24L104 22" stroke="#F59E0B" stroke-width="2.5" stroke-linecap="round"/>' +
@@ -1999,10 +2020,6 @@ const PET_HTML = `<!doctype html>
           '<path d="M104.8 11.2Q102.6 14.2 106.2 14.8" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>' +
           '<path d="M97.2 20.8Q99.4 17.8 95.8 17.2" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>' +
           '<path d="M104.8 20.8Q102.6 17.8 106.2 17.2" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>' +
-        '</g>' +
-        '<g class="wl-vfx-sleep">' +
-          '<circle cx="59.2" cy="61.2" r="5.3" fill="url(#wlVfxBubble)" stroke="#38BDF8" stroke-width="1.25"/>' +
-          '<ellipse cx="57.5" cy="59.4" rx="1.8" ry="0.95" fill="#FFFFFF" opacity="0.94" transform="rotate(-24 57.5 59.4)"/>' +
         '</g>' +
         '<g class="wl-vfx-taichi">' +
           '<path d="M15 45C4 55 4 70 15 81" stroke="#BAE6FD" stroke-width="1.6" stroke-linecap="round" opacity="0.72"/>' +
@@ -2242,12 +2259,11 @@ const PET_HTML = `<!doctype html>
     }
 
     function startNap() {
-      if (napActive || disabledActions.includes("action-nap")) return;
+      if (napActive || disabledActions.includes("action-nap") || deletedActions.includes("action-nap")) return;
       if (currentChar !== "wolf-lamb" || dragging || runtime.sleeping || runtime.inFlightCount > 0 || runtime.subagentCount > 0) return;
       const act = INTERACTIVE_ACTIONS.find((item) => item.state === "action-nap");
       if (!act || !Array.isArray(act.sequence)) return;
       napActive = true;
-      spawnHearts(act.particles);
       playWolfLambSequence(act.state, act.sequence, 0, true);
     }
 
@@ -2259,7 +2275,7 @@ const PET_HTML = `<!doctype html>
     function startPetAction(act) {
       if (napActive) stopNap();
       napActive = false;
-      spawnHearts(act.particles);
+      if (act.state !== "action-nap") spawnHearts(act.particles);
       tempState = "";
       applyVisualState();
       void petWrap.offsetWidth;
@@ -2316,7 +2332,7 @@ const PET_HTML = `<!doctype html>
           startNap();
         } else if (!napActive && !tempState) {
           const subtlePool = ["action-tug", "action-starry", "action-grin", "action-yawn", "action-taichi", "action-cake", "action-hammock"]
-            .filter((id) => !disabledActions.includes(id));
+            .filter((id) => !disabledActions.includes(id) && !deletedActions.includes(id));
           if (subtlePool.length > 0) {
             const pick = subtlePool[Math.floor(Math.random() * subtlePool.length)];
             const act = INTERACTIVE_ACTIONS.find((item) => item.state === pick);
@@ -2513,6 +2529,7 @@ const PET_HTML = `<!doctype html>
       if (dragMoved || e.detail > 1) return;
       e.stopPropagation();
       const act = pickNextInteractiveAction();
+      if (!act) return;
       // Force the complete pose sequence to replay cleanly even on rapid consecutive clicks.
       startPetAction(act);
       const isAlertBubbleOpen =
@@ -2717,7 +2734,8 @@ const PET_HTML = `<!doctype html>
       document.body.setAttribute("data-light", cfg.isLight ? "true" : "false");
       locked = Boolean(cfg.locked);
       disabledActions = Array.isArray(cfg.disabledActions) ? cfg.disabledActions : [];
-      if (napActive && disabledActions.includes("action-nap")) stopNap();
+      deletedActions = Array.isArray(cfg.deletedActions) ? cfg.deletedActions : [];
+      if (napActive && (disabledActions.includes("action-nap") || deletedActions.includes("action-nap"))) stopNap();
       showTaskStatus = cfg.showTaskStatus !== false;
       petWrap.classList.toggle("locked", locked);
       applyVisualState();
@@ -2785,7 +2803,7 @@ const PET_HTML = `<!doctype html>
       if (!payload) return;
       if (payload.type === "action") {
         const action = INTERACTIVE_ACTIONS.find((item) => item.state === payload.action);
-        if (action) {
+        if (action && !deletedActions.includes(action.state)) {
           const previewAction = payload.preview && action.state === "action-nap"
             ? { ...action, loop: false, durationMs: 10000 }
             : action;
@@ -2903,6 +2921,7 @@ export class DesktopPetManager {
   private readonly onFocusCliSession?: (id: string) => void;
   private readonly onDismissCliSession?: (id: string) => void;
   private readonly onDismissAllReadyCli?: () => void;
+  private readonly onDismissAllRunningCli?: () => void;
 
   private readonly handleSetHit = (event: Electron.IpcMainEvent, interactive: boolean) => {
     if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
@@ -3056,6 +3075,7 @@ export class DesktopPetManager {
     onFocusCliSession?: (id: string) => void;
     onDismissCliSession?: (id: string) => void;
     onDismissAllReadyCli?: () => void;
+    onDismissAllRunningCli?: () => void;
   }) {
     this.config = { ...opts.initialConfig };
     this.uiSkin = opts.initialSkin || "obsidian";
@@ -3080,6 +3100,7 @@ export class DesktopPetManager {
     this.onFocusCliSession = opts.onFocusCliSession;
     this.onDismissCliSession = opts.onDismissCliSession;
     this.onDismissAllReadyCli = opts.onDismissAllReadyCli;
+    this.onDismissAllRunningCli = opts.onDismissAllRunningCli;
 
     const persistedTimer = this.loadFocusTimer?.() ?? null;
     if (
@@ -3402,6 +3423,7 @@ export class DesktopPetManager {
       locked: this.config.locked,
       showTaskStatus: this.config.showTaskStatus,
       disabledActions: this.config.disabledActions || [],
+      deletedActions: this.config.deletedActions || [],
       isLight,
     };
     if (
@@ -3647,12 +3669,58 @@ export class DesktopPetManager {
     return { ok: true, active: true, endAt: timer.endAt, label: cleanLabel };
   }
 
+  private async confirmDeletePetAction(action: DesktopPetActionId): Promise<void> {
+    if (!this.win || this.win.isDestroyed()) return;
+    const label = DESKTOP_PET_ACTION_LABELS[action] || action;
+    const result = await dialog.showMessageBox(this.win, {
+      type: "warning",
+      title: "删除小动作",
+      message: `要删除“${label}”吗？`,
+      detail: "删除后它不会再出现在桌面灵宠的小动作里。你可以从“恢复已删动作”里找回。",
+      buttons: ["取消", "删除"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (result.response !== 1) return;
+    const deletedActions = Array.from(new Set([...(this.config.deletedActions || []), action]));
+    const disabledActions = (this.config.disabledActions || []).filter((id) => id !== action);
+    this.onPatchConfig({ deletedActions, disabledActions });
+  }
+
+  private restorePetAction(action: DesktopPetActionId): void {
+    const deletedActions = (this.config.deletedActions || []).filter((id) => id !== action);
+    this.onPatchConfig({ deletedActions });
+  }
+
   private popupContextMenu(): void {
     if (!this.win || this.win.isDestroyed()) return;
     const setChar = (character: DesktopPetCharacterId) => this.onPatchConfig({ character });
     const setSize = (size: DesktopPetSize) => this.onPatchConfig({ size });
     const openPetSettings = () =>
       this.onOpenSettings ? this.onOpenSettings("pet") : this.onOpenMain();
+    const deletedActions = new Set(this.config.deletedActions || []);
+    const availableActionIds = DESKTOP_PET_ACTION_IDS.filter((id) => !deletedActions.has(id));
+    const deletedActionIds = DESKTOP_PET_ACTION_IDS.filter((id) => deletedActions.has(id));
+    const actionDeleteSubmenu: Electron.MenuItemConstructorOptions[] =
+      availableActionIds.length > 0
+        ? availableActionIds.map((id) => ({
+            label: DESKTOP_PET_ACTION_LABELS[id],
+            click: () => void this.confirmDeletePetAction(id),
+          }))
+        : [{ label: "没有可删除的小动作", enabled: false }];
+    const actionRestoreSubmenu: Electron.MenuItemConstructorOptions[] = deletedActionIds.map((id) => ({
+      label: DESKTOP_PET_ACTION_LABELS[id],
+      click: () => this.restorePetAction(id),
+    }));
+    const actionMenu: Electron.MenuItemConstructorOptions[] = [
+      { label: "管理小动作…", click: openPetSettings },
+      { type: "separator" },
+      { label: "删除小动作…", submenu: actionDeleteSubmenu },
+      ...(actionRestoreSubmenu.length > 0
+        ? [{ type: "separator" as const }, { label: "恢复已删动作", submenu: actionRestoreSubmenu }]
+        : []),
+    ];
     const pinned = Boolean(this.getPetBoardPinned?.());
     const timerSnap = this.getFocusTimerSnapshot();
     const formatRemain = (ms: number): string => {
@@ -3762,6 +3830,10 @@ export class DesktopPetManager {
         label: "灵宠人设与记忆…",
         click: () => (this.onOpenPetPersona ? this.onOpenPetPersona() : openPetSettings()),
       },
+      {
+        label: "小动作",
+        submenu: actionMenu,
+      },
       ...(subagentCount > 0
         ? [
             {
@@ -3822,6 +3894,14 @@ export class DesktopPetManager {
             {
               label: "清除已完成终端绿星",
               click: () => this.onDismissAllReadyCli?.(),
+            },
+          ]
+        : []),
+      ...(this.cliSessions.some((s) => s.state === "running")
+        ? [
+            {
+              label: "清除运行中黄星",
+              click: () => this.onDismissAllRunningCli?.(),
             },
           ]
         : []),

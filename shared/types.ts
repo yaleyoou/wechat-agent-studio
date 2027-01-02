@@ -150,6 +150,8 @@ export interface DesktopPetConfig {
   cliMonitorHooksDisabled?: boolean;
   /** Built-in actions excluded from automatic idle playback. */
   disabledActions?: DesktopPetActionId[];
+  /** Built-in actions removed from the pet action library. */
+  deletedActions?: DesktopPetActionId[];
   customPets?: CustomDesktopPetItem[];
 }
 

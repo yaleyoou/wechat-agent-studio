@@ -1212,9 +1212,17 @@ export class CliMonitorManager {
         if (s.state === "running") {
           const snapshotIsNewerThanHook = cmuxSnapshot.fetchedAt > s.updatedAt + 1500;
           const isCmuxActivelyWorking =
-            (surfAgent?.state === "working" &&
-              (!surfAgent.lastActivityMs || now - surfAgent.lastActivityMs <= CMUX_FRESH_ACTIVITY_MS)) ||
-            Boolean(wsSidebar?.running && !wsSidebar?.waiting && !wsSidebar?.completed);
+            Boolean(
+              surfAgent?.state === "working" &&
+                (!surfAgent.lastActivityMs || now - surfAgent.lastActivityMs <= CMUX_FRESH_ACTIVITY_MS)
+            ) ||
+            Boolean(
+              !surfAgent &&
+                now - s.updatedAt <= CMUX_FRESH_ACTIVITY_MS &&
+                wsSidebar?.running &&
+                !wsSidebar?.waiting &&
+                !wsSidebar?.completed
+            );
 
           if (isCmuxActivelyWorking && cmuxSnapshot.fetchedAt >= s.updatedAt) {
             this.observedCmuxRunning.set(obsKey, {
@@ -1239,6 +1247,28 @@ export class CliMonitorManager {
                 surfAgent.sessionId.trim().toLowerCase() !== s.sessionId.trim().toLowerCase()
             );
           const cmuxStillShowsRunning = Boolean(wsSidebar?.running && !wsSidebar?.waiting);
+
+          // A hook file can survive after the terminal session disappeared from cmux.
+          // Clear that stale yellow state instead of trusting the workspace-level running flag.
+          if (
+            !hasSubagentActivity &&
+            !isCmuxActivelyWorking &&
+            !surfNotif &&
+            !wsSidebar?.running &&
+            !wsSidebar?.waiting &&
+            (wsSidebar?.idle || wsSidebar?.completed) &&
+            now - s.updatedAt > STALE_RUNNING_RECONCILE_MS
+          ) {
+            this.observedCmuxRunning.delete(obsKey);
+            if (s.filePath && fs.existsSync(s.filePath)) {
+              try {
+                fs.unlinkSync(s.filePath);
+              } catch {
+                // ignore
+              }
+            }
+            continue;
+          }
 
           // Case A: Waiting for user decision/approval in cmux (even if old process didn't fire our PermissionRequest hook!)
           if (wsSidebar?.waiting && sameCliInWsCount === 1 && snapshotIsNewerThanHook) {
@@ -1871,6 +1901,21 @@ export class CliMonitorManager {
     let count = 0;
     for (const s of Array.from(this.sessions.values())) {
       if (s.state === "ready" || s.state === "waiting") {
+        this.acknowledgeSessionInternal(s);
+        count++;
+      }
+    }
+    if (count > 0) {
+      this.syncFocusLoopState();
+      this.emitSnapshot();
+    }
+    return count;
+  }
+
+  dismissAllRunning(): number {
+    let count = 0;
+    for (const s of Array.from(this.sessions.values())) {
+      if (s.state === "running") {
         this.acknowledgeSessionInternal(s);
         count++;
       }

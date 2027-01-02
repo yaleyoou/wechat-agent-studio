@@ -1591,6 +1591,47 @@ test("CliMonitorManager: post_tool guard, subagent dedup, and cmux live reconcil
   assert.deepEqual(dismissed2, ["cmux:agy:SURF-PREEXIST"]);
   assert.equal(mgr.getSessions().length, 0);
 
+  // A stale hook record with only a workspace-level running flag must not keep a yellow star alive.
+  const staleNoAgentFile = path.join(mgr.getSessionsDir(), "codex-stale-no-agent.json");
+  const staleNoAgentAt = Date.now() - 20 * 60 * 1000;
+  fs.writeFileSync(
+    staleNoAgentFile,
+    JSON.stringify({
+      id: "codex:stale-no-agent",
+      cli: "codex",
+      sessionId: "stale-no-agent",
+      state: "running",
+      label: "workagents",
+      pid: process.pid,
+      cmuxSurfaceId: "SURF-STALE",
+      cmuxWorkspaceId: "WS-STALE",
+      startedAt: staleNoAgentAt,
+      updatedAt: staleNoAgentAt,
+    })
+  );
+  cmuxSnap = {
+    fetchedAt: Date.now(),
+    surfacesById: new Map([
+      [
+        "surf-stale",
+        {
+          surfaceId: "SURF-STALE",
+          workspaceId: "WS-STALE",
+          workspaceTitle: "wechat-agent",
+          surfaceTitle: "workagents",
+          agents: [],
+        },
+      ],
+    ]),
+    sidebarByWorkspace: new Map([
+      ["ws-stale", { codex: { running: false, waiting: false, completed: true, idle: true } }],
+    ]),
+    notifications: [],
+  };
+  list = await mgr.rescan();
+  assert.equal(list.length, 0, "Stale workspace-level running state must not keep a yellow star");
+  assert.equal(fs.existsSync(staleNoAgentFile), false, "Stale hook file must be removed");
+
   // 4) Closed cmux tab auto-cleans orphan hook file
   const closedFile = path.join(mgr.getSessionsDir(), "claude-closed-1.json");
   fs.writeFileSync(
