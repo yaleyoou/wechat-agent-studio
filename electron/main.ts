@@ -3489,6 +3489,7 @@ im.save(p, "PNG", optimize=True)
 
 let stopStoreWatcher: (() => void) | null = null;
 let petRuntimeSyncTimer: NodeJS.Timeout | null = null;
+let cliSessionsSyncTimer: NodeJS.Timeout | null = null;
 
 async function bootstrapServices(): Promise<void> {
   store = new AppStore();
@@ -3849,6 +3850,13 @@ async function bootstrapServices(): Promise<void> {
     syncDesktopPetRuntime();
   }, 60_000);
   petRuntimeSyncTimer.unref?.();
+  if (cliSessionsSyncTimer) clearInterval(cliSessionsSyncTimer);
+  cliSessionsSyncTimer = setInterval(() => {
+    if (cliMonitor && desktopPet) {
+      void desktopPet.syncCliSessions(cliMonitor.getSessions());
+    }
+  }, 2_000);
+  cliSessionsSyncTimer.unref?.();
 
   const onDisplayReconfigured = () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -3980,6 +3988,10 @@ app.on("before-quit", (event) => {
     if (petRuntimeSyncTimer) {
       clearInterval(petRuntimeSyncTimer);
       petRuntimeSyncTimer = null;
+    }
+    if (cliSessionsSyncTimer) {
+      clearInterval(cliSessionsSyncTimer);
+      cliSessionsSyncTimer = null;
     }
     stopStoreWatcher?.();
     stopStoreWatcher = null;
