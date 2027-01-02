@@ -33,4 +33,6 @@ export {
   HarnessUsageTracker,
   isRateLimitError,
   parseAgyUsageOutput,
+  parseCodexRolloutRateLimits,
+  parseRelayUsagePayload,
 } from "./usage-tracker.js";

@@ -662,13 +662,22 @@ export default function App() {
     }
   }, []);
 
+  const activeProvidersKey = useMemo(
+    () =>
+      JSON.stringify({
+        h: snapshot.agentConfig.activeHarness,
+        ids: snapshot.agentConfig.activeProviderIds,
+      }),
+    [snapshot.agentConfig.activeHarness, snapshot.agentConfig.activeProviderIds]
+  );
+
   useEffect(() => {
     if (!hasStudioApi) return;
     const t = window.setTimeout(() => {
-      void handleRefreshUsage(false);
-    }, 1200);
+      void handleRefreshUsage(true);
+    }, 800);
     return () => window.clearTimeout(t);
-  }, [hasStudioApi, handleRefreshUsage]);
+  }, [hasStudioApi, handleRefreshUsage, activeProvidersKey]);
 
   const handleToggleAgentRunning = async (next: boolean) => {
     if (!window.studio) {

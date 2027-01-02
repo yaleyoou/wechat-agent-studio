@@ -609,7 +609,7 @@ export class AgentEngine {
   public readonly contextTelemetry: ContextTelemetryStore;
   public readonly memoManager: MemoManager;
   public readonly assistantSessions: AssistantSessionStore;
-  public readonly usageTracker = new HarnessUsageTracker();
+  public readonly usageTracker: HarnessUsageTracker;
   public readonly stickerManager: StickerManager;
   public readonly momentsEngine: MomentsEngine;
   public readonly proactiveScheduler: ProactiveScheduler;
@@ -698,6 +698,24 @@ export class AgentEngine {
     this.onNeedsYou = opts.onNeedsYou;
     this.onAssistantBackgroundReply = opts.onAssistantBackgroundReply;
     this.getPetFocusTimer = opts.getPetFocusTimer;
+
+    this.usageTracker = new HarnessUsageTracker({
+      resolveActiveProvider: (harness) => {
+        try {
+          const cfg = this.getConfig();
+          const p = this.providerManager.getActiveProvider(harness, cfg.activeProviderIds);
+          if (!p) return null;
+          return {
+            name: p.name,
+            baseUrl: p.baseUrl,
+            apiKey: p.apiKey,
+            useSystemDefault: p.useSystemDefault,
+          };
+        } catch {
+          return null;
+        }
+      },
+    });
 
     this.assistantSessions = new AssistantSessionStore({
       stateDir: this.stateDir,

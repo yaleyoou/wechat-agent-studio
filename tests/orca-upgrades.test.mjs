@@ -16,15 +16,19 @@ import {
   resolveThreadRole,
 } from "../dist-electron/electron/agent/index.js";
 import {
+  HarnessUsageTracker,
   ProviderManager,
   isRateLimitError,
   parseAgyUsageOutput,
+  parseCodexRolloutRateLimits,
+  parseRelayUsagePayload,
 } from "../dist-electron/electron/harness/index.js";
 import { WeChatClient, mapMessage } from "../dist-electron/electron/wechat/wechat-client.js";
 import {
   CLI_MONITOR_SOUND_FILES,
   CliMonitorManager,
   formatCmuxSessionLabel,
+  inspectCliTranscriptTail,
   isValidUuid,
   matchesFocusedTerminal,
   parseCmuxSidebarStateText,
@@ -2266,6 +2270,239 @@ test("CLI Monitor Subagent Continuity: agy Stop(fullyIdle=false) keeps yellow st
   assert.equal(list.length, 1);
   assert.equal(list[0].state, "ready", "Parent Stop(fullyIdle=true) must flip star to green ready");
   assert.deepEqual(sounds, ["ready"]);
+
+  mgr.stop();
+});
+
+test("Relay Balance & Provider Quota: parses MLSysAPI /v1/usage, DeepSeek, One-API, New-API, and Codex rollout rate_limits", async () => {
+  // 1) MLSysAPI / Sub2API quota_limited response
+  const mlsysCodex = parseRelayUsagePayload({
+    isValid: true,
+    mode: "quota_limited",
+    remaining: 799.944,
+    unit: "USD",
+    quota: { limit: 800, remaining: 799.944, used: 0.056, unit: "USD" },
+    usage: { today: { actual_cost: 655.473 } },
+  });
+  assert.equal(mlsysCodex?.remaining, 799.94);
+  assert.equal(mlsysCodex?.total, 800);
+  assert.equal(mlsysCodex?.todayCost, 655.47);
+  assert.equal(mlsysCodex?.unit, "USD");
+
+  // 2) MLSysAPI wallet balance response
+  const mlsysClaude = parseRelayUsagePayload({
+    balance: 9999.9988,
+    remaining: 9999.9988,
+    planName: "钱包余额",
+    unit: "USD",
+  });
+  assert.equal(mlsysClaude?.remaining, 10000);
+  assert.equal(mlsysClaude?.total, null);
+  assert.equal(mlsysClaude?.planName, "钱包余额");
+
+  // 3) DeepSeek balance
+  const ds = parseRelayUsagePayload({
+    is_available: true,
+    balance_infos: [{ currency: "CNY", total_balance: "42.35" }],
+  });
+  assert.equal(ds?.remaining, 42.35);
+  assert.equal(ds?.unit, "CNY");
+
+  // 4) New-API /api/usage/token/
+  const newApi = parseRelayUsagePayload({
+    code: true,
+    data: { total_granted: 50_000_000, total_used: 12_500_000, total_available: 37_500_000 },
+  });
+  assert.equal(newApi?.total, 100);
+  assert.equal(newApi?.used, 25);
+  assert.equal(newApi?.remaining, 75);
+
+  // 5) Official Codex rollout rate_limits
+  const rolloutWins = parseCodexRolloutRateLimits(
+    JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        rate_limits: {
+          primary: { used_percent: 32, window_minutes: 300, resets_at: 1798900000 },
+          secondary: { used_percent: 60, window_minutes: 10080, resets_at: 1799200000 },
+        },
+      },
+    })
+  );
+  assert.equal(rolloutWins.length, 2);
+  assert.equal(rolloutWins[0].remainingPct, 68);
+  assert.equal(rolloutWins[1].remainingPct, 40);
+
+  // 6) End-to-end HarnessUsageTracker fetches live relay balance for Codex & Claude
+  const tracker = new HarnessUsageTracker({
+    homeDir: makeTempDir("usage-home"),
+    resolveActiveProvider: (h) =>
+      h === "codex"
+        ? { name: "MLSysAPI", baseUrl: "https://api.mlsys.online/v1", apiKey: "sk-test-dummy" }
+        : { name: "DeepSeek", baseUrl: "https://api.deepseek.com", apiKey: "sk-ds-dummy" },
+    fetchImpl: async (url) => {
+      const s = String(url);
+      if (s === "https://api.mlsys.online/v1/usage") {
+        return new Response(
+          JSON.stringify({
+            isValid: true,
+            remaining: 799.5,
+            unit: "USD",
+            quota: { limit: 800, remaining: 799.5, used: 0.5, unit: "USD" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (s === "https://api.deepseek.com/user/balance") {
+        return new Response(
+          JSON.stringify({ is_available: true, balance_infos: [{ currency: "CNY", total_balance: "88.00" }] }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  const snaps = await tracker.getUsage(true);
+  const codexSnap = snaps.find((s) => s.harness === "codex");
+  const claudeSnap = snaps.find((s) => s.harness === "claude");
+  assert.equal(codexSnap?.available, true);
+  assert.equal(codexSnap?.source, "relay_api");
+  assert.equal(codexSnap?.balance?.remaining, 799.5);
+  assert.equal(codexSnap?.windows[0]?.remainingPct, 100);
+  assert.equal(claudeSnap?.available, true);
+  assert.equal(claudeSnap?.balance?.remaining, 88);
+  assert.equal(claudeSnap?.balance?.unit, "CNY");
+});
+
+test("CLI Monitor Red Error Star & Esc Interrupt Recovery: catches Codex quota error, Codex turn_aborted, AGY Esc CANCELED, and AGY Stop ERROR", async () => {
+  // 1) Distinct alert sound for red error state
+  assert.equal(resolveCliMonitorSoundFile("error"), "/System/Library/Sounds/Basso.aiff");
+
+  // 2) Pure transcript tail parser tests
+  const now = Date.now();
+  const codexQuota = inspectCliTranscriptTail(
+    "codex",
+    JSON.stringify({
+      timestamp: new Date(now).toISOString(),
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        error: { message: "Quota exceeded. Check your plan.", codex_error_info: "usage_limit_exceeded" },
+      },
+    }),
+    now - 5000
+  );
+  assert.equal(codexQuota?.outcome, "error");
+  assert.ok(codexQuota?.reason.includes("额度"));
+
+  const agyCanceled = inspectCliTranscriptTail(
+    "agy",
+    JSON.stringify({
+      step_index: 12,
+      type: "PLANNER_RESPONSE",
+      status: "CANCELED",
+      created_at: new Date(now).toISOString(),
+    }),
+    now - 5000
+  );
+  assert.equal(agyCanceled?.outcome, "canceled");
+
+  // 3) Live CliMonitorManager integration: stuck running Codex session flips RED on rollout quota error; AGY clears on Esc CANCELED
+  const baseDir = makeTempDir("cli-monitor-err");
+  const fakeHome = makeTempDir("cli-monitor-err-home");
+  const sounds = [];
+  const alertedStates = [];
+  const mgr = new CliMonitorManager({
+    baseDir,
+    homeDir: fakeHome,
+    enabled: true,
+    soundEnabled: true,
+    isPidAliveImpl: () => true,
+    queryFocusImpl: async () => ({ bundleId: "com.apple.finder" }),
+    queryHidIdleSecondsImpl: async () => 10,
+    queryCmuxSnapshotImpl: async () => null,
+    playSoundImpl: (st) => sounds.push(st),
+    onSessionAlert: (s) => alertedStates.push(s.state),
+  });
+  mgr.installHooks();
+  const scriptPath = mgr.getScriptPath();
+
+  const runHook = (cli, action, payload, envExtra = {}) => {
+    execFileSync("/bin/sh", [scriptPath, cli, action], {
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: fakeHome, ...envExtra },
+      encoding: "utf8",
+    });
+  };
+
+  // Start Codex running session, then write rollout quota-exceeded event (no Stop hook fired!)
+  const codexSid = "01a2d199-quota-test-0001";
+  runHook("codex", "running", { session_id: codexSid, cwd: "/tmp/workagents" }, { TERM_PROGRAM: "Apple_Terminal" });
+  let list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+
+  const rolloutDir = path.join(fakeHome, ".codex", "sessions", "2027", "01", "02");
+  fs.mkdirSync(rolloutDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(rolloutDir, `rollout-2027-01-02T20-00-00-${codexSid}.jsonl`),
+    `${JSON.stringify({
+      timestamp: new Date(Date.now() + 500).toISOString(),
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        error: { message: "Quota exceeded. Check your plan.", codex_error_info: "usage_limit_exceeded" },
+      },
+    })}\n`
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "error", "Quota-exceeded Codex rollout must flip yellow star to RED error star");
+  assert.ok(list[0].reason?.includes("额度"));
+  assert.ok(alertedStates.includes("error"));
+  assert.ok(sounds.includes("error"));
+
+  // Clicking/acknowledging red star clears it
+  await mgr.focusAndAcknowledge(list[0].id);
+  assert.equal(mgr.getSessions().length, 0);
+
+  // Start AGY running session with transcriptPath, then simulate Esc interrupt (PLANNER_RESPONSE CANCELED, no Stop hook!)
+  const agySid = "agy-esc-interrupt-test-1";
+  const agyTranscript = path.join(fakeHome, "agy-transcript.jsonl");
+  fs.writeFileSync(agyTranscript, "");
+  runHook(
+    "agy",
+    "running",
+    { conversationId: agySid, hookEventName: "PreInvocation", transcriptPath: agyTranscript, cwd: "/tmp/workagents" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+
+  fs.appendFileSync(
+    agyTranscript,
+    `${JSON.stringify({
+      step_index: 5,
+      type: "PLANNER_RESPONSE",
+      status: "CANCELED",
+      created_at: new Date(Date.now() + 500).toISOString(),
+    })}\n`
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 0, "AGY Esc interrupt (CANCELED in transcript) must clear yellow star immediately");
+
+  // Direct AGY Stop hook with terminationReason=ERROR flips directly to RED error star
+  runHook(
+    "agy",
+    "ready",
+    { conversationId: "agy-err-stop-1", hookEventName: "Stop", terminationReason: "ERROR", error: "Quota limit reached", cwd: "/tmp/workagents" },
+    { TERM_PROGRAM: "Apple_Terminal" }
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "error", "AGY Stop(ERROR) must produce RED error star");
 
   mgr.stop();
 });

@@ -1045,6 +1045,10 @@ const PET_HTML = `<!doctype html>
     border-color: rgba(52, 211, 153, 0.55);
     box-shadow: 0 6px 20px rgba(16, 185, 129, 0.28), 0 2px 8px rgba(0, 0, 0, 0.26);
   }
+  .cli-stars.has-error {
+    border-color: rgba(248, 113, 113, 0.68);
+    box-shadow: 0 6px 22px rgba(239, 68, 68, 0.34), 0 2px 8px rgba(0, 0, 0, 0.28);
+  }
   .cli-stars.hidden {
     display: none;
   }
@@ -1090,6 +1094,19 @@ const PET_HTML = `<!doctype html>
     border-radius: 999px;
     border: 1.5px solid rgba(52, 211, 153, 0.85);
     animation: star-ring 1.5s ease-out infinite;
+    pointer-events: none;
+  }
+  .cli-star.state-error svg {
+    filter: drop-shadow(0 0 8px rgba(248, 113, 113, 0.95));
+    animation: star-waiting-bounce 1.1s ease-in-out infinite;
+  }
+  .cli-star.state-error::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 999px;
+    border: 1.6px solid rgba(248, 113, 113, 0.9);
+    animation: star-ring 1.35s ease-out infinite;
     pointer-events: none;
   }
   .cli-star-more {
@@ -1808,6 +1825,10 @@ const PET_HTML = `<!doctype html>
         ? "Codex App"
         : CLI_DISPLAY_NAMES[sess.cli] || String(sess.cli || "CLI").toUpperCase();
       const label = sess.label ? " · " + sess.label : "";
+      if (sess.state === "error") {
+        const why = sess.reason ? "：" + sess.reason : "";
+        return cliName + label + " · 异常停止" + why + "（点击切回）";
+      }
       if (sess.state === "waiting") return cliName + label + " · 等待决策（点击切回）";
       if (sess.state === "ready") return cliName + label + " · 已完成（点击切回）";
       return cliName + label + " · 运行中（点击切回）";
@@ -1820,7 +1841,7 @@ const PET_HTML = `<!doctype html>
       if (list.length === 0) {
         lastCliStarsRenderKey = "";
         cliStarsEl.classList.add("hidden");
-        cliStarsEl.classList.remove("has-ready");
+        cliStarsEl.classList.remove("has-ready", "has-error");
         cliStarsEl.innerHTML = "";
         cliStarTipEl.classList.add("hidden");
         cliStarTipEl.classList.remove("visible");
@@ -1833,7 +1854,9 @@ const PET_HTML = `<!doctype html>
       }
 
       cliStarsEl.classList.remove("hidden");
-      const hasGreen = list.some((s) => s.state === "ready" || s.state === "waiting");
+      const hasError = list.some((s) => s.state === "error");
+      const hasGreen = !hasError && list.some((s) => s.state === "ready" || s.state === "waiting");
+      cliStarsEl.classList.toggle("has-error", hasError);
       cliStarsEl.classList.toggle("has-ready", hasGreen);
 
       const maxShown = 8;
@@ -1842,7 +1865,7 @@ const PET_HTML = `<!doctype html>
         list.length +
         "::" +
         shown
-          .map((s) => [s.id, s.cli, s.state, s.label || "", s.appBundleId || ""].join("|"))
+          .map((s) => [s.id, s.cli, s.state, s.reason || "", s.label || "", s.appBundleId || ""].join("|"))
           .join(";;");
 
       if (renderKey === lastCliStarsRenderKey) {
@@ -1862,8 +1885,18 @@ const PET_HTML = `<!doctype html>
         btn.type = "button";
         btn.className = "cli-star state-" + (sess.state || "running");
         btn.dataset.sid = sess.id;
-        const fill = sess.state === "running" ? "#FBBF24" : "#34D399";
-        const stroke = sess.state === "running" ? "#FEF3C7" : "#D1FAE5";
+        const fill =
+          sess.state === "error"
+            ? "#F87171"
+            : sess.state === "running"
+              ? "#FBBF24"
+              : "#34D399";
+        const stroke =
+          sess.state === "error"
+            ? "#FEE2E2"
+            : sess.state === "running"
+              ? "#FEF3C7"
+              : "#D1FAE5";
         btn.innerHTML =
           '<svg viewBox="0 0 24 24" fill="none">' +
           '<path d="M12 2.4L14.85 8.2L21.25 9.12L16.62 13.63L17.72 20L12 16.98L6.28 20L7.38 13.63L2.75 9.12L9.15 8.2L12 2.4Z" ' +
@@ -2519,6 +2552,17 @@ const PET_HTML = `<!doctype html>
       syncHitTest();
     });
 
+    document.documentElement.addEventListener("mouseleave", () => {
+      if (dragging) return;
+      overPet = false;
+      overBubble = false;
+      overPill = false;
+      overDock = false;
+      overStars = false;
+      scheduleDockHide();
+      syncHitTest();
+    });
+
     window.__petResetHover = () => {
       if (!dragging) {
         overPet = false;
@@ -2882,6 +2926,11 @@ const PET_HTML = `<!doctype html>
           durationMs: 4600,
           showActions: false
         });
+      } else if (payload.type === "cliError") {
+        spawnHearts(["⚠️", "💢"]);
+        if (!tempState || napActive) {
+          setTempState("action-pout", 1800);
+        }
       } else if (payload.type === "cliReady") {
         if (!tempState || napActive) {
           triggerHappyCompletion();
@@ -2911,6 +2960,7 @@ export class DesktopPetManager {
     online: false,
   };
   private dragAnchor: { startScreenX: number; startScreenY: number; winX: number; winY: number } | null = null;
+  private hitWatchdogTimer: NodeJS.Timeout | null = null;
   private focusTimer: DesktopPetFocusTimer | null = null;
   private focusTimeout: NodeJS.Timeout | null = null;
   private memoBadge: { pendingCount: number; overdueCount: number } = {
@@ -2942,12 +2992,57 @@ export class DesktopPetManager {
   private readonly onDismissAllReadyCli?: () => void;
   private readonly onDismissAllRunningCli?: () => void;
 
+  private stopHitWatchdog(): void {
+    if (this.hitWatchdogTimer) {
+      clearInterval(this.hitWatchdogTimer);
+      this.hitWatchdogTimer = null;
+    }
+  }
+
+  private startHitWatchdog(): void {
+    if (this.hitWatchdogTimer || this.destroyed) return;
+    this.hitWatchdogTimer = setInterval(() => {
+      if (this.destroyed || !this.win || this.win.isDestroyed()) {
+        this.stopHitWatchdog();
+        return;
+      }
+      if (this.dragAnchor) return;
+      try {
+        const pt = screen.getCursorScreenPoint();
+        const b = this.win.getBounds();
+        const inside =
+          pt.x >= b.x && pt.x < b.x + b.width && pt.y >= b.y && pt.y < b.y + b.height;
+        if (!inside) {
+          this.win.setIgnoreMouseEvents(true, { forward: true });
+          this.stopHitWatchdog();
+          void this.win.webContents
+            .executeJavaScript(`window.__petResetHover && window.__petResetHover();`, true)
+            .catch(() => {});
+        } else {
+          const relX = pt.x - b.x;
+          const relY = pt.y - b.y;
+          void this.win.webContents
+            .executeJavaScript(
+              `window.__petRecheckPoint && window.__petRecheckPoint(${relX}, ${relY});`,
+              true
+            )
+            .catch(() => {});
+        }
+      } catch {
+        this.stopHitWatchdog();
+      }
+    }, 120);
+    this.hitWatchdogTimer.unref?.();
+  }
+
   private readonly handleSetHit = (event: Electron.IpcMainEvent, interactive: boolean) => {
     if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
     try {
       if (interactive) {
         this.win.setIgnoreMouseEvents(false);
+        this.startHitWatchdog();
       } else {
+        this.stopHitWatchdog();
         this.win.setIgnoreMouseEvents(true, { forward: true });
       }
     } catch {
@@ -3908,10 +4003,14 @@ export class DesktopPetManager {
         label: "灵宠设置…",
         click: openPetSettings,
       },
-      ...(this.cliSessions.some((s) => s.state === "ready" || s.state === "waiting")
+      ...(this.cliSessions.some(
+        (s) => s.state === "ready" || s.state === "waiting" || s.state === "error"
+      )
         ? [
             {
-              label: "清除已完成终端绿星",
+              label: this.cliSessions.some((s) => s.state === "error")
+                ? "清除已完成/异常终端星星"
+                : "清除已完成终端绿星",
               click: () => this.onDismissAllReadyCli?.(),
             },
           ]
@@ -4039,12 +4138,13 @@ export class DesktopPetManager {
     }
   }
 
-  async notifyCliSessionAlert(): Promise<void> {
+  async notifyCliSessionAlert(state?: CliMonitorSession["state"]): Promise<void> {
     if (this.destroyed || !this.config.enabled || this.config.monitorCliAgents === false) return;
     if (!this.win || this.win.isDestroyed()) return;
+    const effectType = state === "error" ? "cliError" : "cliReady";
     try {
       await this.win.webContents.executeJavaScript(
-        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({ type: "cliReady" })});`,
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({ type: effectType })});`,
         true
       );
     } catch {
@@ -4186,6 +4286,7 @@ export class DesktopPetManager {
 
   destroy(): void {
     this.destroyed = true;
+    this.stopHitWatchdog();
     if (this.focusTimeout) {
       clearTimeout(this.focusTimeout);
       this.focusTimeout = null;

@@ -44,6 +44,9 @@ export function resolveCliMonitorSoundFile(
   state: CliMonitorState,
   preset: CliMonitorSoundPreset = "hero"
 ): string {
+  if (state === "error") {
+    return "/System/Library/Sounds/Basso.aiff";
+  }
   const safePreset: CliMonitorSoundPreset =
     preset && preset in CLI_MONITOR_SOUND_FILES ? preset : "hero";
   if (state === "waiting") {
@@ -52,6 +55,189 @@ export function resolveCliMonitorSoundFile(
       : "/System/Library/Sounds/Submarine.aiff";
   }
   return CLI_MONITOR_SOUND_FILES[safePreset];
+}
+
+export function isCliAlertState(state: CliMonitorState): boolean {
+  return state === "ready" || state === "waiting" || state === "error";
+}
+
+export type TranscriptTailOutcome =
+  | { outcome: "error"; reason: string; tsMs: number }
+  | { outcome: "canceled"; tsMs: number }
+  | { outcome: "ready"; reason: string; tsMs: number }
+  | null;
+
+const QUOTA_ERROR_RE =
+  /(?:usage_limit_exceeded|quota[\s_-]?exceeded|rate[\s_-]?limit|\b429\b|billing|insufficient|credit|usage limit|resource_exhausted|额度|配额|限流)/i;
+
+function formatCliErrorReason(rawErr: unknown): string {
+  let code = "";
+  let msg = "";
+  if (typeof rawErr === "string") {
+    msg = rawErr.trim();
+  } else if (rawErr && typeof rawErr === "object") {
+    const rec = rawErr as Record<string, unknown>;
+    code = String(rec.codex_error_info || rec.code || rec.type || "").trim();
+    msg = String(rec.message || rec.error || rec.reason || "").trim();
+  }
+  const cleanMsg = msg
+    .replace(/\b(?:sk-[a-zA-Z0-9_-]{12,}|Bearer\s+[a-zA-Z0-9._-]{12,})\b/gi, "[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  const combined = `${code} ${cleanMsg}`.trim();
+  if (QUOTA_ERROR_RE.test(combined)) {
+    return cleanMsg ? `额度/限流异常: ${cleanMsg.slice(0, 64)}` : "额度已用完";
+  }
+  if (cleanMsg) return cleanMsg.slice(0, 72);
+  if (code) return code.slice(0, 48);
+  return "运行异常停止";
+}
+
+function parseEntryTimestampMs(obj: Record<string, unknown>): number | null {
+  const candidates = [obj.timestamp, obj.created_at, obj.createdAt, obj.ts];
+  for (const c of candidates) {
+    if (typeof c === "number" && Number.isFinite(c)) {
+      return c > 1e12 ? c : c * 1000;
+    }
+    if (typeof c === "string" && c.trim()) {
+      const parsed = Date.parse(c.trim());
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure tail parser for CLI session transcripts/rollouts (Codex / AGY / Claude).
+ * Catches terminal outcomes that bypass Stop hooks: quota/billing errors, API failures, and Esc interrupts.
+ */
+export function inspectCliTranscriptTail(
+  cli: CliMonitorTool,
+  tailText: string,
+  minTsMs: number
+): TranscriptTailOutcome {
+  const lines = String(tailText || "").split(/\r?\n/);
+
+  if (cli === "codex") {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line || !line.startsWith("{")) continue;
+      let obj: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        obj = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const tsMs = parseEntryTimestampMs(obj);
+      if (tsMs !== null && tsMs < minTsMs) break;
+
+      if (obj.type === "event_msg" && obj.payload && typeof obj.payload === "object") {
+        const payload = obj.payload as Record<string, unknown>;
+        const pType = String(payload.type || "").trim();
+        if (
+          pType === "task_started" ||
+          pType === "user_message" ||
+          pType === "item_started" ||
+          pType === "agent_reasoning_delta"
+        ) {
+          return null;
+        }
+        if (pType === "task_complete") {
+          const effectiveTs = tsMs ?? minTsMs;
+          if (payload.error) {
+            return { outcome: "error", reason: formatCliErrorReason(payload.error), tsMs: effectiveTs };
+          }
+          return { outcome: "ready", reason: "completed", tsMs: effectiveTs };
+        }
+        if (pType === "turn_aborted") {
+          const effectiveTs = tsMs ?? minTsMs;
+          const rStr = String(payload.reason || "");
+          if (/(?:error|quota|limit|failed|billing|429)/i.test(rStr)) {
+            return { outcome: "error", reason: formatCliErrorReason(rStr), tsMs: effectiveTs };
+          }
+          return { outcome: "canceled", tsMs: effectiveTs };
+        }
+        if (pType === "error") {
+          const effectiveTs = tsMs ?? minTsMs;
+          return { outcome: "error", reason: formatCliErrorReason(payload), tsMs: effectiveTs };
+        }
+      }
+    }
+    return null;
+  }
+
+  if (cli === "agy") {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line || !line.startsWith("{")) continue;
+      let obj: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        obj = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const tsMs = parseEntryTimestampMs(obj);
+      if (tsMs !== null && tsMs < minTsMs) return null;
+
+      const status = String(obj.status || "").trim().toUpperCase();
+      const stepType = String(obj.type || "").trim().toUpperCase();
+      const effectiveTs = tsMs ?? minTsMs;
+      if (status === "CANCELED" || status === "CANCELLED") {
+        return { outcome: "canceled", tsMs: effectiveTs };
+      }
+      if (
+        status === "ERROR" ||
+        stepType === "ERROR_MESSAGE" ||
+        stepType === "SYSTEM_ERROR" ||
+        (typeof obj.error === "string" && obj.error.trim().length > 0)
+      ) {
+        return {
+          outcome: "error",
+          reason: formatCliErrorReason(obj.error || obj.content || stepType),
+          tsMs: effectiveTs,
+        };
+      }
+      // Latest step is DONE or RUNNING without error — let AGY Stop hook own normal completion / subagent wait
+      return null;
+    }
+    return null;
+  }
+
+  if (cli === "claude") {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line || !line.startsWith("{")) continue;
+      let obj: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        obj = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const tsMs = parseEntryTimestampMs(obj);
+      if (tsMs !== null && tsMs < minTsMs) return null;
+      const effectiveTs = tsMs ?? minTsMs;
+      if (obj.isApiErrorMessage === true || obj.type === "error" || obj.error) {
+        return {
+          outcome: "error",
+          reason: formatCliErrorReason(obj.error || obj.message || "API error"),
+          tsMs: effectiveTs,
+        };
+      }
+      const rawStr = JSON.stringify(obj);
+      if (rawStr.includes("[Request interrupted by user")) {
+        return { outcome: "canceled", tsMs: effectiveTs };
+      }
+      return null;
+    }
+  }
+
+  return null;
 }
 
 export interface FocusedTerminalContext {
@@ -112,6 +298,7 @@ export interface CmuxLiveSnapshot {
 
 interface InternalCliSession extends CliMonitorSession {
   filePath: string | null;
+  transcriptPath?: string | null;
   focusedAtReady?: boolean;
   source?: "hook" | "cmux";
   cmuxNotificationId?: string | null;
@@ -383,11 +570,15 @@ reason = ""
 if cli == "agy":
     if action == "ready":
         term_reason = str(payload.get("terminationReason") or "").strip()
+        err_text = str(payload.get("error") or "").strip()
         fully_idle = payload.get("fullyIdle")
         if fully_idle is None and "fully_idle" in payload:
             fully_idle = payload.get("fully_idle")
         if term_reason == "USER_CANCELED":
             action = "end"
+        elif err_text or term_reason in ("ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"):
+            action = "error"
+            reason = (err_text or term_reason)[:120]
         elif fully_idle is False:
             # Parent turn paused to wait for active subagents / background tasks — keep star yellow!
             action = "running"
@@ -407,6 +598,12 @@ elif action == "waiting":
         or ("permission" if "Permission" in hook_event else "waiting")
     )
 elif action == "ready":
+    raw_err = payload.get("error")
+    err_str = ""
+    if isinstance(raw_err, dict):
+        err_str = str(raw_err.get("message") or raw_err.get("codex_error_info") or raw_err.get("code") or "").strip()
+    elif isinstance(raw_err, str):
+        err_str = raw_err.strip()
     raw_stop_reason = str(
         payload.get("stop_reason")
         or payload.get("terminationReason")
@@ -416,6 +613,9 @@ elif action == "ready":
     low_stop = raw_stop_reason.lower()
     if any(tok in low_stop for tok in ("user_canceled", "user_cancelled", "interrupt", "cancel", "abort")):
         action = "end"
+    elif err_str or any(tok in low_stop for tok in ("error", "quota", "rate_limit", "usage_limit", "billing", "exceeded", "failed")):
+        action = "error"
+        reason = (err_str or raw_stop_reason)[:120]
     else:
         reason = raw_stop_reason or "completed"
 
@@ -622,9 +822,9 @@ try:
 except Exception:
     prev = {}
 
-# Guard against delayed PostToolUse clobbering an already-finished ready state
+# Guard against delayed PostToolUse clobbering an already-finished ready/error state
 if action == "post_tool":
-    if prev.get("state") == "ready":
+    if prev.get("state") in ("ready", "error"):
         sys.exit(0)
     state = "running"
 elif (
@@ -640,7 +840,14 @@ elif (
     # Stop already marked background_tasks (fullyIdle=false); don't let a paired turn-completion event clobber it!
     sys.exit(0)
 else:
-    state = action if action in ("running", "ready", "waiting") else "running"
+    state = action if action in ("running", "ready", "waiting", "error") else "running"
+
+transcript_path = str(
+    payload.get("transcriptPath")
+    or payload.get("transcript_path")
+    or prev.get("transcriptPath")
+    or ""
+).strip()
 
 record = {
     "id": f"{cli}:{session_id}",
@@ -649,6 +856,7 @@ record = {
     "state": state,
     "reason": reason or None,
     "hookEvent": hook_event or None,
+    "transcriptPath": transcript_path or None,
     "label": label or cli.upper(),
     "cwd": cwd or None,
     "pid": cli_pid if cli_pid > 1 else prev.get("pid"),
@@ -662,7 +870,7 @@ record = {
     "cmuxCliPath": cmux_cli or prev.get("cmuxCliPath") or None,
     "startedAt": prev.get("startedAt") or now_ms,
     "updatedAt": now_ms,
-    "readyAt": now_ms if state in ("ready", "waiting") else None,
+    "readyAt": now_ms if state in ("ready", "waiting", "error") else None,
 }
 
 tmp_path = f"{target_path}.tmp.{os.getpid()}"
@@ -830,6 +1038,8 @@ export class CliMonitorManager {
   private readonly pendingCmuxIdleSince = new Map<string, number>();
   /** Tracks (cli:surfaceIdLower -> timestamp) when sibling/subagent sessions shared a surface (shields parent from child stop blips) */
   private readonly recentSubagentSurfaceAt = new Map<string, number>();
+  /** Caches discovered Codex rollout JSONL file path by sessionId */
+  private readonly codexRolloutPathCache = new Map<string, { filePath: string | null; checkedAt: number }>();
   /** Tracks synthetic cmux ready/waiting sessions until focused/dismissed */
   private readonly syntheticCmuxSessions = new Map<string, InternalCliSession>();
 
@@ -954,10 +1164,20 @@ export class CliMonitorManager {
   getSessions(): CliMonitorSession[] {
     if (!this.enabled) return [];
     return Array.from(this.sessions.values())
-      .map(({ filePath: _fp, focusedAtReady: _fr, source: _src, cmuxNotificationId: _nid, ...pub }) => pub)
+      .map(
+        ({
+          filePath: _fp,
+          transcriptPath: _tp,
+          focusedAtReady: _fr,
+          source: _src,
+          cmuxNotificationId: _nid,
+          ...pub
+        }) => pub
+      )
       .sort((a, b) => {
-        // Waiting / ready green stars first, then running yellow stars, oldest-started first
-        const rank = (s: CliMonitorState) => (s === "waiting" ? 0 : s === "ready" ? 1 : 2);
+        // Error red stars first, then waiting/ready green stars, then running yellow stars
+        const rank = (s: CliMonitorState) =>
+          s === "error" ? 0 : s === "waiting" ? 1 : s === "ready" ? 2 : 3;
         const dr = rank(a.state) - rank(b.state);
         if (dr !== 0) return dr;
         return a.startedAt - b.startedAt;
@@ -1019,12 +1239,105 @@ export class CliMonitorManager {
         cmuxWorkspaceId: session.cmuxWorkspaceId || existing.cmuxWorkspaceId || null,
         label: session.label || existing.label,
         updatedAt: now,
-        readyAt: nextState === "ready" || nextState === "waiting" ? now : null,
+        readyAt: isCliAlertState(nextState) ? now : null,
       };
       writeFileAtomic(session.filePath, JSON.stringify(nextRec), 0o600);
     } catch {
       // best effort
     }
+  }
+
+  private resolveTranscriptFile(session: InternalCliSession, now: number): string | null {
+    if (session.transcriptPath && fs.existsSync(session.transcriptPath)) {
+      return session.transcriptPath;
+    }
+    if (session.cli === "agy") {
+      const cand = path.join(
+        this.homeDir,
+        ".gemini",
+        "antigravity-cli",
+        "brain",
+        session.sessionId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl"
+      );
+      return fs.existsSync(cand) ? cand : null;
+    }
+    if (session.cli === "codex" && session.sessionId) {
+      const cached = this.codexRolloutPathCache.get(session.sessionId);
+      if (cached && cached.filePath && fs.existsSync(cached.filePath)) {
+        return cached.filePath;
+      }
+      const sessionsRoot = path.join(this.homeDir, ".codex", "sessions");
+      if (!fs.existsSync(sessionsRoot)) {
+        this.codexRolloutPathCache.set(session.sessionId, { filePath: null, checkedAt: now });
+        return null;
+      }
+      let found: string | null = null;
+      const needle = `${session.sessionId}.jsonl`;
+      const walk = (dir: string, depth: number) => {
+        if (found || depth > 4) return;
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        // Traverse newest year/month/day folders first
+        entries.sort((a, b) => b.name.localeCompare(a.name));
+        for (const ent of entries) {
+          if (found) return;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) {
+            walk(full, depth + 1);
+          } else if (ent.isFile() && ent.name.endsWith(needle)) {
+            found = full;
+            return;
+          }
+        }
+      };
+      walk(sessionsRoot, 0);
+      this.codexRolloutPathCache.set(session.sessionId, { filePath: found, checkedAt: now });
+      return found;
+    }
+    return null;
+  }
+
+  private readTailSafe(filePath: string, maxBytes = 24576): string {
+    try {
+      const st = fs.statSync(filePath);
+      if (st.size <= 0) return "";
+      const start = Math.max(0, st.size - maxBytes);
+      const len = st.size - start;
+      const fd = fs.openSync(filePath, "r");
+      try {
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, start);
+        return buf.toString("utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * Inspect transcript/rollout tail for running hook sessions to catch Esc interrupts & quota/API errors
+   * that terminate a CLI turn without invoking its Stop hook.
+   */
+  private inspectRunningSessionTranscript(
+    session: InternalCliSession,
+    now: number
+  ): TranscriptTailOutcome {
+    if (session.state !== "running") return null;
+    if (session.reason === "background_tasks") return null;
+    const filePath = this.resolveTranscriptFile(session, now);
+    if (!filePath) return null;
+    const tail = this.readTailSafe(filePath, 24576);
+    if (!tail) return null;
+    return inspectCliTranscriptTail(session.cli, tail, session.updatedAt - 3000);
   }
 
   private async rescanOnce(): Promise<void> {
@@ -1056,7 +1369,10 @@ export class CliMonitorManager {
       const sessionId =
         typeof raw.sessionId === "string" && raw.sessionId.trim() ? raw.sessionId.trim() : null;
       const state: CliMonitorState =
-        raw.state === "ready" || raw.state === "waiting" || raw.state === "running"
+        raw.state === "ready" ||
+        raw.state === "waiting" ||
+        raw.state === "error" ||
+        raw.state === "running"
           ? raw.state
           : "running";
       if (!cli || !id || !sessionId) continue;
@@ -1085,9 +1401,9 @@ export class CliMonitorManager {
         continue;
       }
 
-      // Skip already-acknowledged green stars until a newer event arrives
+      // Skip already-acknowledged alert stars until a newer event arrives
       const ackAt = this.acknowledgedUpdatedAt.get(id) || 0;
-      if ((state === "ready" || state === "waiting") && updatedAt <= ackAt) {
+      if (isCliAlertState(state) && updatedAt <= ackAt) {
         continue;
       }
 
@@ -1100,7 +1416,7 @@ export class CliMonitorManager {
       if (cmuxWsId) workspaceHintSet.add(cmuxWsId);
 
       const prev = this.sessions.get(id);
-      rawHookSessions.push({
+      const hookSession: InternalCliSession = {
         id,
         cli,
         sessionId,
@@ -1126,18 +1442,48 @@ export class CliMonitorManager {
         startedAt: prev?.startedAt ?? startedAt,
         updatedAt,
         readyAt:
-          state === "ready" || state === "waiting"
-            ? prev && (prev.state === "ready" || prev.state === "waiting") && prev.updatedAt === updatedAt
+          isCliAlertState(state)
+            ? prev && isCliAlertState(prev.state) && prev.updatedAt === updatedAt
               ? prev.readyAt ?? now
               : now
             : null,
         filePath: fullPath,
+        transcriptPath: typeof raw.transcriptPath === "string" ? raw.transcriptPath : null,
         focusedAtReady:
-          prev && (prev.state === "ready" || prev.state === "waiting") && prev.updatedAt === updatedAt
+          prev && isCliAlertState(prev.state) && prev.updatedAt === updatedAt
             ? prev.focusedAtReady
             : undefined,
         source: "hook",
-      });
+      };
+
+      // Inspect transcript/rollout tail for running sessions to catch Esc interrupts & quota/API errors!
+      if (hookSession.state === "running") {
+        const tailOutcome = this.inspectRunningSessionTranscript(hookSession, now);
+        if (tailOutcome?.outcome === "canceled") {
+          try {
+            if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+          } catch {
+            // ignore
+          }
+          continue;
+        } else if (tailOutcome?.outcome === "error") {
+          hookSession.state = "error";
+          hookSession.reason = tailOutcome.reason;
+          hookSession.updatedAt = Math.max(hookSession.updatedAt, tailOutcome.tsMs);
+          hookSession.readyAt = now;
+          if (hookSession.updatedAt <= ackAt) continue;
+          this.persistHookStateUpdate(hookSession, "error", tailOutcome.reason, hookSession.updatedAt);
+        } else if (tailOutcome?.outcome === "ready") {
+          hookSession.state = "ready";
+          hookSession.reason = tailOutcome.reason;
+          hookSession.updatedAt = Math.max(hookSession.updatedAt, tailOutcome.tsMs);
+          hookSession.readyAt = now;
+          if (hookSession.updatedAt <= ackAt) continue;
+          this.persistHookStateUpdate(hookSession, "ready", tailOutcome.reason, hookSession.updatedAt);
+        }
+      }
+
+      rawHookSessions.push(hookSession);
     }
 
     // Include previously known active cmux workspaces in sidebar query hints
@@ -1394,14 +1740,14 @@ export class CliMonitorManager {
       this.reconcileSyntheticCmuxSessions(cmuxSnapshot, coveredCmuxSurfaceCli, mergedMap, now);
     }
 
-    // 4) Detect newly-ready / newly-waiting sessions & trigger chime + focus snapshot
+    // 4) Detect newly-ready / newly-waiting / newly-error sessions & trigger chime + focus snapshot
     const newlyReady: InternalCliSession[] = [];
     for (const [id, next] of mergedMap.entries()) {
       const prev = this.sessions.get(id);
       if (
         prev &&
-        (prev.state === "ready" || prev.state === "waiting") &&
-        (next.state === "ready" || next.state === "waiting") &&
+        isCliAlertState(prev.state) &&
+        isCliAlertState(next.state) &&
         prev.updatedAt === next.updatedAt
       ) {
         next.readyAt = prev.readyAt ?? next.readyAt ?? now;
@@ -1409,10 +1755,11 @@ export class CliMonitorManager {
       }
 
       const prevAlertedAt = this.alertedUpdatedAt.get(id) || 0;
+      const alertWindowMs = next.state === "error" ? 120_000 : 30_000;
       if (
-        (next.state === "ready" || next.state === "waiting") &&
+        isCliAlertState(next.state) &&
         next.updatedAt > prevAlertedAt &&
-        now - next.updatedAt <= 30_000
+        now - next.updatedAt <= alertWindowMs
       ) {
         this.alertedUpdatedAt.set(id, next.updatedAt);
         newlyReady.push(next);
@@ -1778,7 +2125,7 @@ export class CliMonitorManager {
     const targetBundles = resolveSessionBundleIds(target);
     let count = 0;
     for (const s of this.sessions.values()) {
-      if (s.state !== "ready" && s.state !== "waiting") continue;
+      if (!isCliAlertState(s.state)) continue;
       if (target.cmuxSurfaceId && s.cmuxSurfaceId) {
         count++;
         continue;
@@ -1794,7 +2141,7 @@ export class CliMonitorManager {
   private hasGreenStars(): boolean {
     if (!this.enabled) return false;
     for (const s of this.sessions.values()) {
-      if (s.state === "ready" || s.state === "waiting") return true;
+      if (isCliAlertState(s.state)) return true;
     }
     return false;
   }
@@ -1827,8 +2174,8 @@ export class CliMonitorManager {
       const focus = await this.queryFocusImpl().catch(() => null);
       if (!focus) return dismissed;
 
-      const greenSessions = Array.from(this.sessions.values()).filter(
-        (s) => s.state === "ready" || s.state === "waiting"
+      const greenSessions = Array.from(this.sessions.values()).filter((s) =>
+        isCliAlertState(s.state)
       );
       if (greenSessions.length === 0) return dismissed;
 
@@ -1914,7 +2261,7 @@ export class CliMonitorManager {
   dismissAllReady(): number {
     let count = 0;
     for (const s of Array.from(this.sessions.values())) {
-      if (s.state === "ready" || s.state === "waiting") {
+      if (isCliAlertState(s.state)) {
         this.acknowledgeSessionInternal(s);
         count++;
       }
@@ -1945,7 +2292,7 @@ export class CliMonitorManager {
     const s = this.sessions.get(sessionId);
     if (!s) return { ok: false };
     const snapshot: CliMonitorSession = { ...s };
-    if (s.state === "ready" || s.state === "waiting") {
+    if (isCliAlertState(s.state)) {
       this.acknowledgeSessionInternal(s);
       this.syncFocusLoopState();
       this.emitSnapshot();

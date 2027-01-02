@@ -69,7 +69,7 @@ export interface StickerDnsDiagnosticResult {
 
 export type CliMonitorTool = "agy" | "codex" | "claude";
 
-export type CliMonitorState = "running" | "ready" | "waiting";
+export type CliMonitorState = "running" | "ready" | "waiting" | "error";
 
 export type CliMonitorSoundPreset =
   | "hero"
@@ -1007,11 +1007,23 @@ export interface HarnessQuotaWindow {
   resetsAt?: string | null;
 }
 
+export interface HarnessBalanceInfo {
+  remaining: number;
+  total?: number | null;
+  used?: number | null;
+  todayCost?: number | null;
+  unit: string;
+  planName?: string | null;
+  unlimited?: boolean;
+}
+
 export interface HarnessUsageSnapshot {
   harness: HarnessId;
   available: boolean;
-  source: "cli" | "turn_observation" | "unavailable";
+  source: "cli" | "relay_api" | "rollout" | "turn_observation" | "unavailable";
+  providerName?: string | null;
   statusText?: string;
+  balance?: HarnessBalanceInfo | null;
   windows: HarnessQuotaWindow[];
   lastRateLimitedAt?: number | null;
   lastRateLimitMessage?: string | null;

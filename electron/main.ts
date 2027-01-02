@@ -821,6 +821,7 @@ function emitState(patch: Partial<AppSnapshot>): void {
     updateTrayMenu();
   }
   if (patch.agentConfig) {
+    agentEngine?.usageTracker.invalidateCache();
     const nextCfg = patch.agentConfig;
     if (nextCfg.uiSkin && mainWindow && !mainWindow.isDestroyed()) {
       try {
@@ -3514,6 +3515,7 @@ async function bootstrapServices(): Promise<void> {
     loadProviders: () => store.listProviders(),
     saveProviders: (list) => {
       store.saveProviders(list);
+      agentEngine?.usageTracker.invalidateCache();
     },
   });
 
@@ -3806,8 +3808,8 @@ async function bootstrapServices(): Promise<void> {
     onSessionsChanged: (sessions) => {
       void desktopPet?.syncCliSessions(sessions);
     },
-    onSessionAlert: () => {
-      void desktopPet?.notifyCliSessionAlert();
+    onSessionAlert: (session) => {
+      void desktopPet?.notifyCliSessionAlert(session.state);
     },
   });
   if (
