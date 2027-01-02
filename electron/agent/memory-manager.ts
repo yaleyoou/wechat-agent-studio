@@ -465,6 +465,7 @@ export interface MemoryManagerOptions {
 export class MemoryManager {
   private readonly storeDir: string;
   private readonly memoryPath: string;
+  private readonly petMemoryPath: string;
   private readonly threadMemoryDir: string;
   private readonly sessionsFile: string;
   private readonly floorsFile: string;
@@ -485,6 +486,7 @@ export class MemoryManager {
           : path.join(opts.storeDir, opts.memoryFilePath)
         : path.join(opts.storeDir, "memory.md");
     }
+    this.petMemoryPath = path.join(this.storeDir, "pet-memory.md");
     this.threadMemoryDir = path.join(this.storeDir, "memories", "threads");
     this.sessionsFile = path.join(this.storeDir, "state", "sessions.json");
     this.floorsFile = path.join(this.storeDir, "state", "thread-floors.json");
@@ -661,6 +663,116 @@ export class MemoryManager {
     return this.memoryPath;
   }
 
+  getPetMemoryPath(): string {
+    return this.petMemoryPath;
+  }
+
+  readPetMemory(): string {
+    try {
+      return fs.readFileSync(this.petMemoryPath, "utf8");
+    } catch {
+      return "";
+    }
+  }
+
+  async writePetMemory(
+    content: string,
+    opts?: { by?: MemoryHistoryAuthor; reason?: string; recordHistory?: boolean }
+  ): Promise<void> {
+    const before = this.readPetMemory();
+    await saveTextAtomic(this.petMemoryPath, content, 0o600);
+    if (opts?.recordHistory !== false && before !== content) {
+      const { added, removed } = computeTextLineDiff(before, content);
+      await this.historyStore
+        .record({
+          scope: "pet",
+          by: opts?.by ?? "manual",
+          reason: opts?.reason ?? "保存灵宠专属记忆",
+          added,
+          removed,
+          beforeSnapshot: { memoryText: before },
+        })
+        .catch(() => {});
+    }
+  }
+
+  async appendPetMemory(
+    note: string,
+    opts?: { by?: MemoryHistoryAuthor; reason?: string }
+  ): Promise<string> {
+    const dateStr = getBeijingParts().dateKey;
+    const line = `- [${dateStr}] ${note.trim()}`;
+    let existing = "";
+    try {
+      existing = await fsp.readFile(this.petMemoryPath, "utf8");
+    } catch {
+      existing = "# 灵宠专属记忆（仅个人助手与桌宠读写，与微信分身完全隔离）\n\n## 长期记录与偏好\n";
+    }
+    const next = existing.replace(/\s*$/, "") + "\n" + line + "\n";
+    await saveTextAtomic(this.petMemoryPath, next, 0o600);
+    await this.historyStore
+      .record({
+        scope: "pet",
+        by: opts?.by ?? "explicit",
+        reason: opts?.reason ?? "个人助手追加灵宠记忆",
+        added: [line],
+        removed: [],
+        beforeSnapshot: { memoryText: existing },
+      })
+      .catch(() => {});
+    return line;
+  }
+
+  async patchPetMemory(
+    oldText: string,
+    newText: string,
+    opts?: { by?: MemoryHistoryAuthor; reason?: string }
+  ): Promise<{ ok: boolean; reason?: string }> {
+    const target = oldText.trim();
+    if (!target) {
+      return { ok: false, reason: "old_text_empty" };
+    }
+    let existing = "";
+    try {
+      existing = await fsp.readFile(this.petMemoryPath, "utf8");
+    } catch {
+      return { ok: false, reason: "pet_memory_file_missing" };
+    }
+
+    const replacement = newText.trim();
+    let updated: string | null = null;
+    if (existing.includes(target)) {
+      updated = replacement
+        ? existing.replace(target, replacement)
+        : existing.replace(target, "").replace(/\n{3,}/g, "\n\n");
+    } else {
+      const lines = existing.split(/\r?\n/);
+      const idx = lines.findIndex((line) => line.trim() === target);
+      if (idx >= 0) {
+        if (replacement) lines[idx] = replacement;
+        else lines.splice(idx, 1);
+        updated = lines.join("\n").replace(/\n{3,}/g, "\n\n");
+      }
+    }
+    if (updated === null) {
+      return { ok: false, reason: "target_not_found" };
+    }
+    const finalText = updated.replace(/\s*$/, "") + "\n";
+    await saveTextAtomic(this.petMemoryPath, finalText, 0o600);
+    const { added, removed } = computeTextLineDiff(existing, finalText);
+    await this.historyStore
+      .record({
+        scope: "pet",
+        by: opts?.by ?? "explicit",
+        reason: opts?.reason ?? (replacement ? "修改灵宠记忆" : "删除灵宠记忆条款"),
+        added: added.length ? added : replacement ? [replacement] : [],
+        removed: removed.length ? removed : [target],
+        beforeSnapshot: { memoryText: existing },
+      })
+      .catch(() => {});
+    return { ok: true };
+  }
+
   readMemory(): string {
     try {
       return fs.readFileSync(this.memoryPath, "utf8");
@@ -818,8 +930,10 @@ export class MemoryManager {
       return { ok: false, scope: normScope, error: "该条变更已经被撤销过了" };
     }
 
-    if (normScope === "global") {
-      const current = this.readMemory();
+    if (normScope === "global" || normScope === "pet") {
+      const isPet = normScope === "pet";
+      const targetPath = isPet ? this.petMemoryPath : this.memoryPath;
+      const current = isPet ? this.readPetMemory() : this.readMemory();
       let restored: string;
       if (typeof row.beforeSnapshot?.memoryText === "string") {
         restored = row.beforeSnapshot.memoryText;
@@ -834,12 +948,12 @@ export class MemoryManager {
             keptLines.push(rem);
           }
         }
-        restored = keptLines.join("\n").replace(/\s*$/, "") + "\n";
+        restored = keptLines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s*$/, "") + "\n";
       }
-      await saveTextAtomic(this.memoryPath, restored, 0o600);
+      await saveTextAtomic(targetPath, restored, 0o600);
       const { added, removed } = computeTextLineDiff(current, restored);
       const undoRow = await this.historyStore.record({
-        scope: "global",
+        scope: normScope,
         by: "undo",
         reason: `撤销变更 (${row.reason || row.by})`,
         added: added.length ? added : row.removed,
@@ -847,11 +961,11 @@ export class MemoryManager {
         beforeSnapshot: { memoryText: current },
       });
       if (undoRow) {
-        await this.historyStore.markUndone("global", row.id, undoRow.id);
+        await this.historyStore.markUndone(normScope, row.id, undoRow.id);
       }
       return {
         ok: true,
-        scope: "global",
+        scope: normScope,
         undoRowId: undoRow?.id,
         memoryText: restored,
       };

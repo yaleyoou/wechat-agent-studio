@@ -134,6 +134,8 @@ const api: StudioApi = {
   toggleAgentRunning: (running: boolean) => ipcRenderer.invoke("studio:toggleAgentRunning", running),
   getMemory: () => ipcRenderer.invoke("studio:getMemory"),
   saveMemory: (content: string) => ipcRenderer.invoke("studio:saveMemory", content),
+  getPetMemory: () => ipcRenderer.invoke("studio:getPetMemory"),
+  savePetMemory: (content: string) => ipcRenderer.invoke("studio:savePetMemory", content),
   pickChatExportFile: () => ipcRenderer.invoke("studio:pickChatExportFile"),
   scrapeDesktopWeChat: (req: ScrapeDesktopWeChatRequest) =>
     ipcRenderer.invoke("studio:scrapeDesktopWeChat", req),
@@ -300,6 +302,8 @@ const api: StudioApi = {
     subscribe<string>("studio:navigateToThread", cb),
   onNavigateToAssistant: (cb: () => void) =>
     subscribe<void>("studio:navigateToAssistant", () => cb()),
+  onOpenPetPersona: (cb: () => void) =>
+    subscribe<void>("studio:openPetPersona", () => cb()),
   onOpenSettings: (cb: (section: string) => void) =>
     subscribe<string>("studio:openSettings", cb),
   onOpenSubagentDrawer: (cb: () => void) => subscribe<void>("studio:openSubagentDrawer", () => cb()),

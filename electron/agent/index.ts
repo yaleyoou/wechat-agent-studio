@@ -1,7 +1,10 @@
 export {
   AgentEngine,
+  PET_PERSONA_DEFAULT_PROMPTS,
+  resolveActivePetPersona,
   type AgentEngineOptions,
   type OutgoingAction,
+  type ResolvedPetPersona,
 } from "./agent-engine.js";
 
 export {

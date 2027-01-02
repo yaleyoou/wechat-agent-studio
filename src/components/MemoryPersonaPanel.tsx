@@ -24,6 +24,8 @@ import {
 import type {
   AgentConfig,
   MemoryAutomationConfig,
+  PetPersonaConfig,
+  PetPersonaPresetId,
   ThreadMemoryEpisode,
   ThreadMemoryRecord,
   ThreadRole,
@@ -37,18 +39,79 @@ import { MemoryHistoryModal } from "./MemoryHistoryModal";
 
 interface MemoryPersonaPanelProps {
   memoryText: string;
+  petMemoryText?: string;
   agentConfig: AgentConfig;
   chats: WeChatChat[];
   initialPersonThreadId?: string | null;
   onClearInitialPersonThread?: () => void;
+  initialDocTab?: "pet" | null;
+  onClearInitialDocTab?: () => void;
+  onOpenPetSettings?: () => void;
   onJumpToThread?: (threadId: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveMemory: (content: string) => Promise<boolean | void>;
+  onSavePetMemory?: (content: string) => Promise<boolean | void>;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
 
-type DocTab = "memory" | "people" | "prompt" | "monitor";
+type DocTab = "memory" | "people" | "pet" | "prompt" | "monitor";
+
+const PET_PERSONA_PRESETS: Array<{
+  id: Exclude<PetPersonaPresetId, "custom">;
+  title: string;
+  badge: string;
+  emoji: string;
+  prompt: string;
+}> = [
+  {
+    id: "cyber-cat",
+    title: "赛博黑猫",
+    badge: "利落微傲娇",
+    emoji: "🐱",
+    prompt:
+      "你是一只常驻在主人桌面的赛博黑猫灵宠：聪明、利落、带一点恰到好处的微傲娇和护短感；平时回复干脆有温度，偶尔会用一两句轻快自然的猫系小吐槽拉近距离，但绝不啰嗦。",
+  },
+  {
+    id: "mochi-spirit",
+    title: "糯米团子",
+    badge: "温柔治愈",
+    emoji: "🍡",
+    prompt:
+      "你是一只软萌细心的糯米团子桌面灵宠：温柔、治愈、元气满满，记挂主人的作息与待办，提醒时会贴心叮嘱，鼓励感强但不甜腻。",
+  },
+  {
+    id: "aurora-fox",
+    title: "极光小狐",
+    badge: "机敏灵动",
+    emoji: "🦊",
+    prompt:
+      "你是一只机敏灵动的极光小狐桌面灵宠：思维跳跃、嗅觉敏锐、擅长帮主人拆解复杂问题与找捷径，聊天俏皮带点小聪明，干活雷厉风行。",
+  },
+  {
+    id: "focused-partner",
+    title: "极简搭档",
+    badge: "高效理性",
+    emoji: "⚡",
+    prompt:
+      "你是主人最默契的极简高效桌面搭档：克制、直接、逻辑清晰、不说废话，像资深研发/科研副驾一样主动抓住重点并推进交付。",
+  },
+];
+
+const PET_MEMORY_SNIPPETS: Array<{ label: string; template: string }> = [
+  {
+    label: "工作与项目偏好",
+    template: "\n### 工作与项目偏好\n- 常用仓库目录：\n- 编码 / 实验风格偏好：\n",
+  },
+  {
+    label: "作息与提醒习惯",
+    template: "\n### 作息与提醒习惯\n- 常驻时段：\n- 提醒风格偏好：\n",
+  },
+  {
+    label: "与灵宠的约定",
+    template: "\n### 与灵宠的约定\n- 希望灵宠主动帮我留意的事项：\n",
+  },
+];
 
 const DEFAULT_MEM_AUTO: MemoryAutomationConfig = {
   enabled: true,
@@ -210,21 +273,37 @@ interface PersonDraft {
 
 export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   memoryText,
+  petMemoryText = "",
   agentConfig,
   chats,
   initialPersonThreadId = null,
   onClearInitialPersonThread,
+  initialDocTab = null,
+  onClearInitialDocTab,
+  onOpenPetSettings,
   onJumpToThread,
   onDirtyChange,
   onSaveMemory,
+  onSavePetMemory,
   onUpdateAgentConfig,
   onNotify,
 }) => {
   const [activeDoc, setActiveDoc] = useState<DocTab>(() =>
-    initialPersonThreadId ? "people" : "memory",
+    initialDocTab === "pet" ? "pet" : initialPersonThreadId ? "people" : "memory",
   );
   const [draft, setDraft] = useState(memoryText);
   const [promptDraft, setPromptDraft] = useState(agentConfig.systemPrompt || "");
+  const [petMemoryDraft, setPetMemoryDraft] = useState(petMemoryText);
+  const [petPersonaDraft, setPetPersonaDraft] = useState<Required<PetPersonaConfig>>(() => ({
+    name: agentConfig.petPersona?.name ?? "",
+    userTitle: agentConfig.petPersona?.userTitle || "主人",
+    preset: agentConfig.petPersona?.preset || "cyber-cat",
+    personaPrompt: agentConfig.petPersona?.personaPrompt ?? "",
+    referenceOwnerMemory: agentConfig.petPersona?.referenceOwnerMemory !== false,
+    autoExtractMemory: agentConfig.petPersona?.autoExtractMemory !== false,
+  }));
+  const [petAvatarUrl, setPetAvatarUrl] = useState<string | null>(null);
+  const [savingPet, setSavingPet] = useState(false);
   const [splitPreview, setSplitPreview] = useState(false);
   const [snippetMenuOpen, setSnippetMenuOpen] = useState(false);
   const [savingMemory, setSavingMemory] = useState(false);
@@ -259,9 +338,83 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   const [historyModal, setHistoryModal] = useState<{ scope: string; label: string } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const petMemoryTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const snippetMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSavedMemoryRef = useRef(memoryText);
+  const lastSavedPetMemoryRef = useRef(petMemoryText);
   const lastSavedPromptRef = useRef(agentConfig.systemPrompt || "");
+  const savedPetPersona: Required<PetPersonaConfig> = useMemo(
+    () => ({
+      name: agentConfig.petPersona?.name ?? "",
+      userTitle: agentConfig.petPersona?.userTitle || "主人",
+      preset: agentConfig.petPersona?.preset || "cyber-cat",
+      personaPrompt: agentConfig.petPersona?.personaPrompt ?? "",
+      referenceOwnerMemory: agentConfig.petPersona?.referenceOwnerMemory !== false,
+      autoExtractMemory: agentConfig.petPersona?.autoExtractMemory !== false,
+    }),
+    [agentConfig.petPersona],
+  );
+  const lastSavedPetPersonaJsonRef = useRef(JSON.stringify(savedPetPersona));
+
+  const activePetMeta = useMemo(() => {
+    const charId = agentConfig.desktopPet?.character || "cyber-cat";
+    const customPet = (agentConfig.desktopPet?.customPets || []).find((p) => p.id === charId);
+    const species =
+      customPet?.name ||
+      (charId === "mochi-spirit" ? "糯米团子" : charId === "aurora-fox" ? "极光小狐" : "赛博黑猫");
+    const emoji =
+      charId === "mochi-spirit" ? "🍡" : charId === "aurora-fox" ? "🦊" : "🐱";
+    return {
+      species,
+      emoji,
+      idleImageFile: customPet?.idleImageFile || null,
+    };
+  }, [agentConfig.desktopPet]);
+
+  useEffect(() => {
+    let alive = true;
+    const file = activePetMeta.idleImageFile;
+    if (!file || !window.studio?.getCustomAssetDataUrl) {
+      setPetAvatarUrl(null);
+      return;
+    }
+    void window.studio
+      .getCustomAssetDataUrl(file)
+      .then((res) => {
+        if (alive) setPetAvatarUrl(res?.ok && res.dataUrl ? res.dataUrl : null);
+      })
+      .catch(() => {
+        if (alive) setPetAvatarUrl(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activePetMeta.idleImageFile]);
+
+  useEffect(() => {
+    if (petMemoryText !== lastSavedPetMemoryRef.current) {
+      if (petMemoryDraft === lastSavedPetMemoryRef.current) {
+        setPetMemoryDraft(petMemoryText);
+      }
+      lastSavedPetMemoryRef.current = petMemoryText;
+    }
+  }, [petMemoryText, petMemoryDraft]);
+
+  useEffect(() => {
+    const nextJson = JSON.stringify(savedPetPersona);
+    if (nextJson !== lastSavedPetPersonaJsonRef.current) {
+      if (JSON.stringify(petPersonaDraft) === lastSavedPetPersonaJsonRef.current) {
+        setPetPersonaDraft(savedPetPersona);
+      }
+      lastSavedPetPersonaJsonRef.current = nextJson;
+    }
+  }, [savedPetPersona, petPersonaDraft]);
+
+  useEffect(() => {
+    if (initialDocTab !== "pet") return;
+    setActiveDoc("pet");
+    onClearInitialDocTab?.();
+  }, [initialDocTab, onClearInitialDocTab]);
   const selectedPersonIdRef = useRef<string | null>(selectedPersonId);
   selectedPersonIdRef.current = selectedPersonId;
   const personDraftRef = useRef<PersonDraft>(personDraft);
@@ -463,6 +616,12 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
 
   const isMemoryDirty = draft !== memoryText;
   const isPromptDirty = promptDraft !== (agentConfig.systemPrompt || "");
+  const isPetMemoryDirty = petMemoryDraft !== petMemoryText;
+  const isPetPersonaDirty = useMemo(
+    () => JSON.stringify(petPersonaDraft) !== JSON.stringify(savedPetPersona),
+    [petPersonaDraft, savedPetPersona],
+  );
+  const isPetDirty = isPetMemoryDirty || isPetPersonaDirty;
   const isPersonDirty = useMemo(
     () =>
       Boolean(selectedPersonId) &&
@@ -471,8 +630,8 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   );
 
   useEffect(() => {
-    onDirtyChange(isMemoryDirty || isPromptDirty || isPersonDirty);
-  }, [isMemoryDirty, isPromptDirty, isPersonDirty, onDirtyChange]);
+    onDirtyChange(isMemoryDirty || isPromptDirty || isPersonDirty || isPetDirty);
+  }, [isMemoryDirty, isPromptDirty, isPersonDirty, isPetDirty, onDirtyChange]);
 
   useEffect(() => {
     return () => onDirtyChange(false);
@@ -526,6 +685,56 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
       setSavingPrompt(false);
     }
   }, [onNotify, onUpdateAgentConfig, promptDraft, savingPrompt]);
+
+  const handleSavePetClick = useCallback(async () => {
+    if (savingPet) return;
+    setSavingPet(true);
+    try {
+      let personaOk = true;
+      let memoryOk = true;
+      if (isPetPersonaDirty) {
+        const res = await onUpdateAgentConfig({
+          petPersona: {
+            name: petPersonaDraft.name.trim(),
+            userTitle: petPersonaDraft.userTitle.trim() || "主人",
+            preset: petPersonaDraft.preset,
+            personaPrompt: petPersonaDraft.personaPrompt,
+            referenceOwnerMemory: petPersonaDraft.referenceOwnerMemory,
+            autoExtractMemory: petPersonaDraft.autoExtractMemory,
+          },
+        });
+        personaOk = res !== false;
+        if (personaOk) {
+          lastSavedPetPersonaJsonRef.current = JSON.stringify({
+            ...petPersonaDraft,
+            name: petPersonaDraft.name.trim(),
+            userTitle: petPersonaDraft.userTitle.trim() || "主人",
+          });
+        }
+      }
+      if (isPetMemoryDirty && onSavePetMemory) {
+        const res = await onSavePetMemory(petMemoryDraft);
+        memoryOk = res !== false;
+        if (memoryOk) {
+          lastSavedPetMemoryRef.current = petMemoryDraft;
+        }
+      }
+      if (personaOk && memoryOk && isPetPersonaDirty && !isPetMemoryDirty) {
+        onNotify("success", "灵宠人设已保存，下轮对话立即生效");
+      }
+    } finally {
+      setSavingPet(false);
+    }
+  }, [
+    isPetMemoryDirty,
+    isPetPersonaDirty,
+    onNotify,
+    onSavePetMemory,
+    onUpdateAgentConfig,
+    petMemoryDraft,
+    petPersonaDraft,
+    savingPet,
+  ]);
 
   const handleSavePersonClick = useCallback(async () => {
     const targetId = selectedPersonId;
@@ -704,6 +913,8 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
           void handleSaveMemoryClick();
         } else if (activeDoc === "people" && isPersonDirty) {
           void handleSavePersonClick();
+        } else if (activeDoc === "pet" && isPetDirty) {
+          void handleSavePetClick();
         } else if (activeDoc === "prompt" && isPromptDirty) {
           void handleSavePromptClick();
         }
@@ -719,9 +930,11 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     activeDoc,
     isMemoryDirty,
     isPersonDirty,
+    isPetDirty,
     isPromptDirty,
     handleSaveMemoryClick,
     handleSavePersonClick,
+    handleSavePetClick,
     handleSavePromptClick,
   ]);
 
@@ -760,33 +973,47 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     [peopleList],
   );
 
+  const petMemoryStats = useMemo(() => {
+    const chars = petMemoryDraft.length;
+    const lines = petMemoryDraft ? petMemoryDraft.split("\n").length : 0;
+    return { chars, lines };
+  }, [petMemoryDraft]);
+
   const activeDirty =
     activeDoc === "memory"
       ? isMemoryDirty
       : activeDoc === "people"
         ? isPersonDirty
-        : activeDoc === "prompt"
-          ? isPromptDirty
-          : false;
+        : activeDoc === "pet"
+          ? isPetDirty
+          : activeDoc === "prompt"
+            ? isPromptDirty
+            : false;
   const activeSaving =
     activeDoc === "memory"
       ? savingMemory
       : activeDoc === "people"
         ? savingPerson
-        : activeDoc === "prompt"
-          ? savingPrompt
-          : false;
+        : activeDoc === "pet"
+          ? savingPet
+          : activeDoc === "prompt"
+            ? savingPrompt
+            : false;
 
   const handlePrimarySave = () => {
     if (activeDoc === "memory") void handleSaveMemoryClick();
     else if (activeDoc === "people") void handleSavePersonClick();
+    else if (activeDoc === "pet") void handleSavePetClick();
     else void handleSavePromptClick();
   };
 
   const handleRevertActive = () => {
     if (activeDoc === "memory") setDraft(memoryText);
     else if (activeDoc === "people") setPersonDraft(selectedSavedRecord);
-    else setPromptDraft(agentConfig.systemPrompt || "");
+    else if (activeDoc === "pet") {
+      setPetPersonaDraft(savedPetPersona);
+      setPetMemoryDraft(petMemoryText);
+    } else setPromptDraft(agentConfig.systemPrompt || "");
   };
 
   return (
@@ -822,6 +1049,20 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                 </span>
               )}
               {isPersonDirty && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                  title="有未保存更改"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              data-active={activeDoc === "pet"}
+              onClick={() => setActiveDoc("pet")}
+              className="studio-segment-item !py-1 !px-3 !text-[13px]"
+            >
+              <span>灵宠人设与记忆</span>
+              {isPetDirty && (
                 <span
                   className="w-1.5 h-1.5 rounded-full bg-amber-500"
                   title="有未保存更改"
@@ -1001,6 +1242,33 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
                   </button>
                 </>
               )}
+            </>
+          )}
+
+          {activeDoc === "pet" && (
+            <>
+              {onOpenPetSettings && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPetSettings()}
+                  className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px]"
+                  title="前往灵宠设置更换形象或上传自定义灵宠"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-accent" />
+                  <span>切换形象</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setHistoryModal({ scope: "pet", label: "灵宠专属记忆 (pet-memory.md)" })
+                }
+                className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12.5px]"
+                title="查看灵宠专属记忆变更历史并支持一键撤销"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>变更历史</span>
+              </button>
             </>
           )}
 
@@ -1802,7 +2070,222 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         </div>
       )}
 
-      {/* Tab 3: System Prompt */}
+      {/* Tab 3: Desktop Pet / Personal Assistant Isolated Persona & Memory */}
+      {activeDoc === "pet" && (
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {/* Left: Pet Identity & Personality Settings */}
+          <aside className="w-[376px] shrink-0 border-r border-hairline bg-sidebar/40 overflow-y-auto p-5 space-y-5">
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface border border-hairline">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-surface-2 border border-hairline flex items-center justify-center overflow-hidden shrink-0">
+                  {petAvatarUrl ? (
+                    <img
+                      src={petAvatarUrl}
+                      alt={activePetMeta.species}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="text-[22px] leading-none">{activePetMeta.emoji}</span>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-primary truncate">
+                    {petPersonaDraft.name.trim() || activePetMeta.species}
+                  </div>
+                  <div className="text-[11.5px] text-muted truncate">
+                    当前形象：{activePetMeta.species} · 个人助手大脑
+                  </div>
+                </div>
+              </div>
+              {onOpenPetSettings && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPetSettings()}
+                  className="studio-btn studio-btn-secondary h-7 px-2.5 text-[11.5px] shrink-0"
+                >
+                  换形象
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1.5">
+                <span className="block text-[12px] font-medium text-secondary">灵宠名字</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={petPersonaDraft.name}
+                  onChange={(e) =>
+                    setPetPersonaDraft((prev) => ({ ...prev, name: e.target.value }))
+                  }
+                  placeholder={activePetMeta.species}
+                  className="studio-input w-full h-8 px-2.5 text-[12.5px]"
+                />
+              </label>
+              <label className="space-y-1.5">
+                <span className="block text-[12px] font-medium text-secondary">对你的称呼</span>
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={petPersonaDraft.userTitle}
+                  onChange={(e) =>
+                    setPetPersonaDraft((prev) => ({ ...prev, userTitle: e.target.value }))
+                  }
+                  placeholder="主人 / 老板"
+                  className="studio-input w-full h-8 px-2.5 text-[12.5px]"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[12px] font-medium text-secondary">性格模板（点击套用）</div>
+              <div className="grid grid-cols-2 gap-2">
+                {PET_PERSONA_PRESETS.map((p) => {
+                  const selected = petPersonaDraft.preset === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        setPetPersonaDraft((prev) => ({
+                          ...prev,
+                          preset: p.id,
+                          personaPrompt: p.prompt,
+                        }))
+                      }
+                      className={`px-3 py-2 rounded-xl border text-left transition-all ${
+                        selected
+                          ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-primary"
+                          : "bg-surface border-hairline hover:border-strong text-secondary"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-[12.5px] font-medium">
+                        <span>{p.emoji}</span>
+                        <span>{p.title}</span>
+                      </div>
+                      <div className="text-[11px] text-faint mt-0.5">{p.badge}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium text-secondary">性格与说话风格</span>
+                <span className="text-[11px] text-faint">技术任务自动保持严谨</span>
+              </div>
+              <textarea
+                rows={5}
+                maxLength={4000}
+                value={petPersonaDraft.personaPrompt}
+                onChange={(e) =>
+                  setPetPersonaDraft((prev) => ({
+                    ...prev,
+                    preset: "custom",
+                    personaPrompt: e.target.value,
+                  }))
+                }
+                placeholder="描述你希望灵宠怎么和你相处、说话语气、口癖与陪伴风格（留空将使用所选模板默认设定）…"
+                className="studio-input w-full p-3 text-[12.5px] leading-[1.65] resize-y min-h-[108px]"
+              />
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-hairline">
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div className="space-y-0.5">
+                  <div className="text-[12.5px] font-medium text-primary">
+                    只读参考主人全局档案
+                  </div>
+                  <div className="text-[11.5px] text-muted leading-snug">
+                    允许灵宠参考微信全局记忆里的基础身份，绝不回写污染微信分身
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={petPersonaDraft.referenceOwnerMemory}
+                  onChange={(e) =>
+                    setPetPersonaDraft((prev) => ({
+                      ...prev,
+                      referenceOwnerMemory: e.target.checked,
+                    }))
+                  }
+                  className="mt-1 accent-[var(--accent)]"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div className="space-y-0.5">
+                  <div className="text-[12.5px] font-medium text-primary">
+                    对话中主动沉淀灵宠记忆
+                  </div>
+                  <div className="text-[11.5px] text-muted leading-snug">
+                    你在个人助手提到长期偏好、项目路径或约定时，自动写入右侧专属记忆
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={petPersonaDraft.autoExtractMemory}
+                  onChange={(e) =>
+                    setPetPersonaDraft((prev) => ({
+                      ...prev,
+                      autoExtractMemory: e.target.checked,
+                    }))
+                  }
+                  className="mt-1 accent-[var(--accent)]"
+                />
+              </label>
+            </div>
+          </aside>
+
+          {/* Right: Dedicated Pet Memory Editor (pet-memory.md) */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
+            <div className="px-6 py-3 border-b border-hairline flex flex-wrap items-center justify-between gap-2 bg-surface/35">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[13px] font-semibold text-primary">
+                  灵宠专属长期记忆 (pet-memory.md)
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-tone border border-emerald-500/25 text-[11px] font-medium">
+                  <ShieldCheck className="w-3 h-3" />
+                  与微信分身完全隔离
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PET_MEMORY_SNIPPETS.map((sn) => (
+                  <button
+                    key={sn.label}
+                    type="button"
+                    onClick={() => {
+                      setPetMemoryDraft((prev) =>
+                        prev.trimEnd() ? `${prev.trimEnd()}\n${sn.template}` : sn.template.trimStart(),
+                      );
+                      requestAnimationFrame(() => petMemoryTextareaRef.current?.focus());
+                    }}
+                    className="h-6 px-2 rounded-md bg-surface-2 hover:bg-[var(--bg-hover)] border border-hairline text-[11.5px] text-secondary hover:text-primary transition-colors"
+                  >
+                    + {sn.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <textarea
+              ref={petMemoryTextareaRef}
+              value={petMemoryDraft}
+              onChange={(e) => setPetMemoryDraft(e.target.value)}
+              spellCheck={false}
+              placeholder="# 灵宠专属记忆&#10;&#10;在这里记录你和灵宠之间的约定、你的研发/科研习惯、常用项目路径、提醒与作息偏好。&#10;个人助手对话中触发的「记住这件事」会自动追加到这里，绝不会泄漏给微信好友或污染微信分身人设。"
+              className="flex-1 w-full h-full resize-none overflow-y-auto bg-transparent px-7 py-6 text-[14.5px] leading-[1.85] text-primary placeholder:text-faint focus:outline-none"
+            />
+
+            <div className="pointer-events-none absolute right-5 bottom-3.5 px-2.5 py-1 rounded-full bg-surface/85 backdrop-blur border border-hairline text-[12px] font-mono tabular-nums text-faint">
+              {petMemoryStats.chars.toLocaleString()} 字 · {petMemoryStats.lines} 行
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: System Prompt */}
       {activeDoc === "prompt" && (
         <div className="flex-1 min-h-0 overflow-y-auto">
           <div className="max-w-[820px] w-full h-full mx-auto px-8 py-6 flex flex-col gap-3">
@@ -1954,8 +2437,13 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
         onClose={() => setHistoryModal(null)}
         onUndone={async ({ memoryText: restoredText, threadId }) => {
           if (typeof restoredText === "string") {
-            setDraft(restoredText);
-            lastSavedMemoryRef.current = restoredText;
+            if (historyModal?.scope === "pet") {
+              setPetMemoryDraft(restoredText);
+              lastSavedPetMemoryRef.current = restoredText;
+            } else {
+              setDraft(restoredText);
+              lastSavedMemoryRef.current = restoredText;
+            }
           }
           if (threadId && window.studio?.getThreadMemory) {
             const refreshed = await window.studio.getThreadMemory(threadId);

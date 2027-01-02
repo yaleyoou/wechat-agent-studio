@@ -526,12 +526,12 @@ export const memoScript = String.raw`
 
       async function save(showSavedFeedback = false) {
         clearTimeout(autoSaveTimer);
-        if (!activeId || !draft) return;
+        if (!activeId || !draft) return false;
         const title = titleInput.value.trim();
         if (!title) {
           statusEl.textContent = "标题不能为空";
           titleInput.focus();
-          return;
+          return false;
         }
         draft.title = title;
         draft.content = contentInput.value;
@@ -551,8 +551,16 @@ export const memoScript = String.raw`
             source: draft.source || "pet",
           });
           statusEl.textContent = showSavedFeedback ? "✓ 已保存" : "✓ 已自动保存";
+          return true;
         } finally {
           inFlightSaves = Math.max(0, inFlightSaves - 1);
+        }
+      }
+
+      async function saveAndClose() {
+        const ok = await save(true);
+        if (ok) {
+          await close();
         }
       }
 
@@ -709,12 +717,13 @@ export const memoScript = String.raw`
       };
 
       $("btnDetailBack").onclick = () => { void close(); };
-      $("btnDetailSave").onclick = () => { void save(true); };
+      $("btnDetailSave").onclick = () => { void saveAndClose(); };
 
       return {
         open,
         close,
         save,
+        saveAndClose,
         syncFromPayload,
         isOpen: () => !sheet.hidden,
       };

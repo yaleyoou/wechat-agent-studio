@@ -912,6 +912,7 @@ async function buildSnapshot(): Promise<AppSnapshot> {
     providers: providerManager.listProviders(),
     harnesses: cachedHarnesses,
     memoryText: store.getMemory(),
+    petMemoryText: agentEngine.getPetMemory(),
     stickers: agentEngine.listStickers(),
     scheduledTasks: agentEngine.listScheduledTasks(),
     memos: agentEngine.listMemos(),
@@ -2053,6 +2054,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle("studio:saveMemory", async (_e, content: string) => {
     await agentEngine.saveMemory(content);
     emitState({ memoryText: store.getMemory() });
+    return { ok: true };
+  });
+
+  ipcMain.handle("studio:getPetMemory", async () => agentEngine.getPetMemory());
+
+  ipcMain.handle("studio:savePetMemory", async (_e, content: string) => {
+    await agentEngine.savePetMemory(content);
     return { ok: true };
   });
 
@@ -3680,6 +3688,10 @@ async function bootstrapServices(): Promise<void> {
     onOpenAssistant: () => {
       showAndFocusWindow();
       pushWhenReady("studio:navigateToAssistant", null);
+    },
+    onOpenPetPersona: () => {
+      showAndFocusWindow();
+      pushWhenReady("studio:openPetPersona", null);
     },
     onOpenSettings: (section) => {
       showAndFocusWindow();

@@ -296,6 +296,7 @@ export default function App() {
   }>({ subTab: "providers", seq: 0 });
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [pendingMemoryThreadId, setPendingMemoryThreadId] = useState<string | null>(null);
+  const [pendingMemoryDoc, setPendingMemoryDoc] = useState<"pet" | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [settingsState, setSettingsState] = useState<{
@@ -569,6 +570,14 @@ export default function App() {
         })
       : () => {};
 
+    const offOpenPetPersona = window.studio.onOpenPetPersona
+      ? window.studio.onOpenPetPersona(() => {
+          setPendingMemoryThreadId(null);
+          setPendingMemoryDoc("pet");
+          setActiveTab("memory");
+        })
+      : () => {};
+
     const offIncomingNotice = window.studio.onIncomingNotification
       ? window.studio.onIncomingNotification((payload: IncomingNotificationPayload) => {
           const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -591,6 +600,7 @@ export default function App() {
       offNavigateAssistant();
       offOpenSubagents();
       offOpenSettings();
+      offOpenPetPersona();
       offIncomingNotice();
     };
   }, [notify, openSettingsSection]);
@@ -767,6 +777,33 @@ export default function App() {
     [notify],
   );
 
+  const handleSavePetMemory = useCallback(
+    async (content: string): Promise<boolean> => {
+      if (!window.studio?.savePetMemory) {
+        setSnapshot((prev) => ({ ...prev, petMemoryText: content }));
+        notify("info", "预览模式：已在内存中暂存灵宠记忆");
+        return true;
+      }
+      try {
+        const res = await window.studio.savePetMemory(content);
+        if (res.ok) {
+          setSnapshot((prev) => ({ ...prev, petMemoryText: content }));
+          notify("success", "灵宠专属记忆已保存");
+          return true;
+        }
+        notify("error", "保存灵宠专属记忆失败");
+        return false;
+      } catch (err) {
+        notify(
+          "error",
+          `保存灵宠记忆失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+        return false;
+      }
+    },
+    [notify],
+  );
+
   const handleSyncStickers = useCallback(async () => {
     if (!window.studio) {
       notify("warn", "浏览器预览模式无法同步微信收藏表情");
@@ -899,7 +936,14 @@ export default function App() {
   const handleOpenPersonMemory = useCallback((threadId: string) => {
     const clean = (threadId || "").trim();
     if (!clean) return;
+    setPendingMemoryDoc(null);
     setPendingMemoryThreadId(clean);
+    setActiveTab("memory");
+  }, []);
+
+  const handleOpenPetPersona = useCallback(() => {
+    setPendingMemoryThreadId(null);
+    setPendingMemoryDoc("pet");
     setActiveTab("memory");
   }, []);
 
@@ -1211,6 +1255,7 @@ export default function App() {
                     petBoardState={snapshot.petBoardState}
                     onUpdateAgentConfig={handleUpdateAgentConfig}
                     onOpenSubagentDrawer={handleOpenSubagentDrawer}
+                    onOpenPetPersona={handleOpenPetPersona}
                     onOpenPetBoard={async (opts?: {
                       tab?: PetBoardTab;
                       pinned?: boolean;
@@ -1241,10 +1286,14 @@ export default function App() {
                 {activeTab === "memory" && (
                   <MemoryPersonaPanel
                     memoryText={snapshot.memoryText}
+                    petMemoryText={snapshot.petMemoryText || ""}
                     agentConfig={snapshot.agentConfig}
                     chats={chats}
                     initialPersonThreadId={pendingMemoryThreadId}
                     onClearInitialPersonThread={() => setPendingMemoryThreadId(null)}
+                    initialDocTab={pendingMemoryDoc}
+                    onClearInitialDocTab={() => setPendingMemoryDoc(null)}
+                    onOpenPetSettings={() => openSettingsSection("pet")}
                     onJumpToThread={(tid) => {
                       if (tid === ASSISTANT_THREAD_ID) {
                         setActiveTab("assistant");
@@ -1257,6 +1306,7 @@ export default function App() {
                     }}
                     onDirtyChange={setMemoryDirty}
                     onSaveMemory={handleSaveMemory}
+                    onSavePetMemory={handleSavePetMemory}
                     onUpdateAgentConfig={handleUpdateAgentConfig}
                     onNotify={notify}
                   />

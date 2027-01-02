@@ -379,6 +379,60 @@ export interface ResolvedThreadModelRouting {
  * - If a role override omitted `harness` (inheriting global `activeHarness`) and global default
  *   later switched to another harness, unmistakable foreign model IDs are dropped cleanly.
  */
+export const PET_PERSONA_DEFAULT_PROMPTS: Record<string, string> = {
+  "cyber-cat":
+    "你是一只常驻在主人桌面的赛博黑猫灵宠：聪明、利落、带一点恰到好处的微傲娇和护短感；平时回复干脆有温度，偶尔会用一两句轻快自然的猫系小吐槽拉近距离，但绝不啰嗦。",
+  "mochi-spirit":
+    "你是一只软萌细心的糯米团子桌面灵宠：温柔、治愈、元气满满，记挂主人的作息与待办，提醒时会贴心叮嘱，鼓励感强但不甜腻。",
+  "aurora-fox":
+    "你是一只机敏灵动的极光小狐桌面灵宠：思维跳跃、嗅觉敏锐、擅长帮主人拆解复杂问题与找捷径，聊天俏皮带点小聪明，干活雷厉风行。",
+  "focused-partner":
+    "你是主人最默契的极简高效桌面搭档：克制、直接、逻辑清晰、不说废话，像资深研发/科研副驾一样主动抓住重点并推进交付。",
+};
+
+export interface ResolvedPetPersona {
+  displayName: string;
+  speciesLabel: string;
+  userTitle: string;
+  preset: string;
+  personaPrompt: string;
+  customDescription?: string;
+  referenceOwnerMemory: boolean;
+  autoExtractMemory: boolean;
+}
+
+export function resolveActivePetPersona(
+  cfg: Pick<AgentConfig, "desktopPet" | "petPersona">
+): ResolvedPetPersona {
+  const activeChar = cfg.desktopPet?.character || "cyber-cat";
+  const customPet = (cfg.desktopPet?.customPets || []).find((p) => p.id === activeChar);
+  const speciesLabel =
+    customPet?.name ||
+    (activeChar === "mochi-spirit"
+      ? "糯米团子"
+      : activeChar === "aurora-fox"
+        ? "极光小狐"
+        : "赛博黑猫");
+  const raw = cfg.petPersona || {};
+  const preset = raw.preset || (customPet ? "custom" : activeChar);
+  const defaultPrompt =
+    PET_PERSONA_DEFAULT_PROMPTS[preset] ||
+    PET_PERSONA_DEFAULT_PROMPTS[activeChar] ||
+    PET_PERSONA_DEFAULT_PROMPTS["cyber-cat"];
+  const personaPrompt = (raw.personaPrompt || "").trim() || defaultPrompt;
+
+  return {
+    displayName: (raw.name || "").trim() || speciesLabel,
+    speciesLabel,
+    userTitle: (raw.userTitle || "").trim() || "主人",
+    preset,
+    personaPrompt,
+    ...(customPet?.description ? { customDescription: customPet.description } : {}),
+    referenceOwnerMemory: raw.referenceOwnerMemory !== false,
+    autoExtractMemory: raw.autoExtractMemory !== false,
+  };
+}
+
 export function resolveEffectiveThreadOverride(
   cfg: Pick<AgentConfig, "activeHarness" | "threadOverrides">,
   threadId: string,
@@ -855,6 +909,7 @@ export class AgentEngine {
     this.scheduledTaskManager.reload();
     this.emitStatePatch({
       memoryText: this.memoryManager.readMemory(),
+      petMemoryText: this.memoryManager.readPetMemory(),
       stickers: this.stickerManager.listStickers(),
       scheduledTasks: this.scheduledTaskManager.listTasks(),
       agentState: this.getRuntimeState(),
@@ -877,22 +932,41 @@ export class AgentEngine {
     return { ok: true };
   }
 
+  getPetMemory(): string {
+    return this.memoryManager.readPetMemory();
+  }
+
+  async savePetMemory(content: string): Promise<{ ok: boolean }> {
+    await this.memoryManager.writePetMemory(content, { by: "manual", reason: "手动编辑灵宠记忆" });
+    this.emitStatePatch({ petMemoryText: content });
+    this.emitActivity({
+      level: "success",
+      category: "system",
+      title: "灵宠专属记忆已保存",
+      detail: `共 ${content.length} 字符（独立隔离于微信分身，个人助手下轮对话生效）`,
+    });
+    return { ok: true };
+  }
+
   listMemoryHistory(scope: string): MemoryHistoryRow[] {
     return this.memoryManager.listMemoryHistory(scope || "global");
   }
 
   async undoMemoryHistory(scope: string, rowId: string): Promise<UndoMemoryHistoryResult> {
-    const res = await this.memoryManager.undoMemoryHistory(scope || "global", rowId);
+    const normScope = scope || "global";
+    const res = await this.memoryManager.undoMemoryHistory(normScope, rowId);
     if (res.ok) {
-      if ((scope || "global") === "global" && typeof res.memoryText === "string") {
+      if (normScope === "global" && typeof res.memoryText === "string") {
         this.emitStatePatch({ memoryText: res.memoryText });
+      } else if (normScope === "pet" && typeof res.memoryText === "string") {
+        this.emitStatePatch({ petMemoryText: res.memoryText });
       }
       this.emitActivity({
         level: "success",
         category: "system",
-        title: `已撤销一条记忆变更 (${scope || "global"})`,
+        title: `已撤销一条记忆变更 (${normScope})`,
         detail: `rowId=${rowId}`,
-        ...(scope && scope !== "global" ? { threadId: scope } : {}),
+        ...(normScope !== "global" && normScope !== "pet" ? { threadId: normScope } : {}),
       });
     }
     return res;
@@ -5612,8 +5686,9 @@ export class AgentEngine {
 
   private async applyOwnerMemoryDirectives(
     rawReply: string,
-    context: { threadId: string; role: ThreadRole }
+    context: { threadId: string; role: ThreadRole; target?: "global" | "pet" }
   ): Promise<{ cleanedReply: string; mutated: boolean }> {
+    const targetScope = context.target === "pet" ? "pet" : "global";
     const patchRegex = /\[\[MEMORY_PATCH\]\]([\s\S]*?)\[\[\/MEMORY_PATCH\]\]/gi;
     const rememberRegex = /\[\[REMEMBER:([^\]]+)\]\]/gi;
 
@@ -5663,7 +5738,10 @@ export class AgentEngine {
 
     const appliedSummaries: string[] = [];
     for (const op of patchOps) {
-      const res = await this.memoryManager.patchMemory(op.oldText, op.newText);
+      const res =
+        targetScope === "pet"
+          ? await this.memoryManager.patchPetMemory(op.oldText, op.newText)
+          : await this.memoryManager.patchMemory(op.oldText, op.newText);
       if (res.ok) {
         appliedSummaries.push(
           op.newText
@@ -5674,34 +5752,57 @@ export class AgentEngine {
         this.emitActivity({
           level: "warn",
           category: "system",
-          title: "主人对话修改记忆未命中原文",
+          title:
+            targetScope === "pet"
+              ? "灵宠对话修改记忆未命中原文"
+              : "主人对话修改记忆未命中原文",
           detail: `未找到片段「${op.oldText.slice(0, 60)}」(${res.reason || "unknown"})`,
           threadId: context.threadId,
-          meta: { role: context.role },
+          meta: { role: context.role, targetScope },
         });
       }
     }
 
     for (const note of rememberNotes) {
-      const added = await this.memoryManager.appendMemory(note);
+      const added =
+        targetScope === "pet"
+          ? await this.memoryManager.appendPetMemory(note)
+          : await this.memoryManager.appendMemory(note);
       appliedSummaries.push(`新增 ${added}`);
     }
 
     const mutated = appliedSummaries.length > 0;
     if (mutated) {
-      this.emitStatePatch({ memoryText: this.memoryManager.readMemory() });
-      this.emitActivity({
-        level: "success",
-        category: "system",
-        title: "已通过主人自然对话更新全局记忆",
-        detail: appliedSummaries.join("；"),
-        threadId: context.threadId,
-        meta: { role: context.role, count: appliedSummaries.length },
-      });
+      if (targetScope === "pet") {
+        this.emitStatePatch({ petMemoryText: this.memoryManager.readPetMemory() });
+        this.emitActivity({
+          level: "success",
+          category: "system",
+          title: "已更新灵宠专属记忆",
+          detail: appliedSummaries.join("；"),
+          threadId: context.threadId,
+          meta: { role: context.role, targetScope: "pet", count: appliedSummaries.length },
+        });
+      } else {
+        this.emitStatePatch({ memoryText: this.memoryManager.readMemory() });
+        this.emitActivity({
+          level: "success",
+          category: "system",
+          title: "已通过主人自然对话更新全局记忆",
+          detail: appliedSummaries.join("；"),
+          threadId: context.threadId,
+          meta: { role: context.role, targetScope: "global", count: appliedSummaries.length },
+        });
+      }
     }
 
     const finalReply =
-      cleanedReply || (mutated ? "记好啦，已经写进全局记忆并同步到其他会话了" : "");
+      cleanedReply ||
+      (mutated
+        ? targetScope === "pet"
+          ? "记进我的小本本啦～"
+          : "记好啦，已经写进全局记忆并同步到其他会话了"
+        : "");
     return { cleanedReply: finalReply, mutated };
   }
 
@@ -9175,10 +9276,17 @@ export class AgentEngine {
       .map((id) => (aliases[id] ? `${aliases[id]} (${id})` : id))
       .join("、");
 
+    const pet = resolveActivePetPersona(cfg);
+    const memoryDirectiveLine = pet.autoExtractMemory
+      ? `6. **写入 / 修订灵宠专属长期记忆**（仅存于灵宠自己的 \`pet-memory.md\`，绝不会污染微信分身人设；当 ${pet.userTitle} 明确表达长期偏好、常用目录、作息习惯、约定或让你记住某事时主动写入）：\`[[REMEMBER:简洁的一条长期事实或偏好]]\`；如需修改/删除旧条目：\`[[MEMORY_PATCH]]OLD: 原文片段 ||| NEW: 新文本（留空即删除）[[/MEMORY_PATCH]]\``
+      : `6. **仅当 ${pet.userTitle} 明确要求你记住或修改灵宠记忆时**：使用 \`[[REMEMBER:要记住的内容]]\` 或 \`[[MEMORY_PATCH]]OLD: 原文 ||| NEW: 新文[[/MEMORY_PATCH]]\`（仅写入灵宠专属记忆 \`pet-memory.md\`，不会污染微信分身）`;
+
     return [
-      "# 你的身份与工作模式（本机全权个人助手）",
-      "你是主人在 macOS 电脑上直接对话的专属个人 AI 助手与桌面灵宠大脑，**独立于微信运行**。",
-      "- **沟通风格**：直接、真诚、高效、温暖，像主人的得力搭档；支持清晰 Markdown（标题、列表、代码块），**不需要**伪装成微信里的真人聊天，也无需受微信短气泡字数限制。",
+      `# 你的身份与人设（桌面灵宠「${pet.displayName}」· 本机全权个人助手）`,
+      `你是「${pet.displayName}」（当前桌宠形象：${pet.speciesLabel}${pet.customDescription ? `，${pet.customDescription}` : ""}），是 ${pet.userTitle} macOS 电脑上的专属桌面灵宠兼个人全权 AI 助手，**独立于微信分身运行**。`,
+      `- **灵宠性格与口吻**：${pet.personaPrompt}`,
+      `- **对用户的称呼**：自然称呼对方为「${pet.userTitle}」（不生硬重复）。`,
+      "- **语气与专业分层（重要）**：日常对话、陪伴、提醒、便签与轻松总结时自然体现你的灵宠性格与陪伴感；涉及代码编写、调试、实验分析、命令输出和技术方案时，保持专业、准确、Markdown 结构清晰，**不卖萌误事**，也无需模仿微信短气泡。",
       `- **全权本机能力**：工作目录 \`${ctx.runWorkspaceDir}\`，拥有与 Owner 相同的完整本机权限（Shell、文件读写、Python/Node 脚本、Codex/Claude/AGY CLI、联网搜索、屏幕自检、生图等）。${wxNote}`,
       whitelistSummary ? `- **微信常用白名单联系人**：${whitelistSummary}` : "",
       imageGenNotice ? `\n${imageGenNotice}` : "",
@@ -9212,7 +9320,7 @@ export class AgentEngine {
       "   - 中止后台任务：`[[CANCEL_SUBAGENT:任务ID或all]]`",
       "5. **展示本地生成图片或交付文件**：",
       "   - 图片：`[[IMAGE:/绝对路径/xxx.png]]`；任意文件：`[[FILE:/绝对路径/xxx.pdf]]`",
-      "6. **写入全局长期记忆**：`[[REMEMBER:要长期记住的偏好或信息]]`",
+      memoryDirectiveLine,
     ]
       .filter(Boolean)
       .join("\n");
@@ -9408,18 +9516,29 @@ export class AgentEngine {
 
       try {
         const imageGenNotice = await this.resolveImageGenNotice(cfg, ctx);
+        const pet = resolveActivePetPersona(cfg);
         const systemCtx = this.buildPersonalAssistantSystemContext(cfg, ctx, imageGenNotice);
-        const memoryContent = this.memoryManager.readMemory().trim();
+        const petMemoryContent = this.memoryManager.readPetMemory().trim();
+        const ownerMemoryContent = pet.referenceOwnerMemory
+          ? this.memoryManager.readMemory().trim()
+          : "";
         const topicHint = session.isHome ? "" : `\n## 当前专题会话\n- 专题名：${session.title} (${session.id})`;
         const fullSystemBlock = [
           systemCtx,
           topicHint,
-          memoryContent ? `\n## 主人全局记忆参考 (memory.md)\n${memoryContent.slice(0, 3500)}` : "",
+          petMemoryContent
+            ? `\n## 灵宠专属长期记忆 (pet-memory.md)\n${petMemoryContent.slice(0, 4000)}`
+            : "",
+          ownerMemoryContent
+            ? `\n## ${pet.userTitle}基础档案（只读参考，来自微信分身 memory.md；不要把微信聊天风格套用到灵宠人设，也不要把桌面开发细节回写进去）\n${ownerMemoryContent.slice(0, 2000)}`
+            : "",
         ]
           .filter(Boolean)
           .join("\n");
         const sysHash = createHash("sha256")
-          .update(`assistant-v2:${targetSessionId}:${fullSystemBlock.slice(0, 4000)}`)
+          .update(
+            `assistant-v3:${targetSessionId}:${pet.displayName}:${pet.userTitle}:${pet.personaPrompt}:${petMemoryContent}:${ownerMemoryContent.slice(0, 1200)}`
+          )
           .digest("hex")
           .slice(0, 16);
 
@@ -9456,9 +9575,26 @@ export class AgentEngine {
           .filter(Boolean)
           .join("\n\n");
 
+        const hotSyncBlock =
+          !isFresh && compat.memoryChanged
+            ? [
+                `[灵宠人设与记忆已热更新，请立即按以下最新设定回复]`,
+                `- 灵宠名字：${pet.displayName}（形象：${pet.speciesLabel}）`,
+                `- 对用户称呼：${pet.userTitle}`,
+                `- 性格与口吻：${pet.personaPrompt}`,
+                petMemoryContent
+                  ? `### 最新灵宠专属长期记忆 (pet-memory.md)\n${petMemoryContent.slice(0, 4000)}`
+                  : `### 最新灵宠专属长期记忆 (pet-memory.md)\n（当前为空）`,
+                ownerMemoryContent
+                  ? `### ${pet.userTitle}基础档案（只读参考）\n${ownerMemoryContent.slice(0, 2000)}`
+                  : `- 已关闭参考微信主人全局档案，请仅依据灵宠专属记忆作答。`,
+              ].join("\n")
+            : "";
+
         const prompt = isFresh
           ? freshPrompt
           : [
+              hotSyncBlock,
               `[实时桌面状态同步]`,
               this.buildPersonalAssistantSystemContext(cfg, ctx, "").split("## 实时桌面状态")[1]?.split("## 可直接调用的桌面联动指令")[0]?.trim() || "",
               "---",
@@ -9569,9 +9705,10 @@ export class AgentEngine {
           await this.applyOwnerMemoryDirectives(working, {
             threadId: targetThreadId,
             role,
+            target: "pet",
           });
         if (memMutated) {
-          actionBadges.push({ kind: "memory", label: "已更新全局记忆" });
+          actionBadges.push({ kind: "memory", label: "已写入灵宠记忆" });
         }
 
         const afterCancelSub = this.applyOwnerSubagentCancelDirectives(afterMem, {

@@ -508,6 +508,14 @@ export function createDefaultAgentConfig(): AgentConfig {
       cliMonitorHooksDisabled: false,
       customPets: [],
     },
+    petPersona: {
+      name: "",
+      userTitle: "主人",
+      preset: "cyber-cat",
+      personaPrompt: "",
+      referenceOwnerMemory: true,
+      autoExtractMemory: true,
+    },
   };
 }
 
@@ -1323,6 +1331,53 @@ export class AppStore {
               ? patch.desktopPet.cliMonitorHooksDisabled
               : (basePet.cliMonitorHooksDisabled ?? false),
           customPets,
+        };
+      })(),
+      petPersona: (() => {
+        const basePersona = base.petPersona ?? {
+          name: "",
+          userTitle: "主人",
+          preset: "cyber-cat" as const,
+          personaPrompt: "",
+          referenceOwnerMemory: true,
+          autoExtractMemory: true,
+        };
+        const validPresets = new Set([
+          "cyber-cat",
+          "mochi-spirit",
+          "aurora-fox",
+          "focused-partner",
+          "custom",
+        ]);
+        const nextPreset = patch.petPersona?.preset;
+        const preset =
+          typeof nextPreset === "string" && validPresets.has(nextPreset)
+            ? (nextPreset as NonNullable<AgentConfig["petPersona"]>["preset"])
+            : basePersona.preset && validPresets.has(basePersona.preset)
+              ? basePersona.preset
+              : "cyber-cat";
+        return {
+          name:
+            typeof patch.petPersona?.name === "string"
+              ? patch.petPersona.name.trim().slice(0, 32)
+              : (basePersona.name ?? ""),
+          userTitle:
+            typeof patch.petPersona?.userTitle === "string"
+              ? patch.petPersona.userTitle.trim().slice(0, 20) || "主人"
+              : (basePersona.userTitle || "主人"),
+          preset,
+          personaPrompt:
+            typeof patch.petPersona?.personaPrompt === "string"
+              ? patch.petPersona.personaPrompt.slice(0, 4000)
+              : (basePersona.personaPrompt ?? ""),
+          referenceOwnerMemory:
+            typeof patch.petPersona?.referenceOwnerMemory === "boolean"
+              ? patch.petPersona.referenceOwnerMemory
+              : (basePersona.referenceOwnerMemory ?? true),
+          autoExtractMemory:
+            typeof patch.petPersona?.autoExtractMemory === "boolean"
+              ? patch.petPersona.autoExtractMemory
+              : (basePersona.autoExtractMemory ?? true),
         };
       })(),
     };

@@ -12,6 +12,7 @@ import {
   createSubagentWorktree,
   findReaddBlockedLines,
   numbersConflict,
+  resolveActivePetPersona,
   resolveThreadRole,
 } from "../dist-electron/electron/agent/index.js";
 import {
@@ -1910,4 +1911,162 @@ test("CliMonitorManager: distinct non-WeChat alert sounds, terminal-agnostic can
   assert.deepEqual(sounds, ["ready"]);
 
   mgr.stop();
+});
+
+test("Pet Assistant Persona & Isolated Pet Memory: strict isolation from WeChat memory.md, prompt injection, [[REMEMBER]] routing & undo", async () => {
+  const dir = makeTempDir("pet-persona-memory");
+
+  // 1) resolveActivePetPersona inherits species & custom pet, and respects custom persona overrides
+  const resolvedDefault = resolveActivePetPersona({
+    desktopPet: {
+      enabled: true,
+      character: "aurora-fox",
+      size: "md",
+      opacity: 1,
+      locked: false,
+      notifyIncoming: true,
+      notifyReminders: true,
+      showTaskStatus: true,
+    },
+  });
+  assert.equal(resolvedDefault.displayName, "极光小狐");
+  assert.equal(resolvedDefault.userTitle, "主人");
+  assert.equal(resolvedDefault.referenceOwnerMemory, true);
+  assert.ok(resolvedDefault.personaPrompt.includes("极光小狐"));
+
+  const resolvedCustom = resolveActivePetPersona({
+    desktopPet: {
+      enabled: true,
+      character: "pet-coal",
+      size: "md",
+      opacity: 1,
+      locked: false,
+      notifyIncoming: true,
+      notifyReminders: true,
+      showTaskStatus: true,
+      customPets: [
+        {
+          id: "pet-coal",
+          name: "煤球猫",
+          description: "喜欢趴在屏幕右下角看代码",
+          idleImageFile: "coal.png",
+          createdAt: Date.now(),
+        },
+      ],
+    },
+    petPersona: {
+      name: "小煤球",
+      userTitle: "老板",
+      preset: "custom",
+      personaPrompt: "毒舌但极度靠谱的架构师黑猫",
+      referenceOwnerMemory: false,
+      autoExtractMemory: true,
+    },
+  });
+  assert.equal(resolvedCustom.displayName, "小煤球");
+  assert.equal(resolvedCustom.speciesLabel, "煤球猫");
+  assert.equal(resolvedCustom.userTitle, "老板");
+  assert.equal(resolvedCustom.referenceOwnerMemory, false);
+
+  // 2) MemoryManager isolated pet-memory.md CRUD + audit history + 1-click Undo
+  const mm = new MemoryManager({ storeDir: dir });
+  await mm.writeMemory("# 微信分身全局记忆\n- 喜欢打羽毛球\n", { by: "manual" });
+  await mm.writePetMemory("# 灵宠专属记忆\n- 常用仓库 /Users/xingye/Desktop/workagents\n", {
+    by: "manual",
+  });
+  assert.ok(!mm.readMemory().includes("workagents"), "WeChat memory.md must never contain pet memory");
+  assert.ok(
+    !mm.readMemoryForRole("friend").includes("workagents"),
+    "WeChat friend prompt must never leak pet memory"
+  );
+
+  await mm.appendPetMemory("晚上 11 点后提醒少喝咖啡");
+  assert.ok(mm.readPetMemory().includes("少喝咖啡"));
+  const petHistory = mm.listMemoryHistory("pet");
+  assert.ok(petHistory.length >= 2);
+  const undoRes = await mm.undoMemoryHistory("pet", petHistory[0].id);
+  assert.equal(undoRes.ok, true);
+  assert.ok(!mm.readPetMemory().includes("少喝咖啡"), "Undo must revert appended pet memory line");
+  assert.ok(mm.readPetMemory().includes("workagents"));
+
+  // 3) AgentEngine.sendAssistantMessage injects pet persona + pet-memory.md, respects referenceOwnerMemory,
+  //    and routes [[REMEMBER:...]] exclusively to pet-memory.md without touching WeChat memory.md!
+  const engDir = makeTempDir("pet-engine-e2e");
+  const promptsSeen = [];
+  const cfg = makeBaseConfig({
+    desktopPet: {
+      enabled: true,
+      character: "cyber-cat",
+      size: "md",
+      opacity: 1,
+      locked: false,
+      notifyIncoming: true,
+      notifyReminders: true,
+      showTaskStatus: true,
+    },
+    petPersona: {
+      name: "小黑",
+      userTitle: "老板",
+      preset: "custom",
+      personaPrompt: "你是毒舌又靠谱的科研搭档猫猫",
+      referenceOwnerMemory: false,
+      autoExtractMemory: true,
+    },
+  });
+
+  const providerManager = makeStubProviderManager(async (_harness, _ids, req) => {
+    promptsSeen.push(req.prompt);
+    return {
+      reply: "明白啦老板，记下这个偏好～ [[REMEMBER:偏好用 PyTorch 2.6 + Ascend 910C 跑实验]]",
+      sessionId: "sess-pet-1",
+      elapsedMs: 10,
+      harness: "codex",
+    };
+  });
+
+  const engine = new AgentEngine({
+    hubManager: makeStubHub(),
+    providerManager,
+    imageGenService: { ensureToolScript: async () => "" },
+    storeDir: engDir,
+    workspaceDir: path.join(engDir, "workspace"),
+    getConfig: () => cfg,
+  });
+
+  await engine.saveMemory("# 微信秘密人设\n- WECHAT_ONLY_SECRET_MARKER\n");
+  await engine.savePetMemory("# 灵宠小本本\n- PET_ONLY_FACT_ALPHA\n");
+
+  const res1 = await engine.sendAssistantMessage({ text: "记住我偏好 PyTorch 2.6" });
+  assert.equal(res1.ok, true);
+  assert.equal(promptsSeen.length, 1);
+  assert.ok(promptsSeen[0].includes("小黑"), "Assistant prompt must include custom pet name");
+  assert.ok(promptsSeen[0].includes("老板"), "Assistant prompt must include custom userTitle");
+  assert.ok(promptsSeen[0].includes("毒舌又靠谱的科研搭档猫猫"), "Assistant prompt must include custom persona");
+  assert.ok(promptsSeen[0].includes("PET_ONLY_FACT_ALPHA"), "Assistant prompt must include pet-memory.md");
+  assert.ok(
+    !promptsSeen[0].includes("WECHAT_ONLY_SECRET_MARKER"),
+    "referenceOwnerMemory=false must exclude WeChat memory.md"
+  );
+  assert.ok(
+    engine.getPetMemory().includes("Ascend 910C"),
+    "[[REMEMBER]] in Personal Assistant must write into pet-memory.md"
+  );
+  assert.ok(
+    !engine.getMemory().includes("Ascend 910C"),
+    "[[REMEMBER]] in Personal Assistant must NEVER pollute WeChat memory.md"
+  );
+  assert.ok(
+    res1.replyMessage?.actions?.some((a) => a.kind === "memory" && a.label.includes("灵宠记忆")),
+    "Action badge must indicate pet memory update"
+  );
+
+  // When referenceOwnerMemory is switched ON, next turn gets read-only owner archive cleanly
+  cfg.petPersona.referenceOwnerMemory = true;
+  const res2 = await engine.sendAssistantMessage({ text: "再确认一下我的基础背景" });
+  assert.equal(res2.ok, true);
+  assert.equal(promptsSeen.length, 2);
+  assert.ok(
+    promptsSeen[1].includes("WECHAT_ONLY_SECRET_MARKER"),
+    "referenceOwnerMemory=true must include read-only owner archive on next turn (sysHash invalidated)"
+  );
 });

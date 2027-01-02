@@ -1309,7 +1309,7 @@ const PET_BOARD_HTML = `<!doctype html>
         }
         if (key.toLowerCase() === "s" && memoDetail.isOpen()) {
           event.preventDefault();
-          void memoDetail.save(true);
+          void memoDetail.saveAndClose();
           return;
         }
       }

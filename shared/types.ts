@@ -95,6 +95,28 @@ export interface CliHookInstallStatus {
   claude: { installed: boolean; configPath: string; available: boolean };
 }
 
+export type PetPersonaPresetId =
+  | "cyber-cat"
+  | "mochi-spirit"
+  | "aurora-fox"
+  | "focused-partner"
+  | "custom";
+
+export interface PetPersonaConfig {
+  /** Custom pet / personal assistant display name (empty = follow active pet character name) */
+  name?: string;
+  /** How the pet addresses the user (default "主人") */
+  userTitle?: string;
+  /** Active preset template ID */
+  preset?: PetPersonaPresetId;
+  /** Editable personality & speaking style prompt for the Pet Assistant */
+  personaPrompt?: string;
+  /** Allow read-only reference to global WeChat memory.md (default true; NEVER writes back) */
+  referenceOwnerMemory?: boolean;
+  /** Encourage pet to proactively record durable preferences into pet-memory.md via [[REMEMBER]] (default true) */
+  autoExtractMemory?: boolean;
+}
+
 export interface DesktopPetConfig {
   enabled: boolean;
   character: DesktopPetCharacterId;
@@ -845,6 +867,7 @@ export interface AgentConfig {
   uiSkin?: UiSkinId;
   customAppearance?: CustomAppearanceConfig;
   desktopPet?: DesktopPetConfig;
+  petPersona?: PetPersonaConfig;
 }
 
 export interface ActivityEvent {
@@ -1160,6 +1183,7 @@ export interface AppSnapshot {
   providers: ProviderProfile[];
   harnesses: HarnessDetection[];
   memoryText: string;
+  petMemoryText?: string;
   stickers: StickerEntry[];
   scheduledTasks?: ScheduledTask[];
   memos?: MemoNote[];
@@ -1308,6 +1332,8 @@ export interface StudioApi {
   toggleAgentRunning: (running: boolean) => Promise<AgentRuntimeState>;
   getMemory: () => Promise<string>;
   saveMemory: (content: string) => Promise<{ ok: boolean }>;
+  getPetMemory?: () => Promise<string>;
+  savePetMemory?: (content: string) => Promise<{ ok: boolean }>;
   pickChatExportFile: () => Promise<{
     ok: boolean;
     filename?: string;
@@ -1533,6 +1559,7 @@ export interface StudioApi {
   onMessageCommitted: (cb: (payload: { threadId: string; messageId: string }) => void) => () => void;
   onNavigateToThread: (cb: (threadId: string) => void) => () => void;
   onNavigateToAssistant: (cb: () => void) => () => void;
+  onOpenPetPersona?: (cb: () => void) => () => void;
   onOpenSettings: (cb: (section: string) => void) => () => void;
   onOpenSubagentDrawer: (cb: () => void) => () => void;
   onIncomingNotification: (cb: (payload: IncomingNotificationPayload) => void) => () => void;

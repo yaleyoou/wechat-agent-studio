@@ -1798,6 +1798,7 @@ export class DesktopPetManager {
   private readonly onFocusTimerChanged?: (snap: DesktopPetFocusTimerSnapshot) => void;
   private readonly onOpenMain: () => void;
   private readonly onOpenAssistant?: () => void;
+  private readonly onOpenPetPersona?: () => void;
   private readonly onOpenBoard?: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => void;
   private readonly onOpenSettings?: (section: string) => void;
   private readonly getPetBoardPinned?: () => boolean;
@@ -1950,6 +1951,7 @@ export class DesktopPetManager {
     onFocusTimerChanged?: (snap: DesktopPetFocusTimerSnapshot) => void;
     onOpenMain: () => void;
     onOpenAssistant?: () => void;
+    onOpenPetPersona?: () => void;
     onOpenBoard?: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => void;
     onOpenSettings?: (section: string) => void;
     getPetBoardPinned?: () => boolean;
@@ -1973,6 +1975,7 @@ export class DesktopPetManager {
     this.onFocusTimerChanged = opts.onFocusTimerChanged;
     this.onOpenMain = opts.onOpenMain;
     this.onOpenAssistant = opts.onOpenAssistant;
+    this.onOpenPetPersona = opts.onOpenPetPersona;
     this.onOpenBoard = opts.onOpenBoard;
     this.onOpenSettings = opts.onOpenSettings;
     this.getPetBoardPinned = opts.getPetBoardPinned;
@@ -2621,6 +2624,10 @@ export class DesktopPetManager {
       {
         label: "返回主工作台",
         click: () => (this.onOpenAssistant ? this.onOpenAssistant() : this.onOpenMain()),
+      },
+      {
+        label: "灵宠人设与记忆…",
+        click: () => (this.onOpenPetPersona ? this.onOpenPetPersona() : openPetSettings()),
       },
       ...(subagentCount > 0
         ? [

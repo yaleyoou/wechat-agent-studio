@@ -79,6 +79,7 @@ interface AssistantPanelProps {
   petBoardState?: PetBoardState;
   onUpdateAgentConfig: (patch: Partial<AgentConfig>) => Promise<boolean | void>;
   onOpenSubagentDrawer: (threadId?: string) => void;
+  onOpenPetPersona?: () => void;
   onOpenPetBoard: (opts?: { tab?: PetBoardTab; pinned?: boolean; toggle?: boolean }) => Promise<void>;
   onStartPetTimer: (minutes: number, label?: string) => Promise<void>;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
@@ -891,6 +892,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   petBoardState,
   onUpdateAgentConfig,
   onOpenSubagentDrawer,
+  onOpenPetPersona,
   onOpenPetBoard,
   onStartPetTimer,
   onNotify,
@@ -1028,6 +1030,43 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const [ovModel, setOvModel] = useState("");
   const [ovEffort, setOvEffort] = useState<"" | "low" | "medium" | "high" | "xhigh">("");
   const [savingOv, setSavingOv] = useState(false);
+  const [petAvatarUrl, setPetAvatarUrl] = useState<string | null>(null);
+
+  const activePetIdentity = useMemo(() => {
+    const charId = agentConfig.desktopPet?.character || "cyber-cat";
+    const customPet = (agentConfig.desktopPet?.customPets || []).find((p) => p.id === charId);
+    const defaultName =
+      customPet?.name ||
+      (charId === "mochi-spirit" ? "糯米团子" : charId === "aurora-fox" ? "极光小狐" : "赛博黑猫");
+    const emoji =
+      charId === "mochi-spirit" ? "🍡" : charId === "aurora-fox" ? "🦊" : "🐱";
+    return {
+      name: (agentConfig.petPersona?.name || "").trim() || defaultName,
+      species: defaultName,
+      emoji,
+      idleImageFile: customPet?.idleImageFile || null,
+    };
+  }, [agentConfig.desktopPet, agentConfig.petPersona?.name]);
+
+  useEffect(() => {
+    let alive = true;
+    const file = activePetIdentity.idleImageFile;
+    if (!file || !window.studio?.getCustomAssetDataUrl) {
+      setPetAvatarUrl(null);
+      return;
+    }
+    void window.studio
+      .getCustomAssetDataUrl(file)
+      .then((res) => {
+        if (alive) setPetAvatarUrl(res?.ok && res.dataUrl ? res.dataUrl : null);
+      })
+      .catch(() => {
+        if (alive) setPetAvatarUrl(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activePetIdentity.idleImageFile]);
 
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1725,14 +1764,32 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         {/* Minimal 52px Unified Header with Multi-Topic Session Switcher */}
         <header className="page-header px-5 border-b border-hairline flex items-center justify-between gap-3 titlebar-drag shrink-0">
           <div className="no-drag flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => onOpenPetPersona?.()}
+              className="w-7 h-7 rounded-full bg-surface-2 border border-hairline hover:border-strong flex items-center justify-center overflow-hidden shrink-0 transition-colors"
+              title={`${activePetIdentity.name} · 点击编辑灵宠人设与记忆`}
+            >
+              {petAvatarUrl ? (
+                <img
+                  src={petAvatarUrl}
+                  alt={activePetIdentity.name}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="text-[14px] leading-none">{activePetIdentity.emoji}</span>
+              )}
+            </button>
             <div className="relative" ref={sessionMenuRef}>
               <button
                 type="button"
                 onClick={() => setSessionMenuOpen((v) => !v)}
-                className="h-8 px-2.5 -ml-1.5 rounded-lg hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-[14.5px] font-semibold text-primary max-w-[240px] transition-colors"
+                className="h-8 px-2 rounded-lg hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-[14.5px] font-semibold text-primary max-w-[240px] transition-colors"
                 title="切换或新建专题对话"
               >
-                <span className="truncate">{activeSessionMeta.title}</span>
+                <span className="truncate">
+                  {activeSessionMeta.isHome ? activePetIdentity.name : activeSessionMeta.title}
+                </span>
                 <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" />
               </button>
 
@@ -1882,6 +1939,17 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           </div>
 
           <div className="no-drag flex items-center gap-1 shrink-0">
+            {onOpenPetPersona && (
+              <button
+                type="button"
+                onClick={() => onOpenPetPersona()}
+                className="studio-btn studio-btn-ghost h-8 px-2.5 text-[12px] text-muted hover:text-primary"
+                title="配置灵宠名字、性格人设与专属长期记忆（与微信分身独立隔离）"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-accent" />
+                <span>人设与记忆</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={runningLookAround}
@@ -1964,9 +2032,29 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         <div className="flex-1 overflow-y-auto px-6 py-6">
           {displayedMessages.length === 0 && !isBusy ? (
             <div className="max-w-[660px] mx-auto h-full flex flex-col items-center justify-center gap-5 pb-10">
-              <h3 className="text-[20px] font-medium tracking-[-0.02em] text-primary text-center">
-                {activeSessionMeta.isHome ? "今天想处理什么？" : `专题 · ${activeSessionMeta.title}`}
-              </h3>
+              <div className="flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenPetPersona?.()}
+                  className="w-12 h-12 rounded-2xl bg-surface-2 border border-hairline hover:border-strong flex items-center justify-center overflow-hidden transition-all"
+                  title="点击设置灵宠人设与记忆"
+                >
+                  {petAvatarUrl ? (
+                    <img
+                      src={petAvatarUrl}
+                      alt={activePetIdentity.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="text-[24px] leading-none">{activePetIdentity.emoji}</span>
+                  )}
+                </button>
+                <h3 className="text-[20px] font-medium tracking-[-0.02em] text-primary text-center">
+                  {activeSessionMeta.isHome
+                    ? `${activePetIdentity.name}在线，今天想处理什么？`
+                    : `专题 · ${activeSessionMeta.title}`}
+                </h3>
+              </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {QUICK_STARTER_CHIPS.map((chip) => (
                   <button
