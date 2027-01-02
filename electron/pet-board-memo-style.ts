@@ -263,6 +263,117 @@ export const memoStyle = `
   }
   #memoList .done .memo-copy { color: var(--muted); text-decoration: line-through; }
 
+  /* Satisfying particle-shatter completion choreography */
+  #memoShatterCanvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 95;
+  }
+  @keyframes memoCheckPop {
+    0% { transform: scale(0.85); }
+    45% { transform: scale(1.26); }
+    75% { transform: scale(0.95); }
+    100% { transform: scale(1); }
+  }
+  @keyframes memoRingBurst {
+    0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.72); }
+    100% { box-shadow: 0 0 0 11px rgba(52, 211, 153, 0); }
+  }
+  @keyframes memoStrikeSweep {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+  }
+  @keyframes memoReenter {
+    from { opacity: 0; transform: translateY(4px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  #memoList .memo-row.shattering {
+    pointer-events: none;
+    overflow: hidden;
+    background: transparent !important;
+  }
+  #memoList .memo-row.shattering .memo-actions { display: none !important; }
+  #memoList .memo-row.shattering .check {
+    color: #34d399;
+  }
+  #memoList .memo-row.shattering .check::before {
+    background: #34d399;
+    box-shadow: inset 0 0 0 1.6px #34d399;
+    animation: memoCheckPop 220ms cubic-bezier(0.22, 1.3, 0.36, 1) forwards, memoRingBurst 360ms ease-out forwards;
+  }
+  #memoList .memo-row.shattering .check::after {
+    content: "";
+    position: absolute;
+    left: calc(8.5px * var(--memo-scale));
+    top: calc(7.5px * var(--memo-scale));
+    width: calc(4px * var(--memo-scale));
+    height: calc(7.5px * var(--memo-scale));
+    border: solid #0f172a;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+    animation: memoCheckPop 220ms cubic-bezier(0.22, 1.3, 0.36, 1) forwards;
+  }
+  #memoList .memo-row.shattering .memo-copy {
+    position: relative;
+  }
+  #memoList .memo-row.shattering .memo-title {
+    position: relative;
+    opacity: 0.72;
+  }
+  #memoList .memo-row.shattering .memo-title::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 52%;
+    height: 1.5px;
+    border-radius: 99px;
+    background: currentColor;
+    transform-origin: left center;
+    animation: memoStrikeSweep 130ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  #memoList .memo-row.shattering .memo-copy,
+  #memoList .memo-row.shattering .memo-trailing,
+  #memoList .memo-row.shattering .check {
+    clip-path: inset(0 0 0 0);
+    transition: clip-path 230ms cubic-bezier(0.42, 0, 0.2, 1), opacity 200ms ease, filter 200ms ease, transform 220ms ease;
+  }
+  #memoList .memo-row.shattering.dissolving .check {
+    opacity: 0;
+    transform: scale(0.65);
+    filter: blur(1px);
+  }
+  #memoList .memo-row.shattering.dissolving .memo-copy,
+  #memoList .memo-row.shattering.dissolving .memo-trailing {
+    clip-path: inset(0 0 0 100%);
+    opacity: 0;
+    filter: blur(1.2px);
+    transform: translateX(6px);
+  }
+  #memoList .memo-row.shattering.collapsing {
+    height: 0 !important;
+    min-height: 0 !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+    opacity: 0;
+    transition: height 190ms cubic-bezier(0.32, 0, 0.2, 1), opacity 150ms ease, padding 190ms ease, margin 190ms ease;
+  }
+  #memoList .memo-row.memo-reenter {
+    animation: memoReenter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #memoList .memo-row.shattering .check::before,
+    #memoList .memo-row.shattering .check::after,
+    #memoList .memo-row.shattering .memo-title::after {
+      animation: none;
+    }
+  }
+
   #memoList .memo-trailing {
     display: flex;
     align-items: center;

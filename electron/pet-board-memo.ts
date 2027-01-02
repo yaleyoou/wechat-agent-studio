@@ -585,6 +585,238 @@ export const memoScript = String.raw`
       const archive = $("btnMemoMenu");
       const rows = new Map();
       const saving = new Set();
+      const shattering = new Set();
+
+      // Lightweight 60fps canvas particle-shatter engine for completing todos
+      const shatterFx = (() => {
+        let canvas = null;
+        let ctx = null;
+        let rafId = 0;
+        let lastFrameTs = 0;
+        const particles = [];
+
+        function ensureCanvas() {
+          if (!canvas) {
+            canvas = document.createElement("canvas");
+            canvas.id = "memoShatterCanvas";
+            document.body.append(canvas);
+            ctx = canvas.getContext("2d");
+          }
+          const dpr = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
+          const w = Math.max(1, Math.floor(window.innerWidth));
+          const h = Math.max(1, Math.floor(window.innerHeight));
+          if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+            canvas.width = Math.floor(w * dpr);
+            canvas.height = Math.floor(h * dpr);
+          }
+          if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          return ctx;
+        }
+
+        function tick(ts) {
+          if (!ctx || particles.length === 0) {
+            if (ctx && canvas) {
+              ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+            }
+            rafId = 0;
+            lastFrameTs = 0;
+            return;
+          }
+          const dt = lastFrameTs ? Math.min(32, ts - lastFrameTs) / 16.667 : 1;
+          lastFrameTs = ts;
+          ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+          for (let i = particles.length - 1; i >= 0; i -= 1) {
+            const p = particles[i];
+            if (ts < p.startAt) continue;
+            const age = (ts - p.startAt) / p.life;
+            if (age >= 1) {
+              particles.splice(i, 1);
+              continue;
+            }
+            p.vx *= Math.pow(p.drag, dt);
+            p.vy = p.vy * Math.pow(p.drag, dt) + p.gravity * dt;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.rot += p.vrot * dt;
+            p.tumble += p.vtumble * dt;
+
+            const alpha = Math.max(0, 1 - Math.pow(age, 1.55)) * p.maxAlpha;
+            const scale = Math.max(0.15, 1 - age * 0.62);
+            const flipY = 0.35 + 0.65 * Math.abs(Math.cos(p.tumble));
+
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(p.x, p.y);
+            ctx.rotate(p.rot);
+            ctx.scale(scale, scale * flipY);
+            ctx.fillStyle = p.color;
+
+            if (p.shape === 0) {
+              // Crisp angular shard triangle
+              ctx.beginPath();
+              ctx.moveTo(-p.size, -p.size * 0.55);
+              ctx.lineTo(p.size * 1.1, -p.size * 0.15);
+              ctx.lineTo(-p.size * 0.25, p.size * 0.95);
+              ctx.closePath();
+              ctx.fill();
+            } else if (p.shape === 1) {
+              // Skewed diamond / crystal flake
+              ctx.beginPath();
+              ctx.moveTo(0, -p.size * 0.9);
+              ctx.lineTo(p.size * 0.85, 0);
+              ctx.lineTo(0, p.size * 0.9);
+              ctx.lineTo(-p.size * 0.7, 0.15 * p.size);
+              ctx.closePath();
+              ctx.fill();
+            } else {
+              // Tiny spark / dust speck
+              ctx.fillRect(-p.size * 0.65, -p.size * 0.45, p.size * 1.3, p.size * 0.9);
+            }
+            ctx.restore();
+          }
+
+          if (particles.length > 0) {
+            rafId = requestAnimationFrame(tick);
+          } else {
+            ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+            rafId = 0;
+            lastFrameTs = 0;
+          }
+        }
+
+        function spawnRowShatter(row, memo) {
+          if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            return;
+          }
+          const context = ensureCanvas();
+          if (!context) return;
+
+          const rowRect = row.getBoundingClientRect();
+          if (rowRect.width <= 0 || rowRect.height <= 0) return;
+          const checkEl = row.querySelector(".check");
+          const titleEl = row.querySelector(".memo-title");
+          const copyEl = row.querySelector(".memo-copy");
+          const checkRect = checkEl ? checkEl.getBoundingClientRect() : rowRect;
+          const textRect = titleEl ? titleEl.getBoundingClientRect() : (copyEl ? copyEl.getBoundingClientRect() : rowRect);
+
+          const isLight = document.body.dataset.light === "true";
+          const memoHex = MEMO_COLOR_MAP.has(memo?.color) && memo.color !== "default"
+            ? MEMO_COLOR_MAP.get(memo.color)[1]
+            : null;
+          const accent = memoHex || (memo?.pinned ? "#fbbf24" : "#34d399");
+          const palette = isLight
+            ? [accent, "#10b981", "#3f3a34", "#78716c", "#f59e0b"]
+            : [accent, "#34d399", "#6ee7b7", "#f3f0ea", "#d6d0c4"];
+
+          const now = performance.now();
+          // 1) Crisp spark burst around checkmark circle
+          const cx = checkRect.left + checkRect.width * 0.45;
+          const cy = checkRect.top + checkRect.height * 0.5;
+          for (let i = 0; i < 11; i += 1) {
+            const angle = (Math.PI * 2 * i) / 11 + (Math.random() - 0.5) * 0.42;
+            const speed = 1.15 + Math.random() * 2.1;
+            particles.push({
+              x: cx + Math.cos(angle) * 3,
+              y: cy + Math.sin(angle) * 3,
+              vx: Math.cos(angle) * speed,
+              vy: Math.sin(angle) * speed - 0.55,
+              gravity: 0.055,
+              drag: 0.96,
+              size: 1.9 + Math.random() * 2.1,
+              rot: Math.random() * Math.PI * 2,
+              vrot: (Math.random() - 0.5) * 0.24,
+              tumble: Math.random() * Math.PI,
+              vtumble: 0.12 + Math.random() * 0.16,
+              color: i % 2 === 0 ? "#34d399" : accent,
+              shape: i % 3,
+              maxAlpha: 0.95,
+              startAt: now + Math.random() * 28,
+              life: 360 + Math.random() * 190,
+            });
+          }
+
+          // 2) Left-to-right crumbling shards across the memo text span
+          const spanLeft = Math.max(rowRect.left + 20, textRect.left);
+          const spanRight = Math.min(rowRect.right - 8, Math.max(spanLeft + 76, textRect.right + 16));
+          const spanW = Math.max(40, spanRight - spanLeft);
+          const shardCount = Math.min(44, Math.max(26, Math.round(spanW / 4.8)));
+          const midY = rowRect.top + rowRect.height * 0.5;
+
+          for (let i = 0; i < shardCount; i += 1) {
+            const progress = shardCount > 1 ? i / (shardCount - 1) : 0;
+            const x = spanLeft + progress * spanW + (Math.random() - 0.5) * 8;
+            const y = midY + (Math.random() - 0.5) * (rowRect.height * 0.48);
+            const delay = 52 + progress * 120 + Math.random() * 28;
+            particles.push({
+              x,
+              y,
+              vx: 0.35 + progress * 1.1 + (Math.random() - 0.32) * 2.5,
+              vy: -(0.45 + Math.random() * 1.95),
+              gravity: 0.068 + Math.random() * 0.025,
+              drag: 0.984,
+              size: 2.0 + Math.random() * 3.1,
+              rot: Math.random() * Math.PI * 2,
+              vrot: (Math.random() - 0.5) * 0.28,
+              tumble: Math.random() * Math.PI,
+              vtumble: 0.1 + Math.random() * 0.2,
+              color: palette[Math.floor(Math.random() * palette.length)],
+              shape: Math.floor(Math.random() * 3),
+              maxAlpha: 0.92,
+              startAt: now + delay,
+              life: 390 + Math.random() * 230,
+            });
+          }
+
+          if (!rafId) {
+            rafId = requestAnimationFrame(tick);
+          }
+        }
+
+        return { spawnRowShatter };
+      })();
+
+      function resetRowShatterStyles(row) {
+        row.classList.remove("shattering", "dissolving", "collapsing");
+        row.style.height = "";
+      }
+
+      async function completeWithShatter(id, row, memo) {
+        if (shattering.has(id) || saving.has(id)) return;
+        shattering.add(id);
+        row.draggable = false;
+        const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const h = row.getBoundingClientRect().height;
+        row.style.height = h + "px";
+        row.classList.add("shattering");
+        shatterFx.spawnRowShatter(row, memo);
+
+        if (reduced) {
+          row.classList.add("dissolving", "collapsing");
+          await new Promise((r) => setTimeout(r, 170));
+        } else {
+          await new Promise((r) => setTimeout(r, 82));
+          if (row.isConnected) row.classList.add("dissolving");
+          await new Promise((r) => setTimeout(r, 165));
+          if (row.isConnected) row.classList.add("collapsing");
+          await new Promise((r) => setTimeout(r, 185));
+        }
+
+        try {
+          await changeMemo(id, () => bridge.toggleMemoDone(id, true));
+        } finally {
+          shattering.delete(id);
+          // Reconcile immediately: if repeating memo stayed pending, restore cleanly with re-enter motion
+          const latestMemos = payload?.memos || [];
+          const stillPending = latestMemos.some((m) => m.id === id && !m.done);
+          if (stillPending && row.isConnected) {
+            resetRowShatterStyles(row);
+            row.classList.add("memo-reenter");
+            setTimeout(() => row.classList.remove("memo-reenter"), 300);
+          }
+          renderMemos();
+        }
+      }
 
       const noteIconTpl = document.createElement("template");
       noteIconTpl.innerHTML =
@@ -703,10 +935,14 @@ export const memoScript = String.raw`
         if (!row) return;
         const id = row.dataset.memoId;
         const memo = rows.get(id)?.memo;
-        if (!memo || saving.has(id)) return;
+        if (!memo || saving.has(id) || shattering.has(id)) return;
         hideTip();
         if (target.matches(".check")) {
-          void changeMemo(id, (m) => bridge.toggleMemoDone(id, !m.done));
+          if (!memo.done) {
+            void completeWithShatter(id, row, memo);
+          } else {
+            void changeMemo(id, () => bridge.toggleMemoDone(id, false));
+          }
         } else if (target.matches(".delete")) {
           void changeMemo(id, () => bridge.deleteMemo(id));
         } else if (target.matches(".pin")) {
@@ -751,7 +987,7 @@ export const memoScript = String.raw`
           return;
         }
         const row = event.target.closest(".memo-row");
-        if (!row || row.classList.contains("done")) {
+        if (!row || row.classList.contains("done") || shattering.has(row.dataset.memoId)) {
           event.preventDefault();
           return;
         }
@@ -917,11 +1153,11 @@ export const memoScript = String.raw`
 
         const ids = new Set(visible.map((m) => m.id));
         for (const [id, entry] of rows) {
-          if (ids.has(id)) continue;
+          if (ids.has(id) || shattering.has(id)) continue;
           entry.node.remove();
           rows.delete(id);
         }
-        if (!visible.length) {
+        if (!visible.length && shattering.size === 0) {
           const text = archived ? "暂无已归档便签" : memos.length ? "全部已完成，点此新建便签…" : "还没有便签，点此记一条…";
           if (empty.textContent !== text) empty.textContent = text;
           if (!empty.isConnected) list.append(empty);
@@ -932,7 +1168,9 @@ export const memoScript = String.raw`
         const now = Date.now();
         visible.forEach((memo, index) => {
           const entry = rows.get(memo.id);
+          if (entry && shattering.has(memo.id)) return;
           const node = entry?.node || template.content.firstElementChild.cloneNode(true);
+          if (node.classList.contains("shattering")) resetRowShatterStyles(node);
           const day = !memo.done && memo.remindAt ? dayGroup(memo.remindAt) : "";
           const timing = day && memo.remindAt <= now ? "overdue" : day === "今天" ? "today" : "";
           if (!entry || entry.day !== day || entry.timing !== timing || fields.some((k) => entry.memo[k] !== memo[k])) {

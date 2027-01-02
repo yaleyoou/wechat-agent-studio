@@ -92,10 +92,15 @@ async function test() {
   await pet.syncConfig({ ...config.desktopPet, enabled: true, locked: true });
   doubleClick();
   await restored(3);
-  await pet.syncMemoBadge({ pendingCount: 1, overdueCount: 0 });
-  const corner = await pos('#memoCorner');
-  click(1, corner); click(2, corner);
-  await until(() => count.board > 0, 'memo badge');
+  await pet.syncMemoBadge({ pendingCount: 2, overdueCount: 1 });
+  const cornerHidden = await petWin.webContents.executeJavaScript(
+    `(() => { const el = document.getElementById('memoCorner'); return !el || el.classList.contains('hidden') || el.getBoundingClientRect().width === 0; })()`
+  );
+  assert.equal(cornerHidden, true, 'pet corner numeric memo badge must remain hidden');
+  await petWin.webContents.executeJavaScript(`document.getElementById('miniDock')?.classList.add('visible');`);
+  const dockMemoBtn = await pos('#dockMemos');
+  click(1, dockMemoBtn); click(2, dockMemoBtn);
+  await until(() => count.board > 0, 'dock memo button');
   await wait(100);
   assert.equal(count.main, 3);
   assert.equal(await assistant(), true);

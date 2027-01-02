@@ -1661,26 +1661,15 @@ const PET_HTML = `<!doctype html>
 
     window.__petSyncMemoBadge = (info) => {
       const pending = Number((info && info.pendingCount) || 0);
-      const overdue = Number((info && info.overdueCount) || 0);
       if (pending > 0) {
         dockMemoCount.textContent = String(pending > 99 ? "99+" : pending);
         dockMemoCount.style.display = "inline-block";
       } else {
         dockMemoCount.style.display = "none";
       }
-      if (overdue > 0) {
-        memoCorner.textContent = String(overdue > 9 ? "9+" : overdue);
-        memoCorner.classList.remove("hidden");
-        memoCorner.classList.add("overdue");
-        memoCorner.title = overdue + " 条到点便签提醒待处理（点击展开）";
-      } else if (pending > 0) {
-        memoCorner.textContent = String(pending > 9 ? "9+" : pending);
-        memoCorner.classList.remove("hidden");
-        memoCorner.classList.remove("overdue");
-        memoCorner.title = pending + " 条待办便签（点击展开）";
-      } else {
-        memoCorner.classList.add("hidden");
-      }
+      // Keep the mascot uncluttered: never show the persistent numeric corner badge on the pet
+      memoCorner.classList.add("hidden");
+      memoCorner.classList.remove("overdue");
     };
 
     window.__petTriggerEffect = (payload) => {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { spawnMemoShatterEffect } from "../utils/memo-shatter";
 import {
   ArrowDown,
   ArrowUp,
@@ -947,6 +948,9 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     id: string;
     position: "before" | "after";
   } | null>(null);
+  const [shatteringMemos, setShatteringMemos] = useState<
+    Record<string, "snap" | "dissolve" | "collapse">
+  >({});
 
   // Inline memo detail editor state
   const [editingMemoId, setEditingMemoId] = useState<string | null>(null);
@@ -1504,6 +1508,50 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
 
   const pendingMemos = useMemo(() => memos.filter((m) => !m.done), [memos]);
   const doneMemos = useMemo(() => memos.filter((m) => m.done), [memos]);
+
+  const handleCompleteMemoWithShatter = useCallback(
+    async (
+      memo: MemoNote,
+      colorHex: string | null,
+      buttonEl: HTMLButtonElement | null
+    ) => {
+      if (shatteringMemos[memo.id]) return;
+      const rowEl = buttonEl?.closest("[data-memo-row]") as HTMLElement | null;
+      const reduced =
+        typeof window !== "undefined" &&
+        window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      setShatteringMemos((prev) => ({ ...prev, [memo.id]: "snap" }));
+      spawnMemoShatterEffect(rowEl, buttonEl, {
+        accentHex: colorHex,
+        pinned: memo.pinned,
+      });
+
+      if (reduced) {
+        setShatteringMemos((prev) => ({ ...prev, [memo.id]: "collapse" }));
+        await new Promise((r) => setTimeout(r, 170));
+      } else {
+        await new Promise((r) => setTimeout(r, 85));
+        setShatteringMemos((prev) => ({ ...prev, [memo.id]: "dissolve" }));
+        await new Promise((r) => setTimeout(r, 165));
+        setShatteringMemos((prev) => ({ ...prev, [memo.id]: "collapse" }));
+        await new Promise((r) => setTimeout(r, 185));
+      }
+
+      try {
+        await window.studio?.toggleMemoDone?.(memo.id, true);
+      } finally {
+        setShatteringMemos((prev) => {
+          if (!(memo.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[memo.id];
+          return next;
+        });
+      }
+    },
+    [shatteringMemos]
+  );
 
   const handleDropMemo = useCallback(
     async (sourceId: string, targetId: string, position: "before" | "after") => {
@@ -3142,6 +3190,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                   }
 
                   const isDragging = draggingMemoId === m.id;
+                  const shatterStage = shatteringMemos[m.id];
+                  const isShattering = Boolean(shatterStage);
                   const dropPos =
                     memoDropTarget && memoDropTarget.id === m.id && draggingMemoId !== m.id
                       ? memoDropTarget.position
@@ -3150,8 +3200,13 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                   return (
                     <div
                       key={m.id}
-                      draggable
+                      data-memo-row={m.id}
+                      draggable={!isShattering}
                       onDragStart={(e) => {
+                        if (isShattering) {
+                          e.preventDefault();
+                          return;
+                        }
                         setDraggingMemoId(m.id);
                         e.dataTransfer.effectAllowed = "move";
                         try {
@@ -3196,6 +3251,14 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       className={`group relative px-2.5 py-2 rounded-xl hover:bg-[var(--bg-hover)] transition-colors flex items-start gap-2 cursor-grab active:cursor-grabbing ${
                         isDragging ? "opacity-40" : ""
                       } ${
+                        isShattering ? "memo-item-shattering" : ""
+                      } ${
+                        shatterStage === "dissolve" || shatterStage === "collapse"
+                          ? "memo-item-dissolving"
+                          : ""
+                      } ${
+                        shatterStage === "collapse" ? "memo-item-collapsing" : ""
+                      } ${
                         dropPos === "before"
                           ? "shadow-[inset_0_2px_0_0_var(--accent)]"
                           : dropPos === "after"
@@ -3211,18 +3274,26 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => void window.studio?.toggleMemoDone?.(m.id, true)}
-                        className={`mt-[2px] w-[17px] h-[17px] rounded-full border-[1.5px] transition-colors shrink-0 ${
-                          m.pinned
-                            ? "border-amber-500/85 hover:bg-[var(--amber-soft)]"
-                            : "border-strong hover:border-emerald-500"
+                        disabled={isShattering}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCompleteMemoWithShatter(m, colorHex, e.currentTarget);
+                        }}
+                        className={`mt-[2px] w-[17px] h-[17px] rounded-full border-[1.5px] transition-colors shrink-0 flex items-center justify-center ${
+                          isShattering
+                            ? "bg-emerald-500 border-emerald-500 text-white memo-check-pop"
+                            : m.pinned
+                              ? "border-amber-500/85 hover:bg-[var(--amber-soft)]"
+                              : "border-strong hover:border-emerald-500"
                         }`}
                         title={
                           m.repeat && m.repeat !== "none"
                             ? `完成本次（${REPEAT_LABELS[m.repeat]}）`
                             : "标记完成"
                         }
-                      />
+                      >
+                        {isShattering && <Check className="w-3 h-3 stroke-[2.7]" />}
+                      </button>
 
                       <div
                         role="button"
@@ -3242,7 +3313,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                               {m.emoji}
                             </span>
                           )}
-                          <span className="text-[13px] text-primary leading-snug break-words min-w-0">
+                          <span className={`text-[13px] leading-snug break-words min-w-0 ${isShattering ? "line-through text-muted" : "text-primary"}`}>
                             {m.title}
                           </span>
                           {colorHex && (
