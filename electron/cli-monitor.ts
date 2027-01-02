@@ -383,8 +383,15 @@ reason = ""
 if cli == "agy":
     if action == "ready":
         term_reason = str(payload.get("terminationReason") or "").strip()
+        fully_idle = payload.get("fullyIdle")
+        if fully_idle is None and "fully_idle" in payload:
+            fully_idle = payload.get("fully_idle")
         if term_reason == "USER_CANCELED":
             action = "end"
+        elif fully_idle is False:
+            # Parent turn paused to wait for active subagents / background tasks — keep star yellow!
+            action = "running"
+            reason = "background_tasks"
         else:
             reason = term_reason or "completed"
     elif action == "waiting":
@@ -620,6 +627,18 @@ if action == "post_tool":
     if prev.get("state") == "ready":
         sys.exit(0)
     state = "running"
+elif (
+    cli == "agy"
+    and action == "ready"
+    and hook_event == "turn-completion"
+    and payload.get("fullyIdle") is not True
+    and payload.get("fully_idle") is not True
+    and prev.get("state") == "running"
+    and prev.get("reason") == "background_tasks"
+    and (now_ms - int(prev.get("updatedAt") or 0)) < 5000
+):
+    # Stop already marked background_tasks (fullyIdle=false); don't let a paired turn-completion event clobber it!
+    sys.exit(0)
 else:
     state = action if action in ("running", "ready", "waiting") else "running"
 
@@ -809,6 +828,8 @@ export class CliMonitorManager {
   private readonly observedCmuxWaitingSince = new Map<string, number>();
   /** Tracks (cli:surfaceIdLower -> firstIdleAt) for debouncing transient cmux working->idle blips */
   private readonly pendingCmuxIdleSince = new Map<string, number>();
+  /** Tracks (cli:surfaceIdLower -> timestamp) when sibling/subagent sessions shared a surface (shields parent from child stop blips) */
+  private readonly recentSubagentSurfaceAt = new Map<string, number>();
   /** Tracks synthetic cmux ready/waiting sessions until focused/dismissed */
   private readonly syntheticCmuxSessions = new Map<string, InternalCliSession>();
 
@@ -1208,6 +1229,16 @@ export class CliMonitorManager {
 
           const obs = this.observedCmuxRunning.get(obsKey);
           const observedDuringThisTurn = Boolean(obs && obs.lastSeenAt >= s.updatedAt);
+          const subagentShieldUntil = (this.recentSubagentSurfaceAt.get(obsKey) || 0) + 15_000;
+          const hasSubagentActivity =
+            s.reason === "background_tasks" ||
+            now < subagentShieldUntil ||
+            Boolean(
+              surfAgent?.sessionId &&
+                s.sessionId &&
+                surfAgent.sessionId.trim().toLowerCase() !== s.sessionId.trim().toLowerCase()
+            );
+          const cmuxStillShowsRunning = Boolean(wsSidebar?.running && !wsSidebar?.waiting);
 
           // Case A: Waiting for user decision/approval in cmux (even if old process didn't fire our PermissionRequest hook!)
           if (wsSidebar?.waiting && sameCliInWsCount === 1 && snapshotIsNewerThanHook) {
@@ -1219,6 +1250,9 @@ export class CliMonitorManager {
             this.persistHookStateUpdate(s, "waiting", s.reason, now);
           } else if (
             // Case B: Unread completion notification from cmux strictly newer than our hook running start!
+            // Skip when parent is explicitly waiting on background subagents, sidebar still shows running, or a child subagent just stopped.
+            !hasSubagentActivity &&
+            !cmuxStillShowsRunning &&
             surfNotif &&
             surfNotif.createdAtMs > s.updatedAt
           ) {
@@ -1231,6 +1265,8 @@ export class CliMonitorManager {
             this.persistHookStateUpdate(s, "ready", s.reason, s.updatedAt);
           } else if (
             // Case C: cmux current explicitly shows this exact surface flipped from working -> idle after hook started!
+            !hasSubagentActivity &&
+            !cmuxStillShowsRunning &&
             surfAgent &&
             surfAgent.state === "idle" &&
             surfAgent.lastActivityMs &&
@@ -1257,6 +1293,7 @@ export class CliMonitorManager {
             }
           } else if (
             // Case D: Fresh cmux sidebar explicitly shows idle/completed with NO running bolt, AFTER hook started!
+            !hasSubagentActivity &&
             wsSidebar &&
             !wsSidebar.running &&
             (wsSidebar.idle || wsSidebar.completed) &&
@@ -1376,7 +1413,9 @@ export class CliMonitorManager {
         ? `${s.cli}:surf:${s.cmuxSurfaceId.toLowerCase()}`
         : s.tty
           ? `${s.cli}:tty:${s.tty.toLowerCase()}`
-          : null;
+          : s.cli === "agy" && s.pid
+            ? `${s.cli}:pid:${s.pid}`
+            : null;
       if (!surfaceKey) {
         standalone.push(s);
         continue;
@@ -1392,15 +1431,31 @@ export class CliMonitorManager {
         result.push(arr[0]);
         continue;
       }
+      // Multiple sessions share this exact terminal surface / TTY / PID (parent + subagents!)
+      for (const item of arr) {
+        if (item.cmuxSurfaceId) {
+          this.recentSubagentSurfaceAt.set(
+            `${item.cli}:${item.cmuxSurfaceId.trim().toLowerCase()}`,
+            now
+          );
+        }
+      }
       // Sort earliest startedAt first so parent session precedes child subagents
       arr.sort((a, b) => a.startedAt - b.startedAt);
-      const activeParentRunning = arr.find(
-        (s) => s.state === "running" && now - s.updatedAt <= CMUX_FRESH_ACTIVITY_MS
-      );
+      const activeParentRunning =
+        arr.find(
+          (s) =>
+            s.state === "running" &&
+            s.reason === "background_tasks" &&
+            now - s.updatedAt <= CMUX_FRESH_ACTIVITY_MS
+        ) ||
+        arr.find(
+          (s) => s.state === "running" && now - s.updatedAt <= CMUX_FRESH_ACTIVITY_MS
+        );
       if (activeParentRunning) {
-        // Keep parent running star; clean up completed child subagent files on the same surface
+        // Keep parent running star; clean up any completed sibling/subagent files on the same surface
         for (const other of arr) {
-          if (other.id !== activeParentRunning.id && other.state === "ready" && other.startedAt > activeParentRunning.startedAt) {
+          if (other.id !== activeParentRunning.id && other.state === "ready") {
             if (other.filePath && fs.existsSync(other.filePath)) {
               try {
                 fs.unlinkSync(other.filePath);

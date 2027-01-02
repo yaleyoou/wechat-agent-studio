@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import wolfLambIdleImg from "../assets/pets/wolf-lamb-idle.png";
 import { spawnMemoShatterEffect } from "../utils/memo-shatter";
 import {
   ArrowDown,
@@ -1053,6 +1054,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
             ? "🦊"
             : "🐱";
     return {
+      charId,
       name: (agentConfig.petPersona?.name || "").trim() || defaultName,
       species: defaultName,
       emoji,
@@ -1063,7 +1065,11 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   useEffect(() => {
     let alive = true;
     const file = activePetIdentity.idleImageFile;
-    if (!file || !window.studio?.getCustomAssetDataUrl) {
+    if (!file) {
+      setPetAvatarUrl(activePetIdentity.charId === "wolf-lamb" ? wolfLambIdleImg : null);
+      return;
+    }
+    if (!window.studio?.getCustomAssetDataUrl) {
       setPetAvatarUrl(null);
       return;
     }

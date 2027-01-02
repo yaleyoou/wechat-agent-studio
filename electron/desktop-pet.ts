@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, ipcMain, Menu, screen } from "electron";
@@ -16,6 +17,59 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PET_PRELOAD_PATH = path.resolve(__dirname, "./pet-preload.cjs");
+
+const WOLF_LAMB_POSES = ["idle", "happy", "starry", "fierce", "grin", "pout", "sleepy"] as const;
+type WolfLambPose = (typeof WOLF_LAMB_POSES)[number];
+let cachedWolfLambSprites: Record<WolfLambPose, string> | null = null;
+
+function resolveBuiltinPetDir(petId: string): string | null {
+  const candidates: string[] = [];
+  const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (typeof resPath === "string" && resPath) {
+    candidates.push(path.join(resPath, "pets", petId));
+  }
+  candidates.push(path.resolve(__dirname, "../../resources/pets", petId));
+  candidates.push(path.resolve(__dirname, "../resources/pets", petId));
+  candidates.push(path.resolve(process.cwd(), "resources/pets", petId));
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(path.join(dir, "idle.png"))) return dir;
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+function loadWolfLambSpritePack(): Record<WolfLambPose, string> | null {
+  if (cachedWolfLambSprites) return cachedWolfLambSprites;
+  const dir = resolveBuiltinPetDir("wolf-lamb");
+  if (!dir) return null;
+  const pack: Partial<Record<WolfLambPose, string>> = {};
+  for (const pose of WOLF_LAMB_POSES) {
+    const filePath = path.join(dir, `${pose}.png`);
+    try {
+      if (fs.existsSync(filePath)) {
+        pack[pose] = `data:image/png;base64,${fs.readFileSync(filePath).toString("base64")}`;
+      }
+    } catch {
+      // ignore missing individual pose
+    }
+  }
+  if (!pack.idle) return null;
+  const fallback = pack.idle;
+  const fullPack: Record<WolfLambPose, string> = {
+    idle: pack.idle,
+    happy: pack.happy || fallback,
+    starry: pack.starry || fallback,
+    fierce: pack.fierce || fallback,
+    grin: pack.grin || fallback,
+    pout: pack.pout || fallback,
+    sleepy: pack.sleepy || fallback,
+  };
+  cachedWolfLambSprites = fullPack;
+  return fullPack;
+}
 
 const SIZE_DIMS: Record<DesktopPetSize, { width: number; height: number; stagePx: number }> = {
   sm: { width: 266, height: 332, stagePx: 88 },
@@ -322,22 +376,25 @@ const PET_HTML = `<!doctype html>
     animation: happy-squish 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 1;
   }
   .state-action-tug .mascot-svg {
-    animation: wl-tug-body 1.5s ease-in-out 1;
+    animation: wl-tug-body 1.55s ease-in-out 1;
   }
   .state-action-hop .mascot-svg {
     animation: wl-double-hop 0.72s cubic-bezier(0.28, 0.84, 0.42, 1) 2;
   }
+  .state-action-starry .mascot-svg {
+    animation: wl-starry-bounce 1.65s cubic-bezier(0.22, 1, 0.36, 1) 1;
+  }
   .state-action-howl .mascot-svg {
     animation: wl-howl-body 1.75s cubic-bezier(0.22, 1, 0.36, 1) 1;
   }
-  .state-action-snack .mascot-svg {
-    animation: wl-snack-body 0.55s ease-in-out 4;
+  .state-action-grin .mascot-svg {
+    animation: wl-grin-shimmy 1.55s ease-in-out 1;
   }
-  .state-action-shy .mascot-svg {
-    animation: wl-shy-body 1.7s ease-in-out 1;
+  .state-action-pout .mascot-svg {
+    animation: wl-pout-huff 1.65s ease-in-out 1;
   }
-  .state-action-spin .mascot-svg {
-    animation: wl-spin-stretch 1.35s cubic-bezier(0.34, 1.4, 0.55, 1) 1;
+  .state-action-yawn .mascot-svg {
+    animation: wl-yawn-sway 2.1s ease-in-out 1;
   }
 
   @keyframes happy-squish {
@@ -349,176 +406,134 @@ const PET_HTML = `<!doctype html>
     0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
     20% { transform: translateY(-3px) rotate(6deg) scale(1.02, 0.98); }
     45% { transform: translateY(-1px) rotate(-4deg) scale(0.99, 1.01); }
-    70% { transform: translateY(-4px) rotate(5deg) scale(1.03, 0.97); }
+    72% { transform: translateY(-4px) rotate(5deg) scale(1.03, 0.97); }
   }
   @keyframes wl-double-hop {
     0%, 100% { transform: translateY(0) scale(1, 1); }
-    18% { transform: translateY(2px) scale(1.09, 0.9); }
+    18% { transform: translateY(3px) scale(1.09, 0.9); }
     46% { transform: translateY(-16px) scale(0.93, 1.08); }
-    78% { transform: translateY(1px) scale(1.06, 0.94); }
+    78% { transform: translateY(2px) scale(1.06, 0.94); }
+  }
+  @keyframes wl-starry-bounce {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    16% { transform: translateY(2px) scale(1.07, 0.93); }
+    38% { transform: translateY(-11px) scale(0.96, 1.06); }
+    58% { transform: translateY(-7px) rotate(-3deg) scale(1.03, 0.99); }
+    78% { transform: translateY(-9px) rotate(3deg) scale(1.02, 1.0); }
   }
   @keyframes wl-howl-body {
     0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
-    16% { transform: translateY(3px) scale(1.07, 0.92); }
-    36%, 68% { transform: translateY(-9px) rotate(-5deg) scale(1.06, 1.06); }
-    52% { transform: translateY(-11px) rotate(-7deg) scale(1.09, 1.08); }
-    86% { transform: translateY(1px) rotate(2deg) scale(1.02, 0.98); }
+    15% { transform: translateY(3px) scale(1.08, 0.91); }
+    32% { transform: translateY(-10px) rotate(-5deg) scale(1.07, 1.07); }
+    44% { transform: translateY(-11px) rotate(4deg) scale(1.09, 1.08); }
+    56% { transform: translateY(-10px) rotate(-4deg) scale(1.08, 1.07); }
+    68% { transform: translateY(-8px) rotate(3deg) scale(1.05, 1.05); }
+    86% { transform: translateY(1px) rotate(0deg) scale(1.02, 0.98); }
   }
-  @keyframes wl-snack-body {
-    0%, 100% { transform: translateY(0) scale(1, 1); }
-    50% { transform: translateY(-3px) scale(1.03, 0.97); }
-  }
-  @keyframes wl-shy-body {
+  @keyframes wl-grin-shimmy {
     0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
-    20% { transform: translateY(4px) rotate(-6deg) scale(0.96, 0.96); }
-    45% { transform: translateY(5px) rotate(6deg) scale(0.95, 0.96); }
-    70% { transform: translateY(4px) rotate(-4deg) scale(0.96, 0.97); }
+    18% { transform: translateY(-3px) rotate(-6deg) scale(1.04, 0.97); }
+    40% { transform: translateY(-4px) rotate(6deg) scale(1.04, 0.97); }
+    62% { transform: translateY(-3px) rotate(-5deg) scale(1.03, 0.98); }
+    82% { transform: translateY(-1px) rotate(3deg) scale(1.01, 0.99); }
   }
-  @keyframes wl-spin-stretch {
-    0% { transform: translateY(0) rotate(0deg) scale(1, 1); }
-    18% { transform: translateY(3px) rotate(-12deg) scale(1.08, 0.9); }
-    48% { transform: translateY(-14px) rotate(360deg) scale(0.96, 1.06); }
-    72% { transform: translateY(-4px) rotate(370deg) scale(1.05, 0.95); }
-    100% { transform: translateY(0) rotate(360deg) scale(1, 1); }
+  @keyframes wl-pout-huff {
+    0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+    18% { transform: translateY(4px) scale(1.08, 0.91); }
+    36% { transform: translateY(-5px) rotate(-4deg) scale(1.02, 1.02); }
+    56% { transform: translateY(3px) rotate(4deg) scale(1.06, 0.94); }
+    76% { transform: translateY(-2px) rotate(-2deg) scale(1.02, 0.99); }
   }
-
-  /* Wolf-Lamb articulated parts & props */
-  .wl-head-group { transform-origin: 60px 64px; transition: transform 0.25s ease; }
-  .wl-ear-l { transform-origin: 35px 30px; animation: wl-ear-idle-l 5.6s ease-in-out infinite; }
-  .wl-ear-r { transform-origin: 85px 30px; animation: wl-ear-idle-r 6.4s ease-in-out infinite; }
-  .wl-arm-l { transform-origin: 39px 77px; animation: wl-arm-l-idle 4.2s ease-in-out infinite; }
-  .wl-arm-r { transform-origin: 80px 83px; animation: wl-arm-r-idle 3.6s ease-in-out infinite; }
-  .wl-pupils { animation: wl-pupil-look 7.5s ease-in-out infinite; }
-  .wl-tug-lines, .wl-howl-waves, .wl-snack, .wl-sleep-bubble, .wl-blush-extra { opacity: 0; pointer-events: none; transition: opacity 0.18s ease; }
-  .wl-eyes-happy, .wl-eyes-fierce, .wl-eyes-shy, .wl-eyes-star, .wl-eyes-sleep { display: none; }
-  .wl-mouth-happy, .wl-mouth-howl, .wl-mouth-munch, .wl-mouth-shy { display: none; }
-
-  @keyframes wl-ear-idle-l {
-    0%, 84%, 100% { transform: rotate(0deg); }
-    88% { transform: rotate(-10deg); }
-    93% { transform: rotate(5deg); }
-  }
-  @keyframes wl-ear-idle-r {
-    0%, 76%, 100% { transform: rotate(0deg); }
-    80% { transform: rotate(9deg); }
-    85% { transform: rotate(-4deg); }
-  }
-  @keyframes wl-arm-l-idle {
-    0%, 100% { transform: rotate(0deg); }
-    50% { transform: rotate(-5deg) translateY(-1px); }
-  }
-  @keyframes wl-arm-r-idle {
-    0%, 100% { transform: rotate(0deg); }
-    50% { transform: rotate(6deg); }
-  }
-  @keyframes wl-pupil-look {
-    0%, 32%, 100% { transform: translate(0px, 0px); }
-    38%, 54% { transform: translate(2.2px, -0.6px); }
-    62%, 78% { transform: translate(-1.2px, -1.2px); }
+  @keyframes wl-yawn-sway {
+    0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+    30% { transform: translateY(2px) rotate(-4deg) scale(1.02, 0.97); }
+    65% { transform: translateY(-2px) rotate(3deg) scale(0.98, 1.03); }
   }
 
-  /* Action 1: Tug wolf hood cheek (signature pose from reference!) */
-  .state-action-tug .wl-arm-l { animation: wl-arm-tug 0.45s ease-in-out 3; }
-  .state-action-tug .wl-tug-lines { opacity: 1; animation: wl-tug-flash 0.45s ease-in-out 3; }
-  .state-action-tug .wl-ear-l { animation: wl-ear-flop 0.45s ease-in-out 3; }
-  .state-action-tug .wl-pupils { transform: translate(-1.8px, -1.8px); animation: none; }
-  @keyframes wl-arm-tug {
-    0%, 100% { transform: rotate(0deg) translate(0, 0); }
-    50% { transform: rotate(-16deg) translate(-2.5px, -3.5px); }
+  /* 3D Multi-Pose Sprite Rig for Wolf-Hood Lazy Goat (zero-flicker preloaded frame stack + floating VFX overlays) */
+  .wl-sprite-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-origin: 50% 88%;
   }
-  @keyframes wl-tug-flash {
-    0%, 100% { opacity: 0.25; transform: translateX(0); }
-    50% { opacity: 1; transform: translateX(-2px); }
+  .wl-pose-img {
+    position: absolute;
+    inset: -3%;
+    width: 106%;
+    height: 106%;
+    object-fit: contain;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+    opacity: 0;
+    transition: opacity 0.08s ease;
   }
-  @keyframes wl-ear-flop {
-    0%, 100% { transform: rotate(0deg); }
-    50% { transform: rotate(-16deg); }
+  .wl-pose-img.active {
+    opacity: 1;
   }
-
-  /* Action 2: Happy hop */
-  .state-action-hop .wl-eyes-idle,
-  .state-happy .wl-eyes-idle,
-  .state-message .wl-eyes-idle { display: none; }
-  .state-action-hop .wl-eyes-happy,
-  .state-happy .wl-eyes-happy,
-  .state-message .wl-eyes-happy { display: inline; }
-  .state-action-hop .wl-mouth-idle,
-  .state-happy .wl-mouth-idle { display: none; }
-  .state-action-hop .wl-mouth-happy,
-  .state-happy .wl-mouth-happy { display: inline; }
-  .state-action-hop .wl-arm-l,
-  .state-action-hop .wl-arm-r { animation: wl-wave-arms 0.36s ease-in-out 4; }
-  .state-action-hop .pet-tail,
-  .state-action-spin .pet-tail { animation-duration: 0.35s; }
-  @keyframes wl-wave-arms {
-    0%, 100% { transform: rotate(0deg); }
-    50% { transform: rotate(-22deg) translateY(-3px); }
+  .wl-vfx-layer {
+    position: absolute;
+    inset: -6%;
+    width: 112%;
+    height: 112%;
+    pointer-events: none;
+    overflow: visible;
   }
-
-  /* Action 3: Cute fierce wolf howl */
-  .state-action-howl .wl-eyes-idle { display: none; }
-  .state-action-howl .wl-eyes-fierce { display: inline; }
-  .state-action-howl .wl-mouth-idle { display: none; }
-  .state-action-howl .wl-mouth-howl { display: inline; }
-  .state-action-howl .wl-howl-waves { opacity: 1; animation: wl-howl-pulse 0.55s ease-out 3; transform-origin: 60px 18px; }
-  .state-action-howl .wl-ear-l { transform: rotate(10deg); animation: none; }
-  .state-action-howl .wl-ear-r { transform: rotate(-10deg); animation: none; }
-  .state-action-howl .wl-arm-l { transform: rotate(-18deg) translateY(-2px); animation: none; }
-  .state-action-howl .wl-arm-r { transform: rotate(-38deg) translateY(-5px); animation: none; }
+  .wl-vfx-howl,
+  .wl-vfx-starry,
+  .wl-vfx-tug,
+  .wl-vfx-pout,
+  .wl-vfx-sleep {
+    opacity: 0;
+    transition: opacity 0.16s ease;
+  }
+  .state-action-howl .wl-vfx-howl {
+    opacity: 1;
+    transform-origin: 60px 18px;
+    animation: wl-howl-pulse 0.55s ease-out 3;
+  }
+  .state-action-starry .wl-vfx-starry,
+  .state-working .wl-vfx-starry {
+    opacity: 1;
+    transform-origin: 60px 38px;
+    animation: wl-starry-twinkle 1.4s ease-in-out infinite;
+  }
+  .state-action-tug .wl-vfx-tug {
+    opacity: 1;
+    animation: wl-tug-flash 0.45s ease-in-out 3;
+  }
+  .state-action-pout .wl-vfx-pout {
+    opacity: 1;
+    transform-origin: 101px 16px;
+    animation: wl-pout-pop 0.52s ease-in-out 3;
+  }
+  .state-sleeping .wl-vfx-sleep,
+  .state-action-yawn .wl-vfx-sleep {
+    opacity: 0.94;
+    transform-origin: 54.5px 58.5px;
+    animation: wl-bubble-breathe 3.8s ease-in-out infinite;
+  }
   @keyframes wl-howl-pulse {
-    0% { opacity: 0.2; transform: scale(0.85); }
+    0% { opacity: 0.25; transform: scale(0.84); }
     55% { opacity: 1; transform: scale(1.12); }
     100% { opacity: 0; transform: scale(1.26); }
   }
-
-  /* Action 4: Sneaky grass-cake snack munch */
-  .state-action-snack .wl-eyes-idle { display: none; }
-  .state-action-snack .wl-eyes-happy { display: inline; }
-  .state-action-snack .wl-mouth-idle { display: none; }
-  .state-action-snack .wl-mouth-munch { display: inline; transform-origin: 60px 72px; animation: wl-munch-jaw 0.34s ease-in-out 6; }
-  .state-action-snack .wl-snack { opacity: 1; transform-origin: 83px 82px; animation: wl-snack-bob 0.45s ease-in-out 5; }
-  .state-action-snack .wl-arm-r { animation: wl-snack-arm 0.45s ease-in-out 5; }
-  .state-action-snack .wl-blush-extra { opacity: 0.55; }
-  @keyframes wl-munch-jaw {
-    0%, 100% { transform: scaleY(1); }
-    50% { transform: scaleY(0.45); }
+  @keyframes wl-starry-twinkle {
+    0%, 100% { opacity: 0.72; transform: scale(0.94) rotate(-3deg); }
+    50% { opacity: 1; transform: scale(1.08) rotate(3deg); }
   }
-  @keyframes wl-snack-bob {
-    0%, 100% { transform: translate(0, 0) rotate(-6deg) scale(1); }
-    50% { transform: translate(-6px, -6px) rotate(-14deg) scale(1.06); }
+  @keyframes wl-tug-flash {
+    0%, 100% { opacity: 0.25; transform: translateX(0); }
+    50% { opacity: 1; transform: translateX(-3px); }
   }
-  @keyframes wl-snack-arm {
-    0%, 100% { transform: rotate(-18deg); }
-    50% { transform: rotate(-36deg) translate(-2px, -3px); }
+  @keyframes wl-pout-pop {
+    0%, 100% { transform: scale(0.85) rotate(-6deg); opacity: 0.75; }
+    50% { transform: scale(1.16) rotate(4deg); opacity: 1; }
   }
-
-  /* Action 5: Shy duck into wolf hood */
-  .state-action-shy .wl-head-group { transform: translateY(4px) scale(0.98, 0.98); }
-  .state-action-shy .wl-eyes-idle { display: none; }
-  .state-action-shy .wl-eyes-shy { display: inline; }
-  .state-action-shy .wl-mouth-idle { display: none; }
-  .state-action-shy .wl-mouth-shy { display: inline; }
-  .state-action-shy .wl-blush-extra { opacity: 0.95; }
-  .state-action-shy .wl-ear-l { transform: rotate(-18deg); animation: none; }
-  .state-action-shy .wl-ear-r { transform: rotate(18deg); animation: none; }
-  .state-action-shy .wl-arm-l { transform: rotate(14deg) translateX(4px); animation: none; }
-  .state-action-shy .wl-arm-r { transform: rotate(-18deg) translateX(-3px); animation: none; }
-
-  /* Action 6: Starry-eyed playful spin stretch */
-  .state-action-spin .wl-eyes-idle { display: none; }
-  .state-action-spin .wl-eyes-star { display: inline; }
-  .state-action-spin .wl-mouth-idle { display: none; }
-  .state-action-spin .wl-mouth-happy { display: inline; }
-  .state-action-spin .wl-arm-l { transform: rotate(-22deg); animation: none; }
-  .state-action-spin .wl-arm-r { transform: rotate(-34deg); animation: none; }
-
-  /* Sleeping state for Wolf-Lamb: droopy eyes + inflating sleep bubble */
-  .state-sleeping .wl-eyes-idle { display: none; }
-  .state-sleeping .wl-eyes-sleep { display: inline; }
-  .state-sleeping .wl-sleep-bubble { opacity: 0.92; transform-origin: 62px 66px; animation: wl-bubble-breathe 4.8s ease-in-out infinite; }
   @keyframes wl-bubble-breathe {
-    0%, 100% { transform: scale(0.72); opacity: 0.78; }
-    50% { transform: scale(1.22); opacity: 0.96; }
+    0%, 100% { transform: scale(0.72); opacity: 0.76; }
+    50% { transform: scale(1.2); opacity: 0.96; }
   }
 
   @keyframes idle-breathe {
@@ -650,13 +665,19 @@ const PET_HTML = `<!doctype html>
 
   .zzz-badge {
     position: absolute;
-    top: 2px;
-    right: 2px;
-    font-size: 12px;
-    font-weight: 700;
-    color: #a5b4fc;
+    top: -4px;
+    right: -2px;
+    font-size: 12.5px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: #818cf8;
+    text-shadow: 0 1px 4px rgba(15, 23, 42, 0.55), 0 0 2px rgba(255, 255, 255, 0.65);
     opacity: 0;
     pointer-events: none;
+  }
+  body[data-light="true"] .zzz-badge {
+    color: #4f46e5;
+    text-shadow: 0 1px 3px rgba(255, 255, 255, 0.95);
   }
   .state-sleeping .zzz-badge {
     opacity: 0.9;
@@ -1402,43 +1423,50 @@ const PET_HTML = `<!doctype html>
         state: "action-tug",
         durationMs: 1750,
         particles: ["✨", "❓", "💫"],
-        wolfLine: "哎呀，狼皮帽子差点滑下来啦～",
+        wolfLine: "哎呀，狼皮帽子压到我的卷卷羊毛啦～别乱扯嘛！",
         genericLine: "歪头卖个萌！有什么需要我帮忙的吗～",
       },
       {
         state: "action-hop",
         durationMs: 1650,
         particles: ["💛", "✨", "💖"],
-        wolfLine: "摸摸头！今天也要顺顺利利呀～",
+        wolfLine: "耶！主人点我啦～今天干活一定顺顺利利！",
         genericLine: "摸摸头！今天也要顺顺利利 ✨",
+      },
+      {
+        state: "action-starry",
+        durationMs: 1850,
+        particles: ["⭐", "✨", "💫"],
+        wolfLine: "哇——主人好厉害！快夸夸懒羊羊，奖励青草蛋糕！",
+        genericLine: "眼睛亮晶晶！随时准备好协助你～",
       },
       {
         state: "action-howl",
         durationMs: 1950,
         particles: ["🐺", "💨", "⚡"],
-        wolfLine: "嗷呜——！怕不怕！其实我还是懒羊羊啦 🐑",
+        wolfLine: "嗷呜——！我可是凶猛的灰太狼…才不是懒羊羊呢！",
         genericLine: "元气满满！随时待命帮你冲锋陷阵～",
       },
       {
-        state: "action-snack",
-        durationMs: 2250,
-        particles: ["🍰", "🍀", "✨"],
-        wolfLine: "偷偷炫一口青草蛋糕，陪你继续加油！",
+        state: "action-grin",
+        durationMs: 1750,
+        particles: ["😏", "🍰", "✨"],
+        wolfLine: "嘿嘿嘿～偷偷藏了块青草蛋糕，分主人一半好不好？",
         genericLine: "补充一下能量，工作学习都要加油哦～",
       },
       {
-        state: "action-shy",
+        state: "action-pout",
         durationMs: 1850,
-        particles: ["🌸", "💕", "💗"],
-        wolfLine: "别一直戳人家嘛，狼耳朵都要红啦…",
+        particles: ["💢", "🌸", "💨"],
+        wolfLine: "哼！老是戳我干嘛，再戳我就要罢工去睡午觉啦！",
         genericLine: "别一直戳人家嘛，耳朵都要红啦～",
       },
       {
-        state: "action-spin",
-        durationMs: 1600,
-        particles: ["⭐", "💫", "✨"],
-        wolfLine: "伸个大懒腰～记得起来喝口水活动下哦！",
-        genericLine: "原地转个圈！双击我可以打开主工作台哦",
+        state: "action-yawn",
+        durationMs: 2100,
+        particles: ["💤", "🌙", "☁️"],
+        wolfLine: "哈啊——好困呀…主人忙完记得也歇五分钟哦～",
+        genericLine: "伸个大懒腰～记得起来喝口水活动下哦！",
       },
     ];
     let actionDeck = [];
@@ -1499,6 +1527,8 @@ const PET_HTML = `<!doctype html>
 
     let currentChar = "";
     let customPetState = null;
+    let wolfLambSpritePack = null;
+    let wolfLambPoseEls = null;
     let locked = false;
     let showTaskStatus = true;
     let runtime = { inFlightCount: 0, subagentCount: 0, latestStep: "", sleeping: false };
@@ -1696,6 +1726,77 @@ const PET_HTML = `<!doctype html>
         : Number(focusTimer.endAt || 0) > Date.now();
     }
 
+    function resolveWolfLambPoseName() {
+      if (tempState === "action-hop" || tempState === "happy" || tempState === "reminder") return "happy";
+      if (tempState === "action-starry" || tempState === "message") return "starry";
+      if (tempState === "action-howl") return "fierce";
+      if (tempState === "action-grin") return "grin";
+      if (tempState === "action-pout") return "pout";
+      if (tempState === "action-yawn") return "sleepy";
+      if (tempState === "action-tug") return "idle";
+      if (showTaskStatus && (runtime.inFlightCount > 0 || runtime.subagentCount > 0)) return "starry";
+      if (runtime.sleeping) return "sleepy";
+      return "idle";
+    }
+
+    function mountWolfLambStage(pack) {
+      svgMount.innerHTML = "";
+      const stage = document.createElement("div");
+      stage.className = "mascot-svg wl-sprite-stage";
+      const poseEls = {};
+      const poses = ["idle", "happy", "starry", "fierce", "grin", "pout", "sleepy"];
+      for (const pose of poses) {
+        const img = document.createElement("img");
+        img.className = "wl-pose-img" + (pose === "idle" ? " active" : "");
+        img.alt = "披狼皮懒羊羊";
+        img.draggable = false;
+        img.dataset.pose = pose;
+        img.src = pack[pose] || pack.idle;
+        stage.appendChild(img);
+        poseEls[pose] = img;
+      }
+      // Subtle floating comic VFX overlays synced with CSS states
+      const vfx = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      vfx.setAttribute("class", "wl-vfx-layer");
+      vfx.setAttribute("viewBox", "0 0 120 120");
+      vfx.setAttribute("fill", "none");
+      vfx.innerHTML =
+        '<defs>' +
+          '<radialGradient id="wlVfxBubble" cx="32%" cy="30%" r="70%">' +
+            '<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>' +
+            '<stop offset="48%" stop-color="#BAE6FD" stop-opacity="0.65"/>' +
+            '<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.38"/>' +
+          '</radialGradient>' +
+        '</defs>' +
+        '<g class="wl-vfx-howl">' +
+          '<path d="M22 14L14 7M26 24L16 22M98 14L106 7M94 24L104 22" stroke="#F59E0B" stroke-width="2.5" stroke-linecap="round"/>' +
+          '<path d="M40 4C49 -2 71 -2 80 4" stroke="#FBBF24" stroke-width="2.5" stroke-linecap="round"/>' +
+          '<path d="M47 -3C54 -7 66 -7 73 -3" stroke="#F59E0B" stroke-width="2.1" stroke-linecap="round"/>' +
+        '</g>' +
+        '<g class="wl-vfx-starry">' +
+          '<path d="M12 18L14.2 23.2L19.5 25.4L14.2 27.6L12 32.8L9.8 27.6L4.5 25.4L9.8 23.2Z" fill="#FDE047" stroke="#D97706" stroke-width="1"/>' +
+          '<path d="M107 14L108.8 18.2L113 20L108.8 21.8L107 26L105.2 21.8L101 20L105.2 18.2Z" fill="#FEF08A" stroke="#D97706" stroke-width="0.95"/>' +
+          '<circle cx="111" cy="36" r="2.3" fill="#FDE047" stroke="#D97706" stroke-width="0.7"/>' +
+        '</g>' +
+        '<g class="wl-vfx-tug">' +
+          '<path d="M11 54C9 49.5 9.8 45.5 12.5 43" stroke="#52525B" stroke-width="2.1" stroke-linecap="round"/>' +
+          '<path d="M6.5 56C4.6 51 5.6 46.2 8.4 43.2" stroke="#71717A" stroke-width="1.7" stroke-linecap="round" opacity="0.82"/>' +
+        '</g>' +
+        '<g class="wl-vfx-pout">' +
+          '<path d="M97.2 11.2Q99.4 14.2 95.8 14.8" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>' +
+          '<path d="M104.8 11.2Q102.6 14.2 106.2 14.8" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>' +
+          '<path d="M97.2 20.8Q99.4 17.8 95.8 17.2" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>' +
+          '<path d="M104.8 20.8Q102.6 17.8 106.2 17.2" stroke="#F43F5E" stroke-width="2.2" stroke-linecap="round"/>' +
+        '</g>' +
+        '<g class="wl-vfx-sleep">' +
+          '<circle cx="59.2" cy="61.2" r="5.3" fill="url(#wlVfxBubble)" stroke="#38BDF8" stroke-width="1.25"/>' +
+          '<ellipse cx="57.5" cy="59.4" rx="1.8" ry="0.95" fill="#FFFFFF" opacity="0.94" transform="rotate(-24 57.5 59.4)"/>' +
+        '</g>';
+      stage.appendChild(vfx);
+      svgMount.appendChild(stage);
+      wolfLambPoseEls = poseEls;
+    }
+
     function applyVisualState() {
       canvas.classList.remove(
         "state-sleeping",
@@ -1705,10 +1806,11 @@ const PET_HTML = `<!doctype html>
         "state-happy",
         "state-action-tug",
         "state-action-hop",
+        "state-action-starry",
         "state-action-howl",
-        "state-action-snack",
-        "state-action-shy",
-        "state-action-spin"
+        "state-action-grin",
+        "state-action-pout",
+        "state-action-yawn"
       );
       if (tempState) {
         canvas.classList.add("state-" + tempState);
@@ -1716,6 +1818,14 @@ const PET_HTML = `<!doctype html>
         canvas.classList.add("state-working");
       } else if (runtime.sleeping) {
         canvas.classList.add("state-sleeping");
+      }
+
+      // Instant zero-flicker 3D pose switch for built-in Wolf-Hood Lazy Goat
+      if (currentChar === "wolf-lamb" && wolfLambPoseEls) {
+        const activePose = resolveWolfLambPoseName();
+        for (const poseKey in wolfLambPoseEls) {
+          wolfLambPoseEls[poseKey].classList.toggle("active", poseKey === activePose);
+        }
       }
 
       // Sync custom image pet alternate state frames (happy / reminder / message / sleep)
@@ -1795,12 +1905,21 @@ const PET_HTML = `<!doctype html>
     function spawnHearts(symbol) {
       const list = Array.isArray(symbol) && symbol.length > 0 ? symbol : [symbol || "✨"];
       const count = Math.max(3, list.length);
+      // Place particles cleanly outside the head/face silhouette (outer upper-left, top crown, outer upper-right)
+      const slots = [
+        { left: 2 + Math.random() * 8, top: 6 + Math.random() * 14 },
+        { left: 86 + Math.random() * 9, top: 4 + Math.random() * 14 },
+        { left: 32 + Math.random() * 34, top: -10 + Math.random() * 6 },
+        { left: -2 + Math.random() * 8, top: 24 + Math.random() * 12 },
+        { left: 90 + Math.random() * 8, top: 22 + Math.random() * 12 },
+      ];
       for (let i = 0; i < count; i++) {
         const span = document.createElement("span");
         span.className = "heart-pop";
         span.textContent = list[i % list.length];
-        span.style.left = (20 + Math.random() * 58) + "%";
-        span.style.top = (12 + Math.random() * 28) + "%";
+        const slot = slots[i % slots.length];
+        span.style.left = slot.left + "%";
+        span.style.top = slot.top + "%";
         span.style.animationDelay = (i * 0.1) + "s";
         particles.appendChild(span);
         setTimeout(() => span.remove(), 1150);
@@ -1818,9 +1937,9 @@ const PET_HTML = `<!doctype html>
           !(runtime.inFlightCount > 0 || runtime.subagentCount > 0) &&
           currentChar === "wolf-lamb"
         ) {
-          const subtlePool = ["action-tug", "action-snack", "action-hop"];
+          const subtlePool = ["action-tug", "action-starry", "action-grin", "action-yawn"];
           const pick = subtlePool[Math.floor(Math.random() * subtlePool.length)];
-          setTempState(pick, 1700);
+          setTempState(pick, 1900);
         }
         scheduleIdleAutonomousPlay();
       }, waitMs);
@@ -2151,6 +2270,16 @@ const PET_HTML = `<!doctype html>
       }
     });
 
+    window.__petSetWolfLambSprites = (pack) => {
+      if (pack && pack.idle) {
+        wolfLambSpritePack = pack;
+        if (currentChar === "wolf-lamb") {
+          mountWolfLambStage(pack);
+          applyVisualState();
+        }
+      }
+    };
+
     // External API called from Electron main process
     window.__petApplyConfig = (cfg) => {
       if (cfg.customPetRender && cfg.customPetRender.idleDataUrl) {
@@ -2160,6 +2289,7 @@ const PET_HTML = `<!doctype html>
           ":" +
           (cfg.customPetRender.imageKey || cfg.customPetRender.idleDataUrl.length);
         customPetState = cfg.customPetRender;
+        wolfLambPoseEls = null;
         if (renderKey !== currentChar) {
           currentChar = renderKey;
           svgMount.innerHTML = "";
@@ -2176,7 +2306,14 @@ const PET_HTML = `<!doctype html>
           : "cyber-cat";
         if (charId !== currentChar) {
           currentChar = charId;
-          svgMount.innerHTML = CHARACTER_SVGS[charId];
+          if (charId === "wolf-lamb" && wolfLambSpritePack && wolfLambSpritePack.idle) {
+            mountWolfLambStage(wolfLambSpritePack);
+          } else {
+            wolfLambPoseEls = null;
+            svgMount.innerHTML = CHARACTER_SVGS[charId];
+          }
+        } else if (charId === "wolf-lamb" && wolfLambSpritePack && wolfLambSpritePack.idle && !wolfLambPoseEls) {
+          mountWolfLambStage(wolfLambSpritePack);
         }
       }
       document.documentElement.style.setProperty("--pet-stage", (cfg.stagePx || 106) + "px");
@@ -2308,6 +2445,7 @@ const PET_HTML = `<!doctype html>
 export class DesktopPetManager {
   private win: BrowserWindow | null = null;
   private readyPromise: Promise<boolean> | null = null;
+  private wolfLambSpritesInjectedForWin: BrowserWindow | null = null;
   private destroyed = false;
   private config: DesktopPetConfig;
   private uiSkin: UiSkinId = "obsidian";
@@ -2772,6 +2910,9 @@ export class DesktopPetManager {
         this.win = null;
         this.readyPromise = null;
       }
+      if (this.wolfLambSpritesInjectedForWin === win) {
+        this.wolfLambSpritesInjectedForWin = null;
+      }
     });
 
     this.win = win;
@@ -2836,6 +2977,26 @@ export class DesktopPetManager {
       showTaskStatus: this.config.showTaskStatus,
       isLight,
     };
+    if (
+      this.config.character === "wolf-lamb" &&
+      !customPetRender &&
+      this.wolfLambSpritesInjectedForWin !== targetWin
+    ) {
+      const spritePack = loadWolfLambSpritePack();
+      if (spritePack) {
+        this.wolfLambSpritesInjectedForWin = targetWin;
+        await targetWin.webContents
+          .executeJavaScript(
+            `window.__petSetWolfLambSprites && window.__petSetWolfLambSprites(${JSON.stringify(spritePack)});`,
+            true
+          )
+          .catch(() => {
+            if (this.wolfLambSpritesInjectedForWin === targetWin) {
+              this.wolfLambSpritesInjectedForWin = null;
+            }
+          });
+      }
+    }
     await targetWin.webContents
       .executeJavaScript(
         `window.__petApplyConfig && window.__petApplyConfig(${JSON.stringify(renderCfg)});` +

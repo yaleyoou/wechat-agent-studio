@@ -2070,3 +2070,171 @@ test("Pet Assistant Persona & Isolated Pet Memory: strict isolation from WeChat 
     "referenceOwnerMemory=true must include read-only owner archive on next turn (sysHash invalidated)"
   );
 });
+
+test("CLI Monitor Subagent Continuity: agy Stop(fullyIdle=false) keeps yellow star and shields parent from child-subagent cmux idle", async () => {
+  const baseDir = makeTempDir("cli-monitor-subagent");
+  const fakeHome = makeTempDir("cli-monitor-subagent-home");
+  const sounds = [];
+  let cmuxSnap = null;
+  let currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-MAIN" };
+
+  const mgr = new CliMonitorManager({
+    baseDir,
+    homeDir: fakeHome,
+    enabled: true,
+    soundEnabled: true,
+    isPidAliveImpl: () => true,
+    queryFocusImpl: async () => currentFocus,
+    queryHidIdleSecondsImpl: async () => 0.1,
+    queryCmuxSnapshotImpl: async () => cmuxSnap,
+    playSoundImpl: (st) => sounds.push(st),
+  });
+  mgr.installHooks();
+  const scriptPath = mgr.getScriptPath();
+
+  const runHook = (cli, action, payload, envExtra = {}) => {
+    execFileSync("/bin/sh", [scriptPath, cli, action], {
+      input: JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: fakeHome, ...envExtra },
+      encoding: "utf8",
+    });
+  };
+
+  // 1) Parent AGY starts running inside cmux surface SURF-MAIN
+  runHook(
+    "agy",
+    "running",
+    { conversationId: "parent-conv-1", hookEventName: "PreInvocation", cwd: "/tmp/workagents" },
+    { CMUX_SURFACE_ID: "SURF-MAIN", CMUX_WORKSPACE_ID: "WS-MAIN" }
+  );
+  let list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+
+  // 2) Parent spawns a subagent and pauses its turn -> AGY fires Stop with fullyIdle=false!
+  runHook(
+    "agy",
+    "ready",
+    {
+      conversationId: "parent-conv-1",
+      hookEventName: "Stop",
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: false,
+      cwd: "/tmp/workagents",
+    },
+    { CMUX_SURFACE_ID: "SURF-MAIN", CMUX_WORKSPACE_ID: "WS-MAIN" }
+  );
+  // Paired turn-completion without fullyIdle=true must NOT clobber background_tasks either!
+  runHook(
+    "agy",
+    "ready",
+    {
+      conversationId: "parent-conv-1",
+      hookEventName: "turn-completion",
+      cwd: "/tmp/workagents",
+    },
+    { CMUX_SURFACE_ID: "SURF-MAIN", CMUX_WORKSPACE_ID: "WS-MAIN" }
+  );
+
+  // Even if cmux erroneously marks SURF-MAIN idle while parent waits for subagents, yellow star must NOT disappear!
+  const tWait = Date.now() + 3000;
+  cmuxSnap = {
+    fetchedAt: tWait,
+    surfacesById: new Map([
+      [
+        "surf-main",
+        {
+          surfaceId: "SURF-MAIN",
+          workspaceId: "WS-MAIN",
+          workspaceTitle: "wechat-agent",
+          surfaceTitle: "wechat-agent",
+          agents: [{ cli: "agy", state: "idle", sessionId: "parent-conv-1", lastActivityMs: tWait }],
+        },
+      ],
+    ]),
+    sidebarByWorkspace: new Map([
+      ["ws-main", { agy: { running: false, waiting: false, completed: true, idle: true } }],
+    ]),
+    notifications: [
+      {
+        id: "notif-false-1",
+        cli: "agy",
+        surfaceId: "SURF-MAIN",
+        workspaceId: "WS-MAIN",
+        subtitle: "completed",
+        isRead: false,
+        createdAtMs: tWait,
+      },
+    ],
+  };
+
+  list = await mgr.rescan();
+  assert.equal(list.length, 1, "Star must NOT disappear while parent waits for background subagents");
+  assert.equal(list[0].state, "running", "Star must stay yellow while fullyIdle=false");
+  assert.equal(sounds.length, 0, "Must not chime while waiting on subagents");
+
+  // 3) Child subagent finishes (Stop with fullyIdle=true on same SURF-MAIN) while parent is running PreInvocation!
+  runHook(
+    "agy",
+    "running",
+    { conversationId: "parent-conv-1", hookEventName: "PreInvocation", cwd: "/tmp/workagents" },
+    { CMUX_SURFACE_ID: "SURF-MAIN", CMUX_WORKSPACE_ID: "WS-MAIN" }
+  );
+  runHook(
+    "agy",
+    "ready",
+    {
+      conversationId: "child-subagent-1",
+      hookEventName: "Stop",
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      cwd: "/tmp/workagents",
+    },
+    { CMUX_SURFACE_ID: "SURF-MAIN", CMUX_WORKSPACE_ID: "WS-MAIN" }
+  );
+  const tSubDone = Date.now() + 4000;
+  cmuxSnap = {
+    fetchedAt: tSubDone,
+    surfacesById: new Map([
+      [
+        "surf-main",
+        {
+          surfaceId: "SURF-MAIN",
+          workspaceId: "WS-MAIN",
+          workspaceTitle: "wechat-agent",
+          surfaceTitle: "wechat-agent",
+          agents: [{ cli: "agy", state: "idle", sessionId: "child-subagent-1", lastActivityMs: tSubDone }],
+        },
+      ],
+    ]),
+    sidebarByWorkspace: new Map([
+      ["ws-main", { agy: { running: true, waiting: false, completed: false, idle: false } }],
+    ]),
+    notifications: [],
+  };
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, "agy:parent-conv-1");
+  assert.equal(list[0].state, "running", "Child subagent stop must NOT flip parent star to ready");
+  assert.equal(sounds.length, 0);
+
+  // 4) Finally parent completes with fullyIdle=true -> flips cleanly to green ready star + chime!
+  runHook(
+    "agy",
+    "ready",
+    {
+      conversationId: "parent-conv-1",
+      hookEventName: "Stop",
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      cwd: "/tmp/workagents",
+    },
+    { CMUX_SURFACE_ID: "SURF-MAIN", CMUX_WORKSPACE_ID: "WS-MAIN" }
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "ready", "Parent Stop(fullyIdle=true) must flip star to green ready");
+  assert.deepEqual(sounds, ["ready"]);
+
+  mgr.stop();
+});

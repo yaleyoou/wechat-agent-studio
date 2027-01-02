@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import wolfLambIdleImg from "../assets/pets/wolf-lamb-idle.png";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -385,6 +386,7 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
             ? "🦊"
             : "🐱";
     return {
+      charId,
       species,
       emoji,
       idleImageFile: customPet?.idleImageFile || null,
@@ -394,7 +396,11 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
   useEffect(() => {
     let alive = true;
     const file = activePetMeta.idleImageFile;
-    if (!file || !window.studio?.getCustomAssetDataUrl) {
+    if (!file) {
+      setPetAvatarUrl(activePetMeta.charId === "wolf-lamb" ? wolfLambIdleImg : null);
+      return;
+    }
+    if (!window.studio?.getCustomAssetDataUrl) {
       setPetAvatarUrl(null);
       return;
     }

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import wolfLambIdleImg from "../assets/pets/wolf-lamb-idle.png";
 import {
   ArrowLeft,
   Bell,
@@ -88,7 +89,7 @@ const BUILTIN_PETS = [
     id: "wolf-lamb" as const,
     name: "披狼皮懒羊羊",
     enName: "Wolf-Hood Lamb",
-    desc: "立体毛绒狼帽 · 抓帽/嗷呜/偷吃青草蛋糕 6 种互动特效",
+    desc: "3D 毛绒狼皮 · 抓帽/大笑/星星眼/嗷呜/坏笑/哼唧/哈欠 7 态互动",
     emoji: "🐑",
   },
   {
@@ -119,86 +120,12 @@ const BUILTIN_PET_SVG: Record<
   React.ReactNode
 > = {
   "wolf-lamb": (
-    <svg viewBox="0 0 120 120" fill="none" className="w-full h-full">
-      <defs>
-        <radialGradient id="wlPrevHood" cx="38%" cy="24%" r="72%">
-          <stop offset="0%" stopColor="#9DA3AF" />
-          <stop offset="56%" stopColor="#7A808D" />
-          <stop offset="100%" stopColor="#5C626E" />
-        </radialGradient>
-        <radialGradient id="wlPrevBody" cx="42%" cy="28%" r="74%">
-          <stop offset="0%" stopColor="#8E94A0" />
-          <stop offset="65%" stopColor="#717784" />
-          <stop offset="100%" stopColor="#575D69" />
-        </radialGradient>
-        <radialGradient id="wlPrevFace" cx="44%" cy="35%" r="68%">
-          <stop offset="0%" stopColor="#FFF1E5" />
-          <stop offset="68%" stopColor="#FFE0C8" />
-          <stop offset="100%" stopColor="#F2C3A5" />
-        </radialGradient>
-        <radialGradient id="wlPrevNose" cx="36%" cy="28%" r="68%">
-          <stop offset="0%" stopColor="#825250" />
-          <stop offset="58%" stopColor="#4A2B2B" />
-          <stop offset="100%" stopColor="#2A1617" />
-        </radialGradient>
-      </defs>
-      <ellipse cx="61" cy="109" rx="28" ry="5" fill="rgba(0,0,0,0.22)" />
-      {/* Tail */}
-      <path d="M84 95C97 94 106 84 103 73C100 66 92 70 92 77C91 83 87 87 81 88Z" fill="url(#wlPrevBody)" stroke="#2E2628" strokeWidth="2.2" strokeLinejoin="round" />
-      {/* Body */}
-      <path d="M39 77C36 86 37 101 44 105C51 108 69 108 76 105C83 101 84 86 81 77Z" fill="url(#wlPrevBody)" stroke="#2E2628" strokeWidth="2.3" strokeLinejoin="round" />
-      <ellipse cx="60" cy="94" rx="14" ry="10.5" fill="#9298A4" opacity="0.55" />
-      {/* Little stubby feet */}
-      <ellipse cx="48" cy="105.5" rx="6" ry="3.8" fill="#FFE0C8" stroke="#2E2628" strokeWidth="2" />
-      <ellipse cx="72" cy="105.5" rx="6" ry="3.8" fill="#FFE0C8" stroke="#2E2628" strokeWidth="2" />
-      {/* Right cream arm */}
-      <path d="M78 82C84 85 87 92 84 96C81 99 77 96 76 91" fill="#FFE0C8" stroke="#2E2628" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-      {/* Wolf Ears */}
-      <path d="M27 42L21 15L46 25Z" fill="url(#wlPrevHood)" stroke="#2E2628" strokeWidth="2.3" strokeLinejoin="round" />
-      <path d="M28 37L25 21L40 27Z" fill="#D5D9E1" />
-      <path d="M93 42L99 15L74 25Z" fill="url(#wlPrevHood)" stroke="#2E2628" strokeWidth="2.3" strokeLinejoin="round" />
-      <path d="M92 37L95 21L80 27Z" fill="#D5D9E1" />
-      {/* Main 3D Plush Wolf Hood */}
-      <path d="M21 54C20 31 37 18 60 18C83 18 100 31 99 54C99 60 103 65 101 70C99 75 94 75 91 74C84 83 73 87 60 87C41 87 22 76 21 54Z" fill="url(#wlPrevHood)" stroke="#2E2628" strokeWidth="2.4" strokeLinejoin="round" />
-      {/* Soft top sheen */}
-      <ellipse cx="52" cy="27" rx="18" ry="6" fill="#FFFFFF" opacity="0.16" />
-      {/* Wolf hood eyes & rosy cheeks */}
-      <ellipse cx="42" cy="31.5" rx="2.7" ry="3.1" fill="#231D1F" />
-      <circle cx="41.2" cy="30.5" r="0.9" fill="#FFFFFF" opacity="0.85" />
-      <ellipse cx="78" cy="31.5" rx="2.7" ry="3.1" fill="#231D1F" />
-      <circle cx="77.2" cy="30.5" r="0.9" fill="#FFFFFF" opacity="0.85" />
-      <ellipse cx="32.5" cy="41.5" rx="6.2" ry="3.8" fill="#F495A4" opacity="0.9" />
-      <ellipse cx="87.5" cy="41.5" rx="6.2" ry="3.8" fill="#F495A4" opacity="0.9" />
-      {/* Inner fluffy white wool frame */}
-      <circle cx="60" cy="61" r="25.5" fill="#FFFFFF" stroke="#2E2628" strokeWidth="2.2" />
-      {/* Scalloped wool + cute lamb face */}
-      <path d="M43 45.5C47.5 40.5 53.5 39 60 39C66.5 39 72.5 40.5 77 45.5C75.5 48.2 76.8 51.8 79.4 53.4C77.2 56.5 77.2 61.5 79.4 64.8C76.6 67 75.6 71.2 76.8 74.5C72.5 80 66.5 83.2 60 83.2C53.5 83.2 47.5 80 43.2 74.5C44.4 71.2 43.4 67 40.6 64.8C42.8 61.5 42.8 56.5 40.6 53.4C43.2 51.8 44.5 48.2 43 45.5Z" fill="url(#wlPrevFace)" stroke="#E3B99E" strokeWidth="1.2" />
-      <path d="M42.6 46.5C39.2 48.5 39.2 53.2 41.2 55C38.4 57.5 38.4 62.5 41.2 65.2C39.2 68 40.2 72.8 43.2 74.6" stroke="#3D312E" strokeWidth="1.35" strokeLinecap="round" fill="none" />
-      <path d="M77.4 46.5C80.8 48.5 80.8 53.2 78.8 55C81.6 57.5 81.6 62.5 78.8 65.2C80.8 68 79.8 72.8 76.8 74.6" stroke="#3D312E" strokeWidth="1.35" strokeLinecap="round" fill="none" />
-      {/* Hood mouth rim overlapping forehead + wolf fangs */}
-      <path d="M46 39L49 44L52 40Z" fill="#FFFFFF" stroke="#2E2628" strokeWidth="1.3" strokeLinejoin="round" />
-      <path d="M68 40L71 44L74 39Z" fill="#FFFFFF" stroke="#2E2628" strokeWidth="1.3" strokeLinejoin="round" />
-      <path d="M45 36C49 43 56 44 60 42.5C64 44 71 43 75 36" fill="url(#wlPrevHood)" stroke="#2E2628" strokeWidth="2.1" strokeLinecap="round" />
-      {/* Glossy 3D wolf nose */}
-      <ellipse cx="60" cy="37" rx="7.2" ry="4.5" fill="url(#wlPrevNose)" stroke="#2E2628" strokeWidth="1.9" />
-      <ellipse cx="57.4" cy="35.4" rx="2.6" ry="1.2" fill="#FFFFFF" opacity="0.82" transform="rotate(-12 57.4 35.4)" />
-      {/* Cute lamb eyebrows, big round eyes, nose, blush, mouth */}
-      <path d="M47 49.5C49.5 47.2 53.2 47.2 55 49.2" stroke="#3B2E2B" strokeWidth="1.6" strokeLinecap="round" />
-      <path d="M65 49.2C66.8 47.2 70.5 47.2 73 49.5" stroke="#3B2E2B" strokeWidth="1.6" strokeLinecap="round" />
-      <circle cx="51.5" cy="57.5" r="6.3" fill="#FFFFFF" stroke="#2E2628" strokeWidth="1.7" />
-      <circle cx="53.2" cy="56.8" r="2.6" fill="#231D1F" />
-      <circle cx="52.2" cy="55.6" r="1.05" fill="#FFFFFF" />
-      <circle cx="68.5" cy="57.5" r="6.3" fill="#FFFFFF" stroke="#2E2628" strokeWidth="1.7" />
-      <circle cx="66.8" cy="56.8" r="2.6" fill="#231D1F" />
-      <circle cx="65.8" cy="55.6" r="1.05" fill="#FFFFFF" />
-      <ellipse cx="44.5" cy="65.5" rx="3.4" ry="1.7" fill="#F49BA7" opacity="0.8" />
-      <ellipse cx="75.5" cy="65.5" rx="3.4" ry="1.7" fill="#F49BA7" opacity="0.8" />
-      <ellipse cx="60" cy="65.2" rx="3.9" ry="2.5" fill="#231D1F" />
-      <ellipse cx="58.7" cy="64.3" rx="1.2" ry="0.65" fill="#FFFFFF" opacity="0.85" />
-      <path d="M57.2 73.2L60 70.2L62.8 73.2" stroke="#2E2628" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      {/* Signature lifted left arm tugging the wolf hood cheek! */}
-      <path d="M38 82C26 78 18 68 19 56C19.6 51.5 23.5 50.5 25.6 53.5C26.7 55.2 26.5 58 25.8 60.5C25.5 66 29.5 72 39 74.5" fill="#FFE0C8" stroke="#2E2628" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <img
+      src={wolfLambIdleImg}
+      alt="披狼皮懒羊羊"
+      draggable={false}
+      className="w-full h-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.28)] select-none"
+    />
   ),
   "cyber-cat": (
     <svg viewBox="0 0 110 110" fill="none" className="w-full h-full">
