@@ -951,6 +951,58 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const [shatteringMemos, setShatteringMemos] = useState<
     Record<string, "snap" | "dissolve" | "collapse">
   >({});
+  const [memoUndoToast, setMemoUndoToast] = useState<{
+    id: number;
+    label: string;
+    undo: () => Promise<void> | void;
+  } | null>(null);
+  const memoUndoTimerRef = useRef<number | null>(null);
+
+  const showMemoUndo = useCallback((label: string, undo: () => Promise<void> | void) => {
+    if (memoUndoTimerRef.current !== null) {
+      window.clearTimeout(memoUndoTimerRef.current);
+      memoUndoTimerRef.current = null;
+    }
+    const toastId = Date.now();
+    setMemoUndoToast({ id: toastId, label, undo });
+    memoUndoTimerRef.current = window.setTimeout(() => {
+      setMemoUndoToast((cur) => (cur && cur.id === toastId ? null : cur));
+      memoUndoTimerRef.current = null;
+    }, 5200);
+  }, []);
+
+  const triggerMemoUndo = useCallback(async () => {
+    if (!memoUndoToast) return;
+    const fn = memoUndoToast.undo;
+    if (memoUndoTimerRef.current !== null) {
+      window.clearTimeout(memoUndoTimerRef.current);
+      memoUndoTimerRef.current = null;
+    }
+    setMemoUndoToast(null);
+    await fn();
+  }, [memoUndoToast]);
+
+  useEffect(() => {
+    if (!memoUndoToast) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+        const tag = (document.activeElement?.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        e.preventDefault();
+        void triggerMemoUndo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [memoUndoToast, triggerMemoUndo]);
+
+  useEffect(() => {
+    return () => {
+      if (memoUndoTimerRef.current !== null) {
+        window.clearTimeout(memoUndoTimerRef.current);
+      }
+    };
+  }, []);
 
   // Inline memo detail editor state
   const [editingMemoId, setEditingMemoId] = useState<string | null>(null);
@@ -1539,8 +1591,26 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         await new Promise((r) => setTimeout(r, 185));
       }
 
+      const snapshot = { ...memo };
       try {
         await window.studio?.toggleMemoDone?.(memo.id, true);
+        const isRepeat = Boolean(snapshot.repeat && snapshot.repeat !== "none" && snapshot.remindAt);
+        showMemoUndo(
+          `${isRepeat ? "已完成本次" : "已完成"}「${snapshot.title.slice(0, 14)}」`,
+          async () => {
+            if (isRepeat) {
+              await window.studio?.upsertMemo?.({
+                id: snapshot.id,
+                title: snapshot.title,
+                done: false,
+                remindAt: snapshot.remindAt ?? null,
+                repeat: snapshot.repeat ?? "none",
+              });
+            } else {
+              await window.studio?.toggleMemoDone?.(snapshot.id, false);
+            }
+          }
+        );
       } finally {
         setShatteringMemos((prev) => {
           if (!(memo.id in prev)) return prev;
@@ -1550,7 +1620,27 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         });
       }
     },
-    [shatteringMemos]
+    [shatteringMemos, showMemoUndo]
+  );
+
+  const handleDeleteMemoWithUndo = useCallback(
+    async (memo: MemoNote) => {
+      const snapshot = { ...memo };
+      await window.studio?.deleteMemo?.(memo.id);
+      showMemoUndo(`已删除「${snapshot.title.slice(0, 14)}」`, async () => {
+        await window.studio?.upsertMemo?.({
+          title: snapshot.title,
+          content: snapshot.content || "",
+          emoji: snapshot.emoji || "",
+          pinned: Boolean(snapshot.pinned),
+          color: snapshot.color || "default",
+          remindAt: snapshot.remindAt ?? null,
+          repeat: snapshot.repeat ?? "none",
+          source: snapshot.source || "manual",
+        });
+      });
+    },
+    [showMemoUndo]
   );
 
   const handleDropMemo = useCallback(
@@ -3279,7 +3369,12 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                           e.stopPropagation();
                           void handleCompleteMemoWithShatter(m, colorHex, e.currentTarget);
                         }}
-                        className={`mt-[2px] w-[17px] h-[17px] rounded-full border-[1.5px] transition-colors shrink-0 flex items-center justify-center ${
+                        style={
+                          !isShattering && colorHex && !m.pinned
+                            ? { borderColor: colorHex }
+                            : undefined
+                        }
+                        className={`mt-[2px] w-[17px] h-[17px] rounded-full border-[1.5px] transition-all shrink-0 flex items-center justify-center hover:scale-110 active:scale-95 ${
                           isShattering
                             ? "bg-emerald-500 border-emerald-500 text-white memo-check-pop"
                             : m.pinned
@@ -3360,7 +3455,26 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                           </button>
                         )}
 
-                        <div className="hidden group-hover:inline-flex group-focus-within:inline-flex items-center gap-0.5 pl-0.5">
+                        <div className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 pl-3 pr-1 py-0.5 rounded-lg bg-[var(--bg-surface)]/95 backdrop-blur-sm shadow-sm">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReminderPopover({
+                                kind: "memo",
+                                memo: m,
+                                anchorRect: e.currentTarget.getBoundingClientRect(),
+                              });
+                            }}
+                            className={`w-6 h-6 rounded-md inline-flex items-center justify-center transition-colors ${
+                              m.remindAt
+                                ? "text-amber-tone hover:bg-[var(--bg-active)]"
+                                : "text-muted hover:text-primary hover:bg-[var(--bg-active)]"
+                            }`}
+                            title={m.remindAt ? "调整提醒" : "设置提醒"}
+                          >
+                            <Bell className="w-3 h-3" />
+                          </button>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -3395,7 +3509,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              void window.studio?.deleteMemo?.(m.id);
+                              void handleDeleteMemoWithUndo(m);
                             }}
                             className="w-6 h-6 rounded-md text-muted hover:text-rose-tone hover:bg-[var(--bg-active)] inline-flex items-center justify-center transition-colors"
                             title="删除"
@@ -3579,6 +3693,26 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           }}
           onClose={() => setColorPopover(null)}
         />
+      )}
+
+      {/* Floating 5s Undo Toast for Memo completion/deletion */}
+      {memoUndoToast && (
+        <div
+          key={memoUndoToast.id}
+          role="status"
+          aria-live="polite"
+          className="fixed right-5 bottom-5 z-[75] flex items-center gap-2.5 pl-3.5 pr-2 py-2 rounded-full border border-strong bg-surface/95 backdrop-blur-md shadow-xl text-[12px] text-primary animate-fade-up"
+        >
+          <span className="max-w-[220px] truncate">{memoUndoToast.label}</span>
+          <button
+            type="button"
+            onClick={() => void triggerMemoUndo()}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--amber-soft)] text-amber-tone font-medium hover:brightness-110 transition-all"
+          >
+            <Undo2 className="w-3 h-3" />
+            <span>撤销 ⌘Z</span>
+          </button>
+        </div>
       )}
 
       {/* Lightbox */}

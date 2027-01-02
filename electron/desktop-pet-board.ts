@@ -808,23 +808,41 @@ const PET_BOARD_HTML = `<!doctype html>
 
       <section class="pane active glass-panel" id="paneMemos">
         ${memoHeader}
+        <div class="memo-search-bar" id="memoSearchBar" hidden>
+          <svg class="memo-search-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.6"/><path d="m10.8 10.8 3 3"/>
+          </svg>
+          <input type="text" id="memoSearchInput" class="memo-search-input" placeholder="筛选便签… (Esc 关闭)" autocomplete="off" />
+          <button type="button" id="btnMemoSearchClear" class="memo-search-clear" aria-label="清除搜索">×</button>
+        </div>
+        <div class="memo-archive-bar" id="memoArchiveBar" hidden>
+          <span id="memoArchiveCount">已归档</span>
+          <button type="button" id="btnClearArchived" class="memo-archive-clear">清空已归档</button>
+        </div>
         <div class="scroll memo-list" id="memoList"></div>
-        <button type="button" class="memo-quick-add" id="btnQuickAdd">
-          <span>+ 新建便签…</span><kbd>⌘N</kbd>
-        </button>
-        <div class="memo-compose">
+        <div id="memoUndoToast" role="status" aria-live="polite" hidden>
+          <span class="undo-text" id="memoUndoText"></span>
+          <button type="button" class="undo-btn" id="btnMemoUndo">撤销 ⌘Z</button>
+          <div class="undo-progress" id="memoUndoProgress"></div>
+        </div>
+        <div class="memo-quick-box" id="memoQuickBox">
           <div class="compose-title-row">
+            <span class="compose-plus-glyph" aria-hidden="true">+</span>
             <button type="button" class="compose-emoji-btn" id="btnComposeEmoji" aria-label="选择便签图标" title="选择图标"></button>
-            <input class="memo-input" id="memoTitleInput" placeholder="写一条便签…" autocomplete="off" />
-            <button type="button" class="compose-close" id="cancelCompose" aria-label="取消新建">×</button>
+            <input class="memo-input" id="memoTitleInput" placeholder="记一条便签，回车添加…" autocomplete="off" />
+            <kbd class="compose-kbd">⌘N</kbd>
+            <button type="button" class="compose-close" id="cancelCompose" aria-label="收起编辑栏" title="收起 (Esc)">×</button>
           </div>
-          <button type="button" class="compose-smart-hint" id="composeSmartHint" hidden></button>
-          <textarea class="memo-notes-input" id="memoContentInput" rows="1" placeholder="补充详情或长正文…（Shift+Enter 换行，Enter 保存）"></textarea>
-          <div class="compose-bar">
-            <button type="button" class="compose-chip" id="btnComposeRemind">🔔 提醒</button>
-            <div class="color-dots" id="composeColors"></div>
-            <button type="button" class="compose-chip" id="btnComposePin" aria-pressed="false" title="置顶便签">↑ 置顶</button>
-            <button type="button" class="compose-submit" id="btnAddMemo">添加</button>
+          <div class="compose-extras">
+            <button type="button" class="compose-smart-hint" id="composeSmartHint" hidden></button>
+            <textarea class="memo-notes-input" id="memoContentInput" rows="1" placeholder="补充详情…（Shift+Enter 换行，Enter 添加）" hidden></textarea>
+            <div class="compose-bar">
+              <button type="button" class="compose-chip" id="btnComposeRemind">🔔 提醒</button>
+              <button type="button" class="compose-chip" id="btnComposeNotes" aria-pressed="false" title="添加详细备注">≡ 备注</button>
+              <div class="color-dots" id="composeColors"></div>
+              <button type="button" class="compose-chip" id="btnComposePin" aria-pressed="false" title="置顶便签">↑ 置顶</button>
+              <button type="button" class="compose-submit" id="btnAddMemo">添加</button>
+            </div>
           </div>
         </div>
         ${memoDetailMarkup}
@@ -1252,12 +1270,27 @@ const PET_BOARD_HTML = `<!doctype html>
 
     document.addEventListener("keydown", (event) => {
       if (event.defaultPrevented || event.isComposing) return;
+      const activeTag = (document.activeElement && document.activeElement.tagName) || "";
+      const typingInInput = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
+
       if (event.metaKey || event.ctrlKey) {
         const key = event.key;
         if (key.toLowerCase() === "n" && shell.dataset.tab === "memos") {
           event.preventDefault();
           showComposer(true);
           return;
+        }
+        if (key.toLowerCase() === "f" && shell.dataset.tab === "memos" && !memoDetail.isOpen()) {
+          event.preventDefault();
+          if (typeof memoSearch !== "undefined") memoSearch.toggle(true);
+          return;
+        }
+        if (key.toLowerCase() === "z" && !event.shiftKey && !typingInInput && shell.dataset.tab === "memos") {
+          if (typeof memoUndo !== "undefined" && memoUndo.hasPending()) {
+            event.preventDefault();
+            void memoUndo.trigger();
+            return;
+          }
         }
         if (key === "=" || key === "+") {
           event.preventDefault();
@@ -1280,6 +1313,22 @@ const PET_BOARD_HTML = `<!doctype html>
           return;
         }
       }
+
+      if (
+        !typingInInput &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        shell.dataset.tab === "memos" &&
+        !memoDetail.isOpen() &&
+        !reminderPicker.isOpen() &&
+        !emojiPicker.isOpen() &&
+        $("moreMenu").classList.contains("hidden") &&
+        typeof handleMemoListKeydown === "function"
+      ) {
+        if (handleMemoListKeydown(event)) return;
+      }
+
       if (event.key !== "Escape") return;
       if (reminderPicker.isOpen()) {
         event.preventDefault();
@@ -1287,6 +1336,9 @@ const PET_BOARD_HTML = `<!doctype html>
       } else if (emojiPicker.isOpen()) {
         event.preventDefault();
         emojiPicker.close(true);
+      } else if (typeof memoCtxMenu !== "undefined" && memoCtxMenu.isOpen()) {
+        event.preventDefault();
+        memoCtxMenu.close();
       } else if (!$("moreMenu").classList.contains("hidden")) {
         showMenu(false);
         $(shell.dataset.tab === "memos" ? "btnMemoSettings" : "btnMore").focus();
@@ -1296,6 +1348,8 @@ const PET_BOARD_HTML = `<!doctype html>
         $("cityCancel").click();
       } else if (memoDetail.isOpen()) {
         void memoDetail.close();
+      } else if (typeof memoSearch !== "undefined" && memoSearch.isOpen()) {
+        memoSearch.toggle(false);
       } else if ($("paneMemos").classList.contains("composing")) {
         showComposer(false);
       } else if (payload && !payload.state.pinned) {
