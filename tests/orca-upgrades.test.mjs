@@ -1158,6 +1158,12 @@ test("CliMonitorManager: zero-conflict hooks, internal-run skip, yellow->green c
   );
   assert.equal(claudeAfter.customSetting, true);
   assert.equal(claudeAfter.hooks.Stop.length, 2, "Existing Claude Stop hook must be preserved alongside Studio hook");
+  assert.ok(
+    claudeAfter.hooks.Interrupt?.some((group) =>
+      (group.hooks || []).some((hook) => String(hook.command || "").endsWith(" claude end")),
+    ),
+    "Claude Interrupt hook must clear an Esc/user-cancelled session without showing a green star",
+  );
 
   // 2) Internal Studio CLI calls (WAS_STUDIO_INTERNAL=1) must be ignored in fast-path
   const internalOut = execFileSync(mgr.getScriptPath(), ["codex", "running"], {
@@ -1817,6 +1823,13 @@ test("CliMonitorManager: distinct non-WeChat alert sounds, terminal-agnostic can
   );
   assert.equal((await mgr.rescan()).length, 0);
   assert.equal(sounds.length, 0);
+
+  // Claude's dedicated Interrupt event must clear an active turn immediately.
+  runHook("claude", "running", { session_id: "claude-interrupt-1", cwd: "/tmp/p3" }, { TERM_PROGRAM: "vscode" });
+  assert.equal((await mgr.rescan()).length, 1);
+  runHook("claude", "end", { session_id: "claude-interrupt-1", hookEventName: "Interrupt", cwd: "/tmp/p3" }, { TERM_PROGRAM: "vscode" });
+  assert.equal((await mgr.rescan()).length, 0, "Claude Interrupt must remove the running star immediately");
+  assert.equal(sounds.length, 0, "Claude Interrupt must not play a completion chime");
 
   // 3) cmux synthetic working -> transient idle -> working debounce eats mid-turn steering blips!
   const t0 = Date.now();

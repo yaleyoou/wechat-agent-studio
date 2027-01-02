@@ -2687,6 +2687,9 @@ end tell`;
           matcher: "permission_prompt|elicitation_dialog|idle_prompt",
         },
         { event: "Stop", action: "ready" },
+        // Claude Code emits Interrupt for an explicit Esc/user cancel. Stop can still report
+        // normal completion, so the dedicated interrupt hook must clear the yellow star first.
+        { event: "Interrupt", action: "end" },
         { event: "SessionEnd", action: "end" },
       ];
       for (const { event, action, matcher } of claudeSpec) {
