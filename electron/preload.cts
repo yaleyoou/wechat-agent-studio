@@ -76,8 +76,11 @@ const api: StudioApi = {
   ) => ipcRenderer.invoke("studio:getMessageMediaPreview", threadId, messageId, kindHint, itemId),
   getMessageFileInfo: (threadId: string, messageId: string) =>
     ipcRenderer.invoke("studio:getMessageFileInfo", threadId, messageId),
-  openMessageFile: (threadId: string, messageId: string, mode?: "open" | "reveal" | "saveAs") =>
-    ipcRenderer.invoke("studio:openMessageFile", threadId, messageId, mode),
+  openMessageFile: (
+    threadId: string,
+    messageId: string,
+    mode?: "open" | "reveal" | "saveAs" | "copyImage" | "copyFile"
+  ) => ipcRenderer.invoke("studio:openMessageFile", threadId, messageId, mode),
   openExternalUrl: (url: string) => ipcRenderer.invoke("studio:openExternalUrl", url),
   transcribeMessageVoice: (messageId: string) =>
     ipcRenderer.invoke("studio:transcribeMessageVoice", messageId),
@@ -242,6 +245,15 @@ const api: StudioApi = {
     ipcRenderer.invoke("studio:saveAssistantClipboardImage", dataUrl, filename),
   openLocalFile: (filePath: string, reveal?: boolean) =>
     ipcRenderer.invoke("studio:openLocalFile", filePath, reveal),
+  copyImage: (input: { filePath?: string | null; dataUrl?: string | null }) =>
+    ipcRenderer.invoke("studio:copyImage", input),
+  copyLocalFile: (filePath: string) =>
+    ipcRenderer.invoke("studio:copyLocalFile", filePath),
+  saveLocalFileAs: (input: {
+    filePath?: string | null;
+    dataUrl?: string | null;
+    defaultName?: string | null;
+  }) => ipcRenderer.invoke("studio:saveLocalFileAs", input),
 
   // macOS-style Memos & Reminders
   listMemos: () => ipcRenderer.invoke("studio:listMemos"),

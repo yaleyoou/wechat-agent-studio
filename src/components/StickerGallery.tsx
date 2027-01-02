@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  Copy,
+  FolderOpen,
   ImagePlus,
   Loader2,
   Pencil,
@@ -15,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type { AgentConfig, StickerEntry, WeChatChat } from "@shared/types";
+import { MediaLightbox, type LightboxMedia } from "./MediaLightbox";
 
 interface StickerGalleryProps {
   stickers: StickerEntry[];
@@ -43,6 +46,7 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [lightboxMedia, setLightboxMedia] = useState<LightboxMedia | null>(null);
   const [importing, setImporting] = useState(false);
   const [targetThreadId, setTargetThreadId] = useState("");
   const [sendingId, setSendingId] = useState<string | null>(null);
@@ -562,7 +566,14 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                         src={sticker.previewDataUrl}
                         alt={sticker.meaning}
                         loading="lazy"
-                        className="max-w-full max-h-full object-contain transition-transform duration-200 group-hover:scale-105"
+                        onClick={() =>
+                          setLightboxMedia({
+                            url: sticker.previewDataUrl!,
+                            filePath: sticker.previewPath || null,
+                            name: `${sticker.meaning || sticker.id}.png`,
+                          })
+                        }
+                        className="max-w-full max-h-full object-contain transition-transform duration-200 group-hover:scale-105 cursor-zoom-in"
                       />
                     ) : (
                       <div className="flex flex-col items-center gap-1.5 text-faint">
@@ -599,6 +610,43 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
                         )}
                         <span>{isSent ? "已发送" : "发送"}</span>
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await window.studio?.copyImage?.({
+                            filePath: sticker.previewPath || undefined,
+                            dataUrl: sticker.previewDataUrl || undefined,
+                          });
+                          if (res?.ok) onNotify("success", "已复制表情图片到剪贴板");
+                          else onNotify("error", res?.error || "复制失败");
+                        }}
+                        className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-secondary hover:text-primary"
+                        title="复制图片"
+                        aria-label="复制图片"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+
+                      {sticker.previewPath && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await window.studio?.openLocalFile?.(
+                              sticker.previewPath,
+                              true,
+                            );
+                            if (res && !res.ok) {
+                              onNotify("error", res.error || "定位文件失败");
+                            }
+                          }}
+                          className="studio-btn studio-btn-ghost w-7 h-7 p-0 text-secondary hover:text-primary"
+                          title="在访达中显示"
+                          aria-label="在访达中显示"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -808,6 +856,12 @@ export const StickerGallery: React.FC<StickerGalleryProps> = ({
           </form>
         </div>
       )}
+
+      <MediaLightbox
+        media={lightboxMedia}
+        onClose={() => setLightboxMedia(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

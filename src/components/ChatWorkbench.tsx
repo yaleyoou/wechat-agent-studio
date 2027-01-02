@@ -69,6 +69,7 @@ import type {
 import { HARNESS_LABELS } from "./Sidebar";
 import { ModelCombobox } from "./ModelCombobox";
 import { ContactAvatar, isAvatarEligible, refreshContactAvatar } from "./ContactAvatar";
+import { MediaLightbox, type LightboxMedia } from "./MediaLightbox";
 import { ContactSettingsModal } from "./ContactSettingsModal";
 import { formatLastMessagePreview } from "../utils/message-preview";
 
@@ -463,7 +464,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   // Media preview, lightbox, voice transcription
   const [mediaPreviews, setMediaPreviews] = useState<
-    Record<string, { loading?: boolean; dataUrl?: string; error?: string }>
+    Record<string, { loading?: boolean; dataUrl?: string; filePath?: string; error?: string }>
   >({});
   const [voiceTexts, setVoiceTexts] = useState<
     Record<string, { loading?: boolean; text?: string; error?: string }>
@@ -473,7 +474,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       string,
       {
         loading?: boolean;
-        busyAction?: "open" | "reveal" | "saveAs" | null;
+        busyAction?: "open" | "reveal" | "saveAs" | "copyFile" | "copyImage" | null;
         filename?: string | null;
         byteLength?: number | null;
         kind?: string | null;
@@ -482,7 +483,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       }
     >
   >({});
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<LightboxMedia | null>(null);
   const [chatHistoryModal, setChatHistoryModal] = useState<{
     threadId: string;
     messageId: string;
@@ -556,6 +557,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     quotePreview: string;
     copyText: string;
     mediaDataUrl?: string | null;
+    mediaFilePath?: string | null;
+    isMedia?: boolean;
     isFile: boolean;
     top: number;
     left: number;
@@ -793,7 +796,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         return;
       }
       if (e.key === "Escape") {
-        if (lightboxUrl) setLightboxUrl(null);
+        if (lightboxMedia) setLightboxMedia(null);
         else if (chatHistoryModal) setChatHistoryModal(null);
         else if (contactSettingsTarget) setContactSettingsTarget(null);
         else if (renameTarget) setRenameTarget(null);
@@ -817,7 +820,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   }, [
     isVisible,
     selectedThreadId,
-    lightboxUrl,
+    lightboxMedia,
     chatHistoryModal,
     contactSettingsTarget,
     renameTarget,
@@ -1220,6 +1223,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         quotePreview: string;
         copyText: string;
         mediaDataUrl?: string | null;
+        mediaFilePath?: string | null;
+        isMedia?: boolean;
         isFile: boolean;
       },
     ) => {
@@ -1230,8 +1235,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       setPauseMenu(null);
       setMoreMenu(null);
       setOverrideMenu(null);
-      const menuWidth = 186;
-      const menuHeight = 190;
+      const menuWidth = 192;
+      const menuHeight = payload.isMedia ? 300 : payload.isFile ? 240 : 160;
       const left = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
       const top = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
       setMsgContextMenu({ ...payload, top, left });
@@ -1550,7 +1555,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         if (res.ok && res.dataUrl) {
           setMediaPreviews((prev) => ({
             ...prev,
-            [key]: { loading: false, dataUrl: res.dataUrl },
+            [key]: { loading: false, dataUrl: res.dataUrl, filePath: res.filePath },
           }));
         } else {
           setMediaPreviews((prev) => ({
@@ -1778,10 +1783,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const handleFileAction = async (
     threadId: string,
     messageId: string,
-    mode: "open" | "reveal" | "saveAs",
+    mode: "open" | "reveal" | "saveAs" | "copyFile" | "copyImage",
   ) => {
     if (!window.studio?.openMessageFile) {
-      onNotify("warn", "浏览器预览模式无法打开本地文件");
+      onNotify("warn", "浏览器预览模式无法操作本地文件");
       return;
     }
     const key = `${threadId}:${messageId}`;
@@ -1812,9 +1817,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         }));
         if (mode === "saveAs" && res.filePath) {
           onNotify("success", `已保存文件到 ${res.filePath}`);
+        } else if (mode === "copyFile") {
+          onNotify("success", "已复制文件，可直接 ⌘V 粘贴到访达或微信");
+        } else if (mode === "copyImage") {
+          onNotify("success", "已复制图片到剪贴板");
         }
       } else {
-        const errMsg = res.error || "文件下载或打开失败";
+        const errMsg = res.error || "文件操作失败";
         setFileInfos((prev) => ({
           ...prev,
           [key]: { ...prev[key], busyAction: null, error: errMsg },
@@ -1827,7 +1836,71 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         ...prev,
         [key]: { ...prev[key], busyAction: null, error: errMsg },
       }));
-      onNotify("error", `打开文件失败：${errMsg}`);
+      onNotify("error", `操作文件失败：${errMsg}`);
+    }
+  };
+
+  const handleMediaQuickAction = async (
+    target: {
+      threadId: string;
+      messageId: string;
+      filePath?: string | null;
+      dataUrl?: string | null;
+      name?: string | null;
+    },
+    action: "copyImage" | "copyFile" | "reveal" | "open" | "saveAs",
+  ) => {
+    try {
+      if (action === "copyImage") {
+        if (window.studio?.copyImage && (target.filePath || target.dataUrl)) {
+          const res = await window.studio.copyImage({
+            filePath: target.filePath || undefined,
+            dataUrl: target.dataUrl || undefined,
+          });
+          if (res.ok) {
+            onNotify("success", "已复制图片到剪贴板");
+            return;
+          }
+        }
+        await handleFileAction(target.threadId, target.messageId, "copyImage");
+        return;
+      }
+      if (action === "copyFile") {
+        if (target.filePath && window.studio?.copyLocalFile) {
+          const res = await window.studio.copyLocalFile(target.filePath);
+          if (res.ok) {
+            onNotify("success", "已复制文件，可直接 ⌘V 粘贴到访达或微信");
+            return;
+          }
+        }
+        await handleFileAction(target.threadId, target.messageId, "copyFile");
+        return;
+      }
+      if (action === "reveal" || action === "open") {
+        if (target.filePath && window.studio?.openLocalFile) {
+          const res = await window.studio.openLocalFile(target.filePath, action === "reveal");
+          if (res.ok) return;
+        }
+        await handleFileAction(target.threadId, target.messageId, action);
+        return;
+      }
+      if (action === "saveAs") {
+        if (window.studio?.saveLocalFileAs && (target.filePath || target.dataUrl)) {
+          const res = await window.studio.saveLocalFileAs({
+            filePath: target.filePath || undefined,
+            dataUrl: target.dataUrl || undefined,
+            defaultName: target.name || undefined,
+          });
+          if (res.ok && res.filePath) {
+            onNotify("success", `已保存到 ${res.filePath}`);
+            return;
+          }
+          if (res.canceled) return;
+        }
+        await handleFileAction(target.threadId, target.messageId, "saveAs");
+      }
+    } catch (err) {
+      onNotify("error", `操作失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -3614,6 +3687,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                   quotePreview: quotePreviewText.slice(0, 120),
                                   copyText: (msg.body || voiceState?.text || "").trim(),
                                   mediaDataUrl: mediaPreview?.dataUrl || null,
+                                  mediaFilePath: mediaPreview?.filePath || null,
+                                  isMedia: Boolean(previewKind),
                                   isFile: fileMsg,
                                 })
                               }
@@ -3659,21 +3734,96 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                               {previewKind && (
                                 <div className="space-y-1.5">
                                   {mediaPreview?.dataUrl ? (
-                                    <img
-                                      src={mediaPreview.dataUrl}
-                                      alt={previewKind === "sticker" ? "表情包" : "图片"}
-                                      onLoad={() => {
-                                        if (isNearBottomRef.current && !skipAutoScrollRef.current) {
-                                          scrollTimelineToBottom(false);
+                                    <div className="relative inline-block group/media">
+                                      <img
+                                        src={mediaPreview.dataUrl}
+                                        alt={previewKind === "sticker" ? "表情包" : "图片"}
+                                        onLoad={() => {
+                                          if (isNearBottomRef.current && !skipAutoScrollRef.current) {
+                                            scrollTimelineToBottom(false);
+                                          }
+                                        }}
+                                        onClick={() =>
+                                          setLightboxMedia({
+                                            url: mediaPreview.dataUrl!,
+                                            filePath: mediaPreview.filePath || null,
+                                            threadId: selectedChat.id,
+                                            messageId: msg.id,
+                                            name: inlineFileName || (previewKind === "sticker" ? "sticker.png" : "wechat-image.png"),
+                                          })
                                         }
-                                      }}
-                                      onClick={() => setLightboxUrl(mediaPreview.dataUrl!)}
-                                      className={
-                                        previewKind === "sticker"
-                                          ? "max-w-[136px] max-h-[136px] rounded-xl object-contain sticker-stage p-1 cursor-zoom-in hover:brightness-95 transition"
-                                          : "max-w-[240px] max-h-[240px] rounded-xl object-cover cursor-zoom-in hover:brightness-95 transition"
-                                      }
-                                    />
+                                        className={
+                                          previewKind === "sticker"
+                                            ? "max-w-[136px] max-h-[136px] rounded-xl object-contain sticker-stage p-1 cursor-zoom-in hover:brightness-95 transition"
+                                            : "max-w-[240px] max-h-[240px] rounded-xl object-cover cursor-zoom-in hover:brightness-95 transition"
+                                        }
+                                      />
+                                      <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 p-0.5 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-white opacity-0 group-hover/media:opacity-100 transition-opacity">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleMediaQuickAction(
+                                              {
+                                                threadId: selectedChat.id,
+                                                messageId: msg.id,
+                                                filePath: mediaPreview.filePath,
+                                                dataUrl: mediaPreview.dataUrl,
+                                                name: inlineFileName,
+                                              },
+                                              "copyImage",
+                                            );
+                                          }}
+                                          className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                          title="复制图片"
+                                          aria-label="复制图片"
+                                        >
+                                          <Copy className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleMediaQuickAction(
+                                              {
+                                                threadId: selectedChat.id,
+                                                messageId: msg.id,
+                                                filePath: mediaPreview.filePath,
+                                                dataUrl: mediaPreview.dataUrl,
+                                                name: inlineFileName,
+                                              },
+                                              "reveal",
+                                            );
+                                          }}
+                                          className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                          title="在访达中显示"
+                                          aria-label="在访达中显示"
+                                        >
+                                          <FolderOpen className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleMediaQuickAction(
+                                              {
+                                                threadId: selectedChat.id,
+                                                messageId: msg.id,
+                                                filePath: mediaPreview.filePath,
+                                                dataUrl: mediaPreview.dataUrl,
+                                                name: inlineFileName,
+                                              },
+                                              "saveAs",
+                                            );
+                                          }}
+                                          className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                          title="另存为"
+                                          aria-label="另存为"
+                                        >
+                                          <Download className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
                                   ) : mediaPreview?.loading ? (
                                     <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-2 text-[12.5px] text-muted">
                                       <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
@@ -3808,11 +3958,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                     ? "正在下载并打开…"
                                     : busy === "reveal"
                                       ? "正在定位文件…"
-                                      : busy === "saveAs"
-                                        ? "正在准备另存…"
-                                        : fileState?.cachedPath
-                                          ? "已缓存 · 点击打开"
-                                          : "点击下载并打开";
+                                      : busy === "copyFile"
+                                        ? "正在复制文件…"
+                                        : busy === "saveAs"
+                                          ? "正在准备另存…"
+                                          : fileState?.cachedPath
+                                            ? "已缓存 · 点击打开"
+                                            : "点击下载并打开";
                                 return (
                                   <div className="min-w-[236px] max-w-[304px] rounded-xl bubble-inset border border-hairline overflow-hidden">
                                     <button
@@ -3855,14 +4007,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                       </div>
                                     </button>
 
-                                    <div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] border-t border-hairline text-[12px]">
+                                    <div className="grid grid-cols-4 divide-x divide-[var(--border-hairline)] border-t border-hairline text-[12px]">
                                       <button
                                         type="button"
                                         disabled={Boolean(busy)}
                                         onClick={() =>
                                           void handleFileAction(selectedChat.id, msg.id, "open")
                                         }
-                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
+                                        className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
                                       >
                                         <ExternalLink className="w-3.5 h-3.5" />
                                         <span>打开</span>
@@ -3871,9 +4023,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                         type="button"
                                         disabled={Boolean(busy)}
                                         onClick={() =>
+                                          void handleFileAction(selectedChat.id, msg.id, "copyFile")
+                                        }
+                                        className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
+                                        title="复制文件到剪贴板（可直接 ⌘V 粘贴）"
+                                      >
+                                        <Copy className="w-3.5 h-3.5" />
+                                        <span>复制</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(busy)}
+                                        onClick={() =>
                                           void handleFileAction(selectedChat.id, msg.id, "reveal")
                                         }
-                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
+                                        className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
                                         title="在访达中显示文件"
                                       >
                                         <FolderOpen className="w-3.5 h-3.5" />
@@ -3885,7 +4049,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                                         onClick={() =>
                                           void handleFileAction(selectedChat.id, msg.id, "saveAs")
                                         }
-                                        className="py-1.5 px-2 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
+                                        className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-secondary hover:text-primary bubble-inset-hover transition-colors disabled:opacity-50"
                                         title="另存为到指定位置"
                                       >
                                         <Download className="w-3.5 h-3.5" />
@@ -4252,7 +4416,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       <img
                         src={pendingPasteImage.dataUrl}
                         alt={pendingPasteImage.filename}
-                        onClick={() => setLightboxUrl(pendingPasteImage.dataUrl)}
+                        onClick={() =>
+                          setLightboxMedia({
+                            url: pendingPasteImage.dataUrl,
+                            name: pendingPasteImage.filename,
+                          })
+                        }
                         className="w-12 h-12 rounded-xl object-cover border border-hairline cursor-zoom-in shrink-0 bg-canvas"
                       />
                       <div className="min-w-0">
@@ -4833,23 +5002,156 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               <span>引用回复</span>
             </button>
 
-            {msgContextMenu.mediaDataUrl && (
-              <button
-                type="button"
-                onClick={() => {
-                  const url = msgContextMenu.mediaDataUrl!;
-                  setMsgContextMenu(null);
-                  setLightboxUrl(url);
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
-              >
-                <ImageIcon className="w-3.5 h-3.5 text-accent shrink-0" />
-                <span>查看大图</span>
-              </button>
+            {(msgContextMenu.isMedia || msgContextMenu.mediaDataUrl) && (
+              <>
+                {msgContextMenu.mediaDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = msgContextMenu;
+                      setMsgContextMenu(null);
+                      setLightboxMedia({
+                        url: target.mediaDataUrl!,
+                        filePath: target.mediaFilePath || null,
+                        threadId: target.threadId,
+                        messageId: target.msg.id,
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-accent shrink-0" />
+                    <span>查看大图</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleMediaQuickAction(
+                      {
+                        threadId: target.threadId,
+                        messageId: target.msg.id,
+                        filePath: target.mediaFilePath,
+                        dataUrl: target.mediaDataUrl,
+                      },
+                      "copyImage",
+                    );
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>复制图片</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleMediaQuickAction(
+                      {
+                        threadId: target.threadId,
+                        messageId: target.msg.id,
+                        filePath: target.mediaFilePath,
+                        dataUrl: target.mediaDataUrl,
+                      },
+                      "copyFile",
+                    );
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <FileText className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>复制文件</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleMediaQuickAction(
+                      {
+                        threadId: target.threadId,
+                        messageId: target.msg.id,
+                        filePath: target.mediaFilePath,
+                        dataUrl: target.mediaDataUrl,
+                      },
+                      "reveal",
+                    );
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>在访达中显示</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleMediaQuickAction(
+                      {
+                        threadId: target.threadId,
+                        messageId: target.msg.id,
+                        filePath: target.mediaFilePath,
+                        dataUrl: target.mediaDataUrl,
+                      },
+                      "open",
+                    );
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>用系统打开</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleMediaQuickAction(
+                      {
+                        threadId: target.threadId,
+                        messageId: target.msg.id,
+                        filePath: target.mediaFilePath,
+                        dataUrl: target.mediaDataUrl,
+                      },
+                      "saveAs",
+                    );
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <Download className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>另存为…</span>
+                </button>
+              </>
             )}
 
             {msgContextMenu.isFile && (
               <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { threadId, msg } = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleFileAction(threadId, msg.id, "open");
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>用系统打开</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { threadId, msg } = msgContextMenu;
+                    setMsgContextMenu(null);
+                    void handleFileAction(threadId, msg.id, "copyFile");
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>复制文件</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -5159,7 +5461,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       <img
                         src={imgPreview.dataUrl}
                         alt={`转发图片 #${it.id}`}
-                        onClick={() => setLightboxUrl(imgPreview.dataUrl!)}
+                        onClick={() =>
+                          setLightboxMedia({
+                            url: imgPreview.dataUrl!,
+                            filePath: imgPreview.filePath || null,
+                            name: `forwarded-${it.id}.png`,
+                          })
+                        }
                         className="max-w-full max-h-[320px] rounded-xl object-contain bg-black/5 dark:bg-white/5 cursor-zoom-in hover:brightness-95 transition"
                       />
                     ) : imgPreview?.loading ? (
@@ -5256,26 +5564,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       })()}
 
       {/* Fullscreen Media Lightbox */}
-      {lightboxUrl && (
-        <div
-          className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-sm flex items-center justify-center p-6 animate-fade-up cursor-zoom-out"
-          onClick={() => setLightboxUrl(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setLightboxUrl(null)}
-            className="fixed top-5 right-5 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
-            title="关闭预览 (Esc)"
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={lightboxUrl}
-            alt="媒体大图预览"
-            className="max-w-[90vw] max-h-[88vh] object-contain rounded-xl shadow-2xl"
-          />
-        </div>
-      )}
+      <MediaLightbox
+        media={lightboxMedia}
+        onClose={() => setLightboxMedia(null)}
+        onNotify={onNotify}
+      />
 
       {/* Floating 4-State RBAC Role Menu Popover */}
       {roleMenu && (

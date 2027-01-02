@@ -39,6 +39,12 @@ import {
   resolveCliMonitorSoundFile,
   resolveSessionBundleIds,
 } from "../dist-electron/electron/cli-monitor.js";
+import {
+  copyFilePathToMacClipboard,
+  decodeDataUrl,
+  detectExtFromMagicBytes,
+  sanitizeAttachmentFilename,
+} from "../dist-electron/electron/media-actions.js";
 
 function makeTempDir(tag) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `was-orca-${tag}-`));
@@ -2878,4 +2884,45 @@ test("Owner CLI Star Awareness: injects live desktop-pet stars into Owner WeChat
   await engine.sendAssistantMessage({ text: "现在还剩几颗星？" });
   const assistantResume = promptsByThread.get("__assistant__")[1];
   assert.ok(assistantResume.includes("当前 0 颗星星"), "Personal Assistant resumed turn must reflect cleared stars");
+});
+
+test("Media Actions: magic-byte image/file extension sniffing, dataUrl decoding, filename sanitization, and safe macOS file clipboard", async () => {
+  // 1) Magic bytes detection
+  const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  const jpgBuf = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const webpBuf = Buffer.from("RIFF0000WEBP", "ascii");
+  const pdfBuf = Buffer.from("%PDF-1.7\n", "ascii");
+  assert.equal(detectExtFromMagicBytes(pngBuf), ".png");
+  assert.equal(detectExtFromMagicBytes(jpgBuf), ".jpg");
+  assert.equal(detectExtFromMagicBytes(webpBuf), ".webp");
+  assert.equal(detectExtFromMagicBytes(pdfBuf), ".pdf");
+
+  // 2) dataUrl decoding
+  const decoded = decodeDataUrl(`data:image/png;base64,${pngBuf.toString("base64")}`);
+  assert.equal(decoded?.mime, "image/png");
+  assert.equal(decoded?.ext, ".png");
+  assert.equal(decoded?.buffer.equals(pngBuf), true);
+  assert.equal(decodeDataUrl("not-a-data-url"), null);
+
+  // 3) Filename sanitization never saves images as .bin and strips traversal
+  assert.equal(sanitizeAttachmentFilename(null, "image/jpeg", "image"), "wechat-image.jpg");
+  assert.equal(sanitizeAttachmentFilename("raw.bin", null, "image", pngBuf), "raw.png");
+  assert.equal(sanitizeAttachmentFilename("../../secret/报告", "application/pdf", "file"), "报告.pdf");
+  assert.equal(sanitizeAttachmentFilename("photo.webp", "image/webp", "image"), "photo.webp");
+
+  // 4) Safe macOS file clipboard passes path via argv (immune to spaces/quotes/Chinese) & rejects missing files
+  const missingRes = await copyFilePathToMacClipboard("/tmp/definitely-not-existing-was-file-xyz.png");
+  assert.equal(missingRes.ok, false);
+
+  const tmpDir = makeTempDir("media-clip");
+  const trickyFile = path.join(tmpDir, '测试 "带引号" 图片.png');
+  fs.writeFileSync(trickyFile, pngBuf);
+  let capturedCall = null;
+  const okRes = await copyFilePathToMacClipboard(trickyFile, async (bin, args) => {
+    capturedCall = { bin, args };
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(capturedCall?.bin, "/usr/bin/osascript");
+  assert.equal(capturedCall?.args?.[capturedCall.args.length - 1], trickyFile);
+  assert.equal(capturedCall?.args?.[capturedCall.args.length - 2], "--");
 });

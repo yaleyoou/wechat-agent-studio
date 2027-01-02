@@ -4,6 +4,7 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  Copy,
   Crown,
   Download,
   Eye,
@@ -36,6 +37,7 @@ import type {
   ThreadRole,
 } from "@shared/types";
 import { ModelCombobox } from "./ModelCombobox";
+import { MediaLightbox, type LightboxMedia } from "./MediaLightbox";
 
 export type HarnessSubTab = "providers" | "routing" | "imagegen";
 
@@ -202,6 +204,7 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
   const [showImgApiKey, setShowImgApiKey] = useState(false);
   const [savingImg, setSavingImg] = useState(false);
   const [testingImg, setTestingImg] = useState(false);
+  const [imgTestLightbox, setImgTestLightbox] = useState<LightboxMedia | null>(null);
   const [imgTestResult, setImgTestResult] = useState<{
     ok: boolean;
     latencyMs: number;
@@ -2471,7 +2474,14 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                       <img
                         src={imgTestResult.previewDataUrl}
                         alt="生图测试预览"
-                        className="w-16 h-16 rounded-lg object-cover border border-hairline shrink-0 bg-white"
+                        onClick={() =>
+                          setImgTestLightbox({
+                            url: imgTestResult.previewDataUrl!,
+                            name: `${imgTestResult.model || "imagegen"}-test.png`,
+                          })
+                        }
+                        className="w-16 h-16 rounded-lg object-cover border border-hairline shrink-0 bg-white cursor-zoom-in hover:brightness-95 transition"
+                        title="点击查看大图 / 复制 / 另存"
                       />
                     ) : imgTestResult.ok ? (
                       <CheckCircle2 className="w-5 h-5 text-emerald-tone shrink-0" />
@@ -2491,6 +2501,42 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
                       {imgTestResult.error && (
                         <div className="text-[12px] text-secondary mt-1 break-all">
                           {imgTestResult.error}
+                        </div>
+                      )}
+                      {imgTestResult.ok && imgTestResult.previewDataUrl && (
+                        <div className="flex items-center gap-2 mt-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await window.studio?.copyImage?.({
+                                dataUrl: imgTestResult.previewDataUrl,
+                              });
+                              if (res?.ok) onNotify("success", "已复制测试图片到剪贴板");
+                              else onNotify("error", res?.error || "复制图片失败");
+                            }}
+                            className="studio-btn studio-btn-secondary h-7 px-2.5 text-[11.5px]"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>复制图片</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await window.studio?.saveLocalFileAs?.({
+                                dataUrl: imgTestResult.previewDataUrl,
+                                defaultName: `${imgTestResult.model || "imagegen"}-test.png`,
+                              });
+                              if (res?.ok && res.filePath) {
+                                onNotify("success", `已保存到 ${res.filePath}`);
+                              } else if (res && !res.canceled && res.error) {
+                                onNotify("error", res.error);
+                              }
+                            }}
+                            className="studio-btn studio-btn-secondary h-7 px-2.5 text-[11.5px]"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>另存为</span>
+                          </button>
                         </div>
                       )}
                     </div>
@@ -2982,6 +3028,12 @@ export const HarnessPanel: React.FC<HarnessPanelProps> = ({
           </form>
         </div>
       )}
+
+      <MediaLightbox
+        media={imgTestLightbox}
+        onClose={() => setImgTestLightbox(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

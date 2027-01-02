@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
+  clipboard,
   desktopCapturer,
   dialog,
   ipcMain,
@@ -56,6 +57,12 @@ import { AgentEngine } from "./agent/index.js";
 import { clampMainWindowToVisibleDisplay, createWorkbenchWindow, revealWorkbench } from "./workbench-window.js";
 import { resolvePetBoardTaskScope } from "./agent/pet-board-scope.js";
 import { createScreenCapture, permissionFailure } from "./screen-capture.js";
+import {
+  copyFilePathToMacClipboard,
+  decodeDataUrl,
+  readMagicSample,
+  sanitizeAttachmentFilename,
+} from "./media-actions.js";
 import { runDesktopWeChatScrape } from "./agent/desktop-wechat-scraper.js";
 import { CliMonitorManager } from "./cli-monitor.js";
 import {
@@ -1534,34 +1541,76 @@ function registerIpcHandlers(): void {
     }
   };
 
-  const sanitizeAttachmentFilename = (
-    rawName?: string | null,
-    contentType?: string | null,
-    kind?: string | null
-  ): string => {
-    const base = path
-      .basename(String(rawName || "").trim())
-      .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-      .trim();
-    if (base && base !== "." && base !== "..") {
-      return base;
+  const findCachedMediaPreviewFile = (
+    threadId: string,
+    messageId: string
+  ): { filePath: string; filename: string; byteLength: number } | null => {
+    try {
+      const accId = hubManager.getActiveAccountId() || "default";
+      const cacheDir = path.join(store.workspaceDir, "ui-cache", "media");
+      const key = createHash("sha256")
+        .update(`${accId}:${threadId}:${messageId}`)
+        .digest("hex")
+        .slice(0, 22);
+      for (const ext of [".png", ".jpg", ".gif", ".webp"]) {
+        const candidate = path.join(cacheDir, `${key}${ext}`);
+        if (fs.existsSync(candidate)) {
+          const st = fs.statSync(candidate);
+          if (st.isFile() && st.size > 0) {
+            return { filePath: candidate, filename: `wechat-image${ext}`, byteLength: st.size };
+          }
+        }
+      }
+      return null;
+    } catch {
+      return null;
     }
-    const ct = (contentType || "").toLowerCase();
-    const k = (kind || "").toLowerCase();
-    const ext = ct.includes("pdf")
-      ? ".pdf"
-      : ct.includes("mp4") || k.includes("video")
-        ? ".mp4"
-        : ct.includes("zip")
-          ? ".zip"
-          : ct.includes("word") || ct.includes("document")
-            ? ".docx"
-            : ct.includes("sheet") || ct.includes("excel")
-              ? ".xlsx"
-              : ct.includes("presentation") || ct.includes("powerpoint")
-                ? ".pptx"
-                : "";
-    return `wechat-file${ext || ".bin"}`;
+  };
+
+  const writeImageToClipboard = async (opts: {
+    filePath?: string | null;
+    dataUrl?: string | null;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const cleanPath = String(opts.filePath || "").trim();
+    if (cleanPath && fs.existsSync(cleanPath)) {
+      let img = nativeImage.createFromPath(cleanPath);
+      if (img.isEmpty()) {
+        // Fallback for non-standard formats (e.g. wxgf/heic/webp) via ffmpeg -> PNG
+        const tmpPng = path.join(os.tmpdir(), `was-clip-${randomUUID()}.png`);
+        try {
+          const ok = await convertToPngViaFfmpeg(cleanPath, tmpPng);
+          if (ok && fs.existsSync(tmpPng)) {
+            img = nativeImage.createFromPath(tmpPng);
+          }
+        } finally {
+          try {
+            if (fs.existsSync(tmpPng)) fs.unlinkSync(tmpPng);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (!img.isEmpty()) {
+        clipboard.writeImage(img);
+        return { ok: true };
+      }
+    }
+
+    const rawDataUrl = String(opts.dataUrl || "").trim();
+    if (rawDataUrl) {
+      let img = nativeImage.createFromDataURL(rawDataUrl);
+      if (img.isEmpty()) {
+        const decoded = decodeDataUrl(rawDataUrl);
+        if (decoded) {
+          img = nativeImage.createFromBuffer(decoded.buffer);
+        }
+      }
+      if (!img.isEmpty()) {
+        clipboard.writeImage(img);
+        return { ok: true };
+      }
+    }
+    return { ok: false, error: "图片数据无效或文件已不存在，无法复制到剪贴板" };
   };
 
   ipcMain.handle(
@@ -1621,16 +1670,17 @@ function registerIpcHandlers(): void {
       _e,
       threadId: string,
       messageId: string,
-      mode: "open" | "reveal" | "saveAs" = "open"
+      mode: "open" | "reveal" | "saveAs" | "copyImage" | "copyFile" = "open"
     ): Promise<MessageFileActionResult> => {
       try {
-        const { client, accountId } = requireClientAndAccount();
         const cacheKey = `${threadId}:${messageId}`;
         const dir = getFileCacheDir(threadId, messageId);
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
-        let localFile = findCachedAttachmentInDir(dir);
+        let localFile =
+          findCachedAttachmentInDir(dir) || findCachedMediaPreviewFile(threadId, messageId);
         if (!localFile) {
+          const { client, accountId } = requireClientAndAccount();
           const tmpTarget = path.join(dir, `.dl-${Date.now()}.downloading`);
           const dl = await client.downloadMessageMedia(
             accountId,
@@ -1646,7 +1696,8 @@ function registerIpcHandlers(): void {
           const safeName = sanitizeAttachmentFilename(
             dl.filename || knownInfo?.filename,
             dl.contentType || knownInfo?.contentType,
-            knownInfo?.kind
+            knownInfo?.kind,
+            readMagicSample(dl.filePath)
           );
           const finalPath = path.join(dir, safeName);
           try {
@@ -1671,6 +1722,28 @@ function registerIpcHandlers(): void {
             state: "available",
             cachedPath: finalPath,
           });
+        }
+
+        if (mode === "copyImage") {
+          const res = await writeImageToClipboard({ filePath: localFile.filePath });
+          if (!res.ok) return { ok: false, error: res.error || "复制图片失败" };
+          return {
+            ok: true,
+            filePath: localFile.filePath,
+            filename: localFile.filename,
+            byteLength: localFile.byteLength,
+          };
+        }
+
+        if (mode === "copyFile") {
+          const res = await copyFilePathToMacClipboard(localFile.filePath);
+          if (!res.ok) return { ok: false, error: res.error || "复制文件失败" };
+          return {
+            ok: true,
+            filePath: localFile.filePath,
+            filename: localFile.filename,
+            byteLength: localFile.byteLength,
+          };
         }
 
         if (mode === "saveAs") {
@@ -2736,7 +2809,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle("studio:openLocalFile", async (_e, filePath: string, reveal?: boolean) => {
     const clean = String(filePath || "").trim();
     if (!clean || !fs.existsSync(clean)) {
-      return { ok: false, error: "文件不存在" };
+      return { ok: false, error: "文件不存在或已被移除" };
     }
     try {
       if (reveal) {
@@ -2750,6 +2823,65 @@ function registerIpcHandlers(): void {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+
+  ipcMain.handle(
+    "studio:copyImage",
+    async (_e, input?: { filePath?: string | null; dataUrl?: string | null }) => {
+      try {
+        return await writeImageToClipboard({
+          filePath: input?.filePath,
+          dataUrl: input?.dataUrl,
+        });
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle("studio:copyLocalFile", async (_e, filePath: string) => {
+    return await copyFilePathToMacClipboard(filePath);
+  });
+
+  ipcMain.handle(
+    "studio:saveLocalFileAs",
+    async (
+      _e,
+      input?: { filePath?: string | null; dataUrl?: string | null; defaultName?: string | null }
+    ) => {
+      try {
+        const cleanPath = String(input?.filePath || "").trim();
+        const hasDiskFile = Boolean(cleanPath && fs.existsSync(cleanPath));
+        const decoded = !hasDiskFile && input?.dataUrl ? decodeDataUrl(input.dataUrl) : null;
+        if (!hasDiskFile && !decoded) {
+          return { ok: false, error: "文件不存在且无可保存的数据" };
+        }
+        const fallbackName = hasDiskFile
+          ? path.basename(cleanPath)
+          : `studio-image${decoded?.ext || ".png"}`;
+        const defaultName = sanitizeAttachmentFilename(
+          input?.defaultName?.trim() || fallbackName,
+          decoded?.mime,
+          decoded ? "image" : undefined,
+          hasDiskFile ? readMagicSample(cleanPath) : decoded?.buffer
+        );
+        const picked = await dialog.showSaveDialog(mainWindow ?? undefined!, {
+          title: "另存为",
+          defaultPath: defaultName,
+        });
+        if (picked.canceled || !picked.filePath) {
+          return { ok: false, canceled: true };
+        }
+        if (hasDiskFile) {
+          fs.copyFileSync(cleanPath, picked.filePath);
+        } else if (decoded) {
+          fs.writeFileSync(picked.filePath, decoded.buffer);
+        }
+        return { ok: true, filePath: picked.filePath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
 
   // macOS-style Memos & Reminders
   ipcMain.handle("studio:listMemos", async () => {

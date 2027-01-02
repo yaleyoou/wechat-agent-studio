@@ -1310,7 +1310,7 @@ export interface StudioApi {
   openMessageFile: (
     threadId: string,
     messageId: string,
-    mode?: "open" | "reveal" | "saveAs"
+    mode?: "open" | "reveal" | "saveAs" | "copyImage" | "copyFile"
   ) => Promise<MessageFileActionResult>;
   openExternalUrl: (url: string) => Promise<{ ok: boolean }>;
   transcribeMessageVoice: (
@@ -1515,6 +1515,16 @@ export interface StudioApi {
     filename?: string
   ) => Promise<{ ok: boolean; attachment?: AssistantAttachment; error?: string }>;
   openLocalFile: (filePath: string, reveal?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  copyImage: (input: {
+    filePath?: string | null;
+    dataUrl?: string | null;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  copyLocalFile: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  saveLocalFileAs: (input: {
+    filePath?: string | null;
+    dataUrl?: string | null;
+    defaultName?: string | null;
+  }) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
 
   // macOS-style Memos & Unified Work-Items
   listMemos: () => Promise<MemoNote[]>;

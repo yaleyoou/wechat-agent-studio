@@ -12,6 +12,8 @@ import {
   Compass,
   Copy,
   Cpu,
+  Download,
+  ExternalLink,
   FileText,
   FolderOpen,
   GitFork,
@@ -62,6 +64,7 @@ import {
 } from "@shared/types";
 import { HARNESS_LABELS } from "./Sidebar";
 import { ModelCombobox } from "./ModelCombobox";
+import { MediaLightbox, type LightboxMedia } from "./MediaLightbox";
 import {
   AssistantLiveProgressView,
   AssistantTraceSummary,
@@ -920,7 +923,12 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const [pendingAttachments, setPendingAttachments] = useState<AssistantAttachment[]>([]);
   const [sendingLocal, setSendingLocal] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<LightboxMedia | null>(null);
+  const [attContextMenu, setAttContextMenu] = useState<{
+    att: AssistantAttachment;
+    top: number;
+    left: number;
+  } | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const [rightOpen, setRightOpen] = useState(true);
@@ -1208,7 +1216,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (lightboxUrl) setLightboxUrl(null);
+      if (lightboxMedia) setLightboxMedia(null);
+      else if (attContextMenu) setAttContextMenu(null);
       else if (reminderPopover) setReminderPopover(null);
       else if (emojiPopover) setEmojiPopover(null);
       else if (colorPopover) setColorPopover(null);
@@ -1217,7 +1226,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [lightboxUrl, reminderPopover, emojiPopover, colorPopover, modelPopoverOpen, editingMemoId]);
+  }, [lightboxMedia, attContextMenu, reminderPopover, emojiPopover, colorPopover, modelPopoverOpen, editingMemoId]);
 
   // Effective assistant model label
   const assistantOv = agentConfig.threadOverrides?.[ASSISTANT_THREAD_ID];
@@ -1493,6 +1502,107 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       onNotify("error", "复制失败");
     }
   };
+
+  const openAttachmentContextMenu = useCallback(
+    (e: React.MouseEvent, att: AssistantAttachment) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const menuWidth = 192;
+      const menuHeight = att.kind === "image" ? 285 : 225;
+      const left = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+      const top = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
+      setAttContextMenu({ att, top, left });
+    },
+    [],
+  );
+
+  const handleOpenLocalAttachment = useCallback(
+    async (filePath: string, reveal: boolean) => {
+      if (!window.studio?.openLocalFile) {
+        onNotify("warn", "浏览器预览模式无法打开本地文件");
+        return;
+      }
+      try {
+        const res = await window.studio.openLocalFile(filePath, reveal);
+        if (!res?.ok) {
+          onNotify("error", res?.error || (reveal ? "在访达中显示失败" : "打开文件失败"));
+        }
+      } catch (err) {
+        onNotify(
+          "error",
+          `${reveal ? "定位文件" : "打开文件"}失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [onNotify],
+  );
+
+  const handleCopyLocalImage = useCallback(
+    async (att: AssistantAttachment) => {
+      if (!window.studio?.copyImage) {
+        onNotify("warn", "浏览器预览模式暂不支持复制图片");
+        return;
+      }
+      try {
+        const res = await window.studio.copyImage({
+          filePath: att.path || undefined,
+          dataUrl: att.dataUrl || undefined,
+        });
+        if (res.ok) {
+          onNotify("success", "已复制图片到剪贴板");
+        } else {
+          onNotify("error", res.error || "复制图片失败");
+        }
+      } catch (err) {
+        onNotify("error", `复制图片失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [onNotify],
+  );
+
+  const handleCopyLocalFile = useCallback(
+    async (filePath: string) => {
+      if (!window.studio?.copyLocalFile) {
+        onNotify("warn", "浏览器预览模式暂不支持复制文件");
+        return;
+      }
+      try {
+        const res = await window.studio.copyLocalFile(filePath);
+        if (res.ok) {
+          onNotify("success", "已复制文件，可直接 ⌘V 粘贴到访达或微信");
+        } else {
+          onNotify("error", res.error || "复制文件失败");
+        }
+      } catch (err) {
+        onNotify("error", `复制文件失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [onNotify],
+  );
+
+  const handleSaveLocalAttachment = useCallback(
+    async (att: AssistantAttachment) => {
+      if (!window.studio?.saveLocalFileAs) {
+        onNotify("warn", "浏览器预览模式暂不支持另存为");
+        return;
+      }
+      try {
+        const res = await window.studio.saveLocalFileAs({
+          filePath: att.path || undefined,
+          dataUrl: att.dataUrl || undefined,
+          defaultName: att.name || undefined,
+        });
+        if (res.ok && res.filePath) {
+          onNotify("success", `已保存到 ${res.filePath}`);
+        } else if (!res.canceled && res.error) {
+          onNotify("error", res.error);
+        }
+      } catch (err) {
+        onNotify("error", `另存为失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [onNotify],
+  );
 
   const handlePickFiles = async () => {
     if (!window.studio?.pickAssistantAttachments) return;
@@ -2118,36 +2228,104 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                           <div className="flex flex-wrap gap-2 pt-0.5">
                             {msg.attachments.map((att, idx) =>
                               att.kind === "image" && att.dataUrl ? (
-                                <img
+                                <div
                                   key={`${att.path}-${idx}`}
-                                  src={att.dataUrl}
-                                  alt={att.name}
-                                  onClick={() => setLightboxUrl(att.dataUrl!)}
-                                  className="max-w-[240px] max-h-[220px] rounded-xl object-contain bg-black/5 cursor-zoom-in border border-hairline"
-                                />
+                                  onContextMenu={(e) => openAttachmentContextMenu(e, att)}
+                                  className="relative inline-block group/img"
+                                >
+                                  <img
+                                    src={att.dataUrl}
+                                    alt={att.name}
+                                    onClick={() =>
+                                      setLightboxMedia({
+                                        url: att.dataUrl!,
+                                        filePath: att.path || null,
+                                        name: att.name,
+                                      })
+                                    }
+                                    className="max-w-[240px] max-h-[220px] rounded-xl object-contain bg-black/5 cursor-zoom-in border border-hairline"
+                                  />
+                                  <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 p-0.5 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-white opacity-0 group-hover/img:opacity-100 transition-opacity">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleCopyLocalImage(att);
+                                      }}
+                                      className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                      title="复制图片"
+                                      aria-label="复制图片"
+                                    >
+                                      <Copy className="w-3.5 h-3.5" />
+                                    </button>
+                                    {att.path && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleOpenLocalAttachment(att.path, true);
+                                        }}
+                                        className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                        title="在访达中显示"
+                                        aria-label="在访达中显示"
+                                      >
+                                        <FolderOpen className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleSaveLocalAttachment(att);
+                                      }}
+                                      className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                      title="另存为"
+                                      aria-label="另存为"
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
                               ) : (
                                 <div
                                   key={`${att.path}-${idx}`}
+                                  onContextMenu={(e) => openAttachmentContextMenu(e, att)}
                                   className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-surface border border-hairline text-[12px]"
                                 >
                                   <FileText className="w-3.5 h-3.5 text-muted shrink-0" />
-                                  <span className="truncate max-w-[180px] text-primary">
+                                  <span className="truncate max-w-[180px] text-primary" title={att.path || att.name}>
                                     {att.name}
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => void window.studio?.openLocalFile?.(att.path, false)}
+                                    onClick={() => void handleOpenLocalAttachment(att.path, false)}
                                     className="text-secondary hover:text-primary hover:underline"
                                   >
                                     打开
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => void window.studio?.openLocalFile?.(att.path, true)}
+                                    onClick={() => void handleCopyLocalFile(att.path)}
+                                    className="text-muted hover:text-primary"
+                                    title="复制文件（可直接 ⌘V 粘贴）"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleOpenLocalAttachment(att.path, true)}
                                     className="text-muted hover:text-primary"
                                     title="在访达中显示"
                                   >
                                     <FolderOpen className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveLocalAttachment(att)}
+                                    className="text-muted hover:text-primary"
+                                    title="另存为"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               ),
@@ -2226,36 +2404,104 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                         <div className="flex flex-wrap gap-2 pt-0.5">
                           {msg.attachments.map((att, idx) =>
                             att.kind === "image" && att.dataUrl ? (
-                              <img
+                              <div
                                 key={`${att.path}-${idx}`}
-                                src={att.dataUrl}
-                                alt={att.name}
-                                onClick={() => setLightboxUrl(att.dataUrl!)}
-                                className="max-w-[280px] max-h-[240px] rounded-xl object-contain bg-black/5 cursor-zoom-in border border-hairline"
-                              />
+                                onContextMenu={(e) => openAttachmentContextMenu(e, att)}
+                                className="relative inline-block group/img"
+                              >
+                                <img
+                                  src={att.dataUrl}
+                                  alt={att.name}
+                                  onClick={() =>
+                                    setLightboxMedia({
+                                      url: att.dataUrl!,
+                                      filePath: att.path || null,
+                                      name: att.name,
+                                    })
+                                  }
+                                  className="max-w-[280px] max-h-[240px] rounded-xl object-contain bg-black/5 cursor-zoom-in border border-hairline"
+                                />
+                                <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 p-0.5 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-white opacity-0 group-hover/img:opacity-100 transition-opacity">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleCopyLocalImage(att);
+                                    }}
+                                    className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                    title="复制图片"
+                                    aria-label="复制图片"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                  {att.path && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleOpenLocalAttachment(att.path, true);
+                                      }}
+                                      className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                      title="在访达中显示"
+                                      aria-label="在访达中显示"
+                                    >
+                                      <FolderOpen className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleSaveLocalAttachment(att);
+                                    }}
+                                    className="w-6 h-6 rounded-md hover:bg-white/20 flex items-center justify-center transition-colors"
+                                    title="另存为"
+                                    aria-label="另存为"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
                             ) : (
                               <div
                                 key={`${att.path}-${idx}`}
+                                onContextMenu={(e) => openAttachmentContextMenu(e, att)}
                                 className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-2 border border-hairline text-[12px]"
                               >
                                 <FileText className="w-3.5 h-3.5 text-muted shrink-0" />
-                                <span className="truncate max-w-[220px] text-primary">
+                                <span className="truncate max-w-[220px] text-primary" title={att.path || att.name}>
                                   {att.name}
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => void window.studio?.openLocalFile?.(att.path, false)}
+                                  onClick={() => void handleOpenLocalAttachment(att.path, false)}
                                   className="text-secondary hover:text-primary hover:underline"
                                 >
                                   打开
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => void window.studio?.openLocalFile?.(att.path, true)}
+                                  onClick={() => void handleCopyLocalFile(att.path)}
+                                  className="text-muted hover:text-primary"
+                                  title="复制文件（可直接 ⌘V 粘贴）"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenLocalAttachment(att.path, true)}
                                   className="text-muted hover:text-primary"
                                   title="在访达中显示"
                                 >
                                   <FolderOpen className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSaveLocalAttachment(att)}
+                                  className="text-muted hover:text-primary"
+                                  title="另存为"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             ),
@@ -3821,19 +4067,141 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         </div>
       )}
 
-      {/* Lightbox */}
-      {lightboxUrl && (
-        <div
-          className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-sm flex items-center justify-center p-6 cursor-zoom-out"
-          onClick={() => setLightboxUrl(null)}
-        >
-          <img
-            src={lightboxUrl}
-            alt="预览大图"
-            className="max-w-[90vw] max-h-[88vh] object-contain rounded-xl shadow-2xl"
+      {/* Right-click context menu for local image/file attachments */}
+      {attContextMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setAttContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setAttContextMenu(null);
+            }}
           />
-        </div>
+          <div
+            className="fixed z-50 w-[192px] rounded-xl bg-surface border border-strong p-1.5 space-y-0.5 animate-fade-up"
+            style={{
+              top: attContextMenu.top,
+              left: attContextMenu.left,
+              boxShadow: "var(--shadow-modal)",
+            }}
+          >
+            {attContextMenu.att.kind === "image" && attContextMenu.att.dataUrl && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const att = attContextMenu.att;
+                    setAttContextMenu(null);
+                    setLightboxMedia({
+                      url: att.dataUrl!,
+                      filePath: att.path || null,
+                      name: att.name,
+                    });
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-accent shrink-0" />
+                  <span>查看大图</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const att = attContextMenu.att;
+                    setAttContextMenu(null);
+                    void handleCopyLocalImage(att);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <Copy className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>复制图片</span>
+                </button>
+              </>
+            )}
+
+            {attContextMenu.att.path && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = attContextMenu.att.path;
+                    setAttContextMenu(null);
+                    void handleCopyLocalFile(p);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <FileText className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>复制文件</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = attContextMenu.att.path;
+                    setAttContextMenu(null);
+                    void handleOpenLocalAttachment(p, true);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>在访达中显示</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = attContextMenu.att.path;
+                    setAttContextMenu(null);
+                    void handleOpenLocalAttachment(p, false);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>用系统打开</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const att = attContextMenu.att;
+                setAttContextMenu(null);
+                void handleSaveLocalAttachment(att);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+            >
+              <Download className="w-3.5 h-3.5 text-muted shrink-0" />
+              <span>另存为…</span>
+            </button>
+
+            {attContextMenu.att.path && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const p = attContextMenu.att.path;
+                  setAttContextMenu(null);
+                  try {
+                    await navigator.clipboard.writeText(p);
+                    onNotify("success", "已复制文件路径");
+                  } catch {
+                    onNotify("error", "复制路径失败");
+                  }
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-primary hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5 text-muted shrink-0" />
+                <span>复制文件路径</span>
+              </button>
+            )}
+          </div>
+        </>
       )}
+
+      {/* Lightbox */}
+      <MediaLightbox
+        media={lightboxMedia}
+        onClose={() => setLightboxMedia(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 };
