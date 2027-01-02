@@ -221,6 +221,8 @@ test("Desktop pet uses the Zzz badge without a face-covering sleep bubble", () =
   const source = fs.readFileSync(path.join(process.cwd(), "electron/desktop-pet.ts"), "utf8");
   assert.match(source, /state-action-nap \.zzz-badge/);
   assert.match(source, /state-action-hammock \.zzz-badge/);
+  assert.match(source, /state-sleeping \.wl-vfx-night/);
+  assert.match(source, /<g class="wl-vfx-night">/);
   assert.doesNotMatch(source, /cx="59\.2" cy="61\.2"/);
 });
 

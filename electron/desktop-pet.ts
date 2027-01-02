@@ -570,7 +570,8 @@ const PET_HTML = `<!doctype html>
   .wl-vfx-starry,
   .wl-vfx-tug,
   .wl-vfx-pout,
-  .wl-vfx-sleep {
+  .wl-vfx-sleep,
+  .wl-vfx-night {
     opacity: 0;
     transition: opacity 0.16s ease;
   }
@@ -584,6 +585,14 @@ const PET_HTML = `<!doctype html>
     opacity: 1;
     transform-origin: 60px 38px;
     animation: wl-starry-twinkle 1.4s ease-in-out infinite;
+  }
+  .state-sleeping .wl-vfx-night,
+  .state-action-yawn .wl-vfx-night,
+  .state-action-nap .wl-vfx-night,
+  .state-action-hammock .wl-vfx-night {
+    opacity: 1;
+    transform-origin: 60px 36px;
+    animation: wl-night-drift 4.6s ease-in-out infinite;
   }
   .state-action-tug .wl-vfx-tug {
     opacity: 1;
@@ -636,6 +645,10 @@ const PET_HTML = `<!doctype html>
   @keyframes wl-hammock-lines {
     0%, 100% { transform: rotate(-2deg); }
     50% { transform: rotate(2deg); }
+  }
+  @keyframes wl-night-drift {
+    0%, 100% { transform: translate(0, 1px) rotate(-2deg); opacity: 0.72; }
+    50% { transform: translate(2px, -5px) rotate(3deg); opacity: 1; }
   }
   @keyframes wl-howl-pulse {
     0% { opacity: 0.25; transform: scale(0.84); }
@@ -2010,6 +2023,12 @@ const PET_HTML = `<!doctype html>
           '<path d="M12 18L14.2 23.2L19.5 25.4L14.2 27.6L12 32.8L9.8 27.6L4.5 25.4L9.8 23.2Z" fill="#FDE047" stroke="#D97706" stroke-width="1"/>' +
           '<path d="M107 14L108.8 18.2L113 20L108.8 21.8L107 26L105.2 21.8L101 20L105.2 18.2Z" fill="#FEF08A" stroke="#D97706" stroke-width="0.95"/>' +
           '<circle cx="111" cy="36" r="2.3" fill="#FDE047" stroke="#D97706" stroke-width="0.7"/>' +
+        '</g>' +
+        '<g class="wl-vfx-night">' +
+          '<path d="M96 10C87 12 84 22 89 29C94 36 104 34 108 26C101 28 95 24 95 18C95 15 96 12 99 10Z" fill="#FDE68A" stroke="#B7791F" stroke-width="0.9"/>' +
+          '<path d="M18 39L19.7 43.2L24 45L19.7 46.8L18 51L16.3 46.8L12 45L16.3 43.2Z" fill="#FEF3C7" stroke="#D97706" stroke-width="0.8"/>' +
+          '<circle cx="106" cy="48" r="1.8" fill="#FDE68A"/>' +
+          '<circle cx="28" cy="16" r="1.6" fill="#FEF08A"/>' +
         '</g>' +
         '<g class="wl-vfx-tug">' +
           '<path d="M11 54C9 49.5 9.8 45.5 12.5 43" stroke="#52525B" stroke-width="2.1" stroke-linecap="round"/>' +
