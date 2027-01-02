@@ -23,7 +23,10 @@ import { WeChatClient, mapMessage } from "../dist-electron/electron/wechat/wecha
 import {
   CliMonitorManager,
   formatCmuxSessionLabel,
+  isValidUuid,
+  matchesFocusedTerminal,
   parseCmuxSidebarStateText,
+  resolveSessionBundleIds,
 } from "../dist-electron/electron/cli-monitor.js";
 
 function makeTempDir(tag) {
@@ -1599,6 +1602,139 @@ test("CliMonitorManager: post_tool guard, subagent dedup, and cmux live reconcil
   list = await mgr.rescan();
   assert.equal(list.length, 0);
   assert.equal(fs.existsSync(closedFile), false, "Closed cmux tab hook file must be auto-cleaned");
+
+  mgr.stop();
+});
+
+test("CliMonitorManager: Codex Desktop App & generic GUI app detection, click-to-focus, and auto-dismiss", async () => {
+  assert.equal(isValidUuid("01a2d490-95d9-7671-8d20-b7237c9b4e87"), true);
+  assert.equal(isValidUuid("not-a-uuid"), false);
+
+  assert.deepEqual(
+    resolveSessionBundleIds({
+      cli: "codex",
+      appBundleId: null,
+      termProgram: null,
+      cmuxSurfaceId: null,
+      tty: null,
+    }),
+    ["com.openai.codex"],
+    "Headless Codex session without tty/cmux should infer Codex Desktop App bundle ID"
+  );
+
+  assert.deepEqual(
+    resolveSessionBundleIds({
+      cli: "codex",
+      appBundleId: "com.stablyai.orca",
+      termProgram: null,
+      cmuxSurfaceId: null,
+      tty: null,
+    }),
+    ["com.stablyai.orca"]
+  );
+
+  const dir = makeTempDir("cli-monitor-desktop-app");
+  const homeDir = path.join(dir, "home");
+  fs.mkdirSync(path.join(homeDir, ".codex"), { recursive: true });
+
+  let currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-OTHER" };
+  const focusedSessions = [];
+  const mgr = new CliMonitorManager({
+    baseDir: dir,
+    homeDir,
+    enabled: true,
+    soundEnabled: false,
+    queryFocusImpl: async () => currentFocus,
+    queryHidIdleSecondsImpl: async () => 10,
+    queryCmuxSnapshotImpl: async () => null,
+    isPidAliveImpl: () => true,
+    playSoundImpl: () => {},
+    focusTerminalImpl: async (s) => {
+      focusedSessions.push(s);
+      return true;
+    },
+  });
+
+  mgr.installHooks();
+  const scriptPath = mgr.getScriptPath();
+
+  const runHook = (cli, action, payload, envOverrides = {}) => {
+    const cleanEnv = {
+      PATH: process.env.PATH,
+      HOME: homeDir,
+      ...envOverrides,
+    };
+    const out = execFileSync("/bin/sh", [scriptPath, cli, action], {
+      input: JSON.stringify(payload),
+      env: cleanEnv,
+      encoding: "utf8",
+    });
+    assert.equal(out.trim(), "{}");
+  };
+
+  // 1) Codex Desktop App session (no tty, no CMUX_SURFACE_ID, no TERM_PROGRAM)
+  const threadUuid1 = "01a2d490-95d9-7671-8d20-b7237c9b4e87";
+  runHook(
+    "codex",
+    "running",
+    { session_id: threadUuid1, cwd: "/Users/xingye/Documents/Codex/2027-01-02/test" },
+    { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex" }
+  );
+  let list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "running");
+  assert.equal(list[0].appBundleId, "com.openai.codex");
+  assert.equal(list[0].sessionId, threadUuid1);
+
+  // Completes -> turns green
+  runHook(
+    "codex",
+    "ready",
+    { session_id: threadUuid1, cwd: "/Users/xingye/Documents/Codex/2027-01-02/test" },
+    { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex" }
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].state, "ready");
+  assert.equal(
+    matchesFocusedTerminal(list[0], { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-OTHER" }, 1),
+    false
+  );
+  assert.equal(
+    matchesFocusedTerminal(list[0], { bundleId: "com.openai.codex" }, 1),
+    true,
+    "Focusing Codex Desktop App must match ready Codex Desktop star"
+  );
+
+  // Switching to Codex Desktop App auto-dismisses the single green star
+  currentFocus = { bundleId: "com.openai.codex" };
+  const dismissed = await mgr.checkFocusedTerminalAndDismiss();
+  assert.deepEqual(dismissed, [`codex:${threadUuid1}`]);
+  assert.equal(mgr.getSessions().length, 0);
+
+  // 2) Two concurrent Codex Desktop App threads finish: clicking star 1 focuses thread 1 and keeps star 2 green
+  currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-OTHER" };
+  const threadUuid2 = "01a2d490-95d9-7671-8d20-b7237c9b4e88";
+  const threadUuid3 = "01a2d490-95d9-7671-8d20-b7237c9b4e89";
+  runHook("codex", "ready", { session_id: threadUuid2, cwd: "/tmp/proj-a" }, { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex" });
+  runHook("codex", "ready", { session_id: threadUuid3, cwd: "/tmp/proj-b" }, { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex" });
+  list = await mgr.rescan();
+  assert.equal(list.length, 2);
+
+  const clickRes = await mgr.focusAndAcknowledge(`codex:${threadUuid2}`);
+  assert.equal(clickRes.ok, true);
+  assert.equal(focusedSessions.length, 1);
+  assert.equal(focusedSessions[0].appBundleId, "com.openai.codex");
+  assert.equal(focusedSessions[0].sessionId, threadUuid2);
+  assert.equal(mgr.getSessions().length, 1);
+  assert.equal(mgr.getSessions()[0].sessionId, threadUuid3);
+
+  // 3) Orca desktop app env detection
+  runHook("claude", "ready", { session_id: "orca-sess-1", cwd: "/tmp/orca-repo" }, { ORCA_WORKSPACE_ID: "ws-1" });
+  list = await mgr.rescan();
+  const orcaSess = list.find((s) => s.id === "claude:orca-sess-1");
+  assert.equal(orcaSess?.appBundleId, "com.stablyai.orca");
+  assert.equal(matchesFocusedTerminal(orcaSess, { bundleId: "com.stablyai.orca" }, 1), true);
 
   mgr.stop();
 });

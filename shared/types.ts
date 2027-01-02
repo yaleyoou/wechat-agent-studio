@@ -65,6 +65,8 @@ export interface CliMonitorSession {
   pid?: number | null;
   tty?: string | null;
   termProgram?: string | null;
+  appBundleId?: string | null;
+  appPath?: string | null;
   cmuxSurfaceId?: string | null;
   cmuxWorkspaceId?: string | null;
   cmuxWindowId?: string | null;

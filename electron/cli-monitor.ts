@@ -318,7 +318,7 @@ export function parseCmuxSidebarStateText(
 
 function buildHookScriptContent(sessionsDir: string): string {
   const escapedDir = sessionsDir.replace(/\\/g, "\\\\").replace(/'/g, "'\\''");
-  const pyCode = `import json, os, re, subprocess, sys, time
+  const pyCode = `import json, os, plistlib, re, subprocess, sys, time
 
 cli = (sys.argv[1] if len(sys.argv) > 1 else "unknown").strip().lower()
 action = (sys.argv[2] if len(sys.argv) > 2 else "running").strip().lower()
@@ -368,18 +368,43 @@ elif action == "waiting":
 elif action == "ready":
     reason = str(payload.get("stop_reason") or payload.get("terminationReason") or "completed")
 
+STUDIO_BUNDLE_ID = "io.github.yaleyoou.wechat-agent-studio"
+
+def extract_outer_app(exe_path):
+    if not exe_path:
+        return ""
+    m = re.match(r"^(/[^\\r\\n]*?\\.app)/Contents/", exe_path.strip())
+    return m.group(1) if m else ""
+
+def read_app_bundle_info(app_path):
+    if not app_path:
+        return "", False
+    plist_path = os.path.join(app_path, "Contents", "Info.plist")
+    try:
+        with open(plist_path, "rb") as fh:
+            info = plistlib.load(fh)
+        bid = str(info.get("CFBundleIdentifier") or "").strip()
+        is_bg = bool(info.get("LSBackgroundOnly") or info.get("LSUIElement"))
+        return bid, is_bg
+    except Exception:
+        return "", False
+
 def inspect_ancestors():
     pid = os.getppid()
     shell_names = {"sh", "bash", "zsh", "fish", "dash", "python", "python3", "env", "cli-monitor-hook.sh"}
     found_pid = pid
     found_tty = ""
     best_cli_pid = 0
-    for _ in range(8):
+    cli_pid_locked = False
+    found_app_bundle_id = ""
+    found_app_path = ""
+    found_app_is_bg = True
+    for _ in range(16):
         if pid <= 1:
             break
         try:
             out = subprocess.check_output(
-                ["/bin/ps", "-o", "ppid=,tty=,comm=", "-p", str(pid)],
+                ["/bin/ps", "-ww", "-o", "ppid=,tty=,comm=", "-p", str(pid)],
                 stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=0.4,
@@ -396,26 +421,109 @@ def inspect_ancestors():
         except Exception:
             ppid = 0
         tty_raw = parts[1].strip()
-        comm = os.path.basename(parts[2].strip()).lower()
+        exe_path = parts[2].strip()
+        comm = os.path.basename(exe_path).lower()
         if tty_raw and tty_raw not in ("??", "?") and not found_tty:
             found_tty = tty_raw if tty_raw.startswith("/dev/") else f"/dev/{tty_raw}"
-        if comm not in shell_names:
+        if not cli_pid_locked and comm not in shell_names:
             best_cli_pid = pid
             if any(tok in comm for tok in ("agy", "antigravity", "codex", "claude", "node")):
-                break
+                cli_pid_locked = True
+        outer_app = extract_outer_app(exe_path)
+        if outer_app and not outer_app.startswith("/System/Library/"):
+            bid, is_bg = read_app_bundle_info(outer_app)
+            if bid and bid.lower() != STUDIO_BUNDLE_ID:
+                if (not found_app_bundle_id) or (found_app_is_bg and not is_bg):
+                    found_app_bundle_id = bid
+                    found_app_path = outer_app
+                    found_app_is_bg = is_bg
         found_pid = pid
         if ppid <= 1 or ppid == pid:
             break
         pid = ppid
-    return (best_cli_pid or found_pid), found_tty
+    return (best_cli_pid or found_pid), found_tty, found_app_bundle_id, found_app_path
 
-cli_pid, tty_path = inspect_ancestors()
+cli_pid, tty_path, ancestor_app_bundle_id, ancestor_app_path = inspect_ancestors()
 
 cmux_surface = (os.environ.get("CMUX_SURFACE_ID") or os.environ.get("CMUX_PANEL_ID") or "").strip()
 cmux_workspace = (os.environ.get("CMUX_WORKSPACE_ID") or os.environ.get("CMUX_TAB_ID") or "").strip()
 cmux_socket = (os.environ.get("CMUX_SOCKET_PATH") or "").strip()
 cmux_cli = (os.environ.get("CMUX_BUNDLED_CLI_PATH") or "").strip()
 term_program = (os.environ.get("TERM_PROGRAM") or "").strip()
+
+app_bundle_id = ""
+app_path = ""
+
+def resolve_codex_desktop_bundle():
+    for cand in ("/Applications/Codex.app", "/Applications/ChatGPT.app"):
+        bid, _ = read_app_bundle_info(cand)
+        if bid.lower() == "com.openai.codex":
+            return bid, cand
+    return "com.openai.codex", ""
+
+# 1) Highest specificity: explicit cmux surface
+if cmux_surface:
+    app_bundle_id = "com.cmuxterm.app"
+    if os.path.isdir("/Applications/cmux.app"):
+        app_path = "/Applications/cmux.app"
+
+# 2) Explicit Codex Desktop App runtime / originator signals
+if not app_bundle_id:
+    codex_rt_app = extract_outer_app(os.environ.get("CODEX_APP_RUNTIME_CLI_PATH") or "")
+    if codex_rt_app:
+        bid, _ = read_app_bundle_info(codex_rt_app)
+        if bid and bid.lower() != STUDIO_BUNDLE_ID:
+            app_bundle_id = bid
+            app_path = codex_rt_app
+            if bid.lower() == "com.openai.codex":
+                tty_path = ""
+
+if not app_bundle_id and cli == "codex":
+    originator = (os.environ.get("CODEX_INTERNAL_ORIGINATOR_OVERRIDE") or "").strip().lower()
+    if bool(os.environ.get("CODEX_APP_TOOLS_PIPE_PATH")) or originator in ("codex", "codex desktop", "codex_desktop"):
+        app_bundle_id, app_path = resolve_codex_desktop_bundle()
+        tty_path = ""
+
+# 3) Explicit Orca workspace signals
+if not app_bundle_id and (
+    os.environ.get("ORCA_WORKSPACE_ID")
+    or os.environ.get("ORCA_WORKTREE_ID")
+    or os.environ.get("ORCA_SESSION_ID")
+):
+    app_bundle_id = "com.stablyai.orca"
+    if os.path.isdir("/Applications/Orca.app"):
+        app_path = "/Applications/Orca.app"
+
+# 4) Generic enclosing macOS .app from process ancestor chain
+if not app_bundle_id and ancestor_app_bundle_id:
+    app_bundle_id = ancestor_app_bundle_id
+    app_path = ancestor_app_path
+
+# 5) Headless managed codex app-server daemon fallback (no tty, no cmux, no .app ancestor)
+if not app_bundle_id and cli == "codex" and not tty_path and not cmux_surface:
+    is_app_server = False
+    if cli_pid > 1:
+        try:
+            cli_args = subprocess.check_output(
+                ["/bin/ps", "-ww", "-o", "args=", "-p", str(cli_pid)],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=0.3,
+            ).lower()
+            if "app-server" in cli_args:
+                is_app_server = True
+        except Exception:
+            pass
+    if is_app_server and term_program.lower() not in ("vscode", "cursor"):
+        app_bundle_id, app_path = resolve_codex_desktop_bundle()
+        if term_program.lower() in ("apple_terminal", "iterm.app"):
+            term_program = ""
+
+# 6) macOS LaunchServices __CFBundleIdentifier fallback
+if not app_bundle_id:
+    cf_bid = (os.environ.get("__CFBundleIdentifier") or "").strip()
+    if cf_bid and cf_bid.lower() != STUDIO_BUNDLE_ID:
+        app_bundle_id = cf_bid
 
 workspace_paths = payload.get("workspacePaths")
 first_ws = workspace_paths[0] if isinstance(workspace_paths, list) and workspace_paths else None
@@ -483,6 +591,8 @@ record = {
     "pid": cli_pid if cli_pid > 1 else prev.get("pid"),
     "tty": tty_path or prev.get("tty") or None,
     "termProgram": term_program or prev.get("termProgram") or None,
+    "appBundleId": app_bundle_id or prev.get("appBundleId") or None,
+    "appPath": app_path or prev.get("appPath") or None,
     "cmuxSurfaceId": cmux_surface or prev.get("cmuxSurfaceId") or None,
     "cmuxWorkspaceId": cmux_workspace or prev.get("cmuxWorkspaceId") or None,
     "cmuxSocketPath": cmux_socket or prev.get("cmuxSocketPath") or None,
@@ -529,6 +639,12 @@ exit 0
 `;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(raw?: string | null): boolean {
+  return Boolean(raw && UUID_RE.test(raw.trim()));
+}
+
 export function normalizeBundleIdForTermProgram(termProgram?: string | null): string[] {
   const lower = (termProgram || "").trim().toLowerCase();
   if (!lower) return [];
@@ -539,8 +655,36 @@ export function normalizeBundleIdForTermProgram(termProgram?: string | null): st
   if (lower.includes("wezterm")) return ["com.github.wez.wezterm"];
   if (lower.includes("vscode")) return ["com.microsoft.vscode", "com.todesktop.230313mzl4w4u92"];
   if (lower.includes("cursor")) return ["com.todesktop.230313mzl4w4u92"];
+  if (lower.includes("orca")) return ["com.stablyai.orca"];
+  if (lower.includes("zed")) return ["dev.zed.zed"];
+  if (lower.includes("windsurf")) return ["com.exafunction.windsurf"];
   if (lower.includes("kitty")) return ["net.kovidgoyal.kitty"];
   return [];
+}
+
+export function resolveSessionBundleIds(
+  session: Pick<CliMonitorSession, "cli" | "appBundleId" | "termProgram" | "cmuxSurfaceId" | "tty">
+): string[] {
+  const out: string[] = [];
+  const push = (bid?: string | null) => {
+    const clean = (bid || "").trim().toLowerCase();
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  if (session.cmuxSurfaceId) {
+    push("com.cmuxterm.app");
+  }
+  if (session.appBundleId) {
+    push(session.appBundleId);
+  }
+  for (const b of normalizeBundleIdForTermProgram(session.termProgram)) {
+    push(b);
+  }
+  // Headless desktop app fallback (e.g. Codex Desktop App / managed daemon without tty or cmux)
+  if (out.length === 0 && !session.cmuxSurfaceId && !session.tty && !session.termProgram) {
+    if (session.cli === "codex") push("com.openai.codex");
+    else if (session.cli === "claude") push("com.anthropic.claudefordesktop");
+  }
+  return out;
 }
 
 export function matchesFocusedTerminal(
@@ -558,20 +702,20 @@ export function matchesFocusedTerminal(
     return focus.cmuxSurfaceId.trim().toLowerCase() === session.cmuxSurfaceId.trim().toLowerCase();
   }
 
+  const expectedBundles = resolveSessionBundleIds(session);
+
   // 2) Terminal.app / iTerm2 exact tty match
   if (bundle === "com.apple.terminal" || bundle === "com.googlecode.iterm2") {
     if (session.tty && focus.tty) {
       return session.tty.trim().toLowerCase() === focus.tty.trim().toLowerCase();
     }
-    const expectedBundles = normalizeBundleIdForTermProgram(session.termProgram);
-    if (expectedBundles.includes(bundle) && allReadyInSameAppCount === 1) {
+    if (expectedBundles.includes(bundle) && allReadyInSameAppCount <= 1) {
       return true;
     }
     return false;
   }
 
-  // 3) Other terminals/IDEs (Ghostty, Warp, WezTerm, Cursor, VS Code)
-  const expectedBundles = normalizeBundleIdForTermProgram(session.termProgram);
+  // 3) Desktop GUI apps & other terminals/IDEs (Codex Desktop App, Orca, Cursor, VS Code, Ghostty, Warp, WezTerm, etc.)
   if (!expectedBundles.includes(bundle)) return false;
 
   const winTitle = (focus.windowTitle || "").trim().toLowerCase();
@@ -756,6 +900,7 @@ export class CliMonitorManager {
         state: s.state,
         label: s.label,
         reason: s.reason || null,
+        appBundleId: s.appBundleId || null,
         updatedAt: s.updatedAt,
       }))
     );
@@ -889,6 +1034,8 @@ export class CliMonitorManager {
         pid,
         tty: typeof raw.tty === "string" ? raw.tty : null,
         termProgram: typeof raw.termProgram === "string" ? raw.termProgram : null,
+        appBundleId: typeof raw.appBundleId === "string" ? raw.appBundleId : null,
+        appPath: typeof raw.appPath === "string" ? raw.appPath : null,
         cmuxSurfaceId: typeof raw.cmuxSurfaceId === "string" ? raw.cmuxSurfaceId : null,
         cmuxWorkspaceId: cmuxWsId,
         cmuxWindowId: typeof raw.cmuxWindowId === "string" ? raw.cmuxWindowId : null,
@@ -1431,7 +1578,7 @@ export class CliMonitorManager {
   }
 
   private countGreenInSameApp(target: CliMonitorSession): number {
-    const targetBundles = normalizeBundleIdForTermProgram(target.termProgram);
+    const targetBundles = resolveSessionBundleIds(target);
     let count = 0;
     for (const s of this.sessions.values()) {
       if (s.state !== "ready" && s.state !== "waiting") continue;
@@ -1439,7 +1586,7 @@ export class CliMonitorManager {
         count++;
         continue;
       }
-      const b = normalizeBundleIdForTermProgram(s.termProgram);
+      const b = resolveSessionBundleIds(s);
       if (targetBundles.some((tb) => b.includes(tb))) {
         count++;
       }
@@ -1996,6 +2143,9 @@ export class CliMonitorManager {
       "com.github.wez.wezterm",
       "com.microsoft.vscode",
       "com.todesktop.230313mzl4w4u92",
+      "com.stablyai.orca",
+      "dev.zed.zed",
+      "com.exafunction.windsurf",
       "net.kovidgoyal.kitty",
     ]);
     if (otherTerminalBundles.has(lower)) {
@@ -2017,12 +2167,51 @@ export class CliMonitorManager {
     return { bundleId };
   }
 
+  private async activateMacApp(bundleId?: string | null, appPath?: string | null): Promise<boolean> {
+    let activated = false;
+    const cleanBundle = (bundleId || "").trim();
+    const cleanPath = (appPath || "").trim();
+
+    if (cleanBundle) {
+      try {
+        await execFileAsync("/usr/bin/open", ["-b", cleanBundle], { timeout: 2500 });
+        activated = true;
+      } catch {
+        // try appPath / AppleScript fallback
+      }
+    }
+
+    if (!activated && cleanPath && fs.existsSync(cleanPath)) {
+      try {
+        await execFileAsync("/usr/bin/open", ["-a", cleanPath], { timeout: 2500 });
+        activated = true;
+      } catch {
+        // try AppleScript fallback
+      }
+    }
+
+    if (cleanBundle) {
+      const safeBid = cleanBundle.replace(/["\\]/g, "");
+      try {
+        await execFileAsync(
+          "/usr/bin/osascript",
+          ["-e", `tell application id "${safeBid}" to activate`],
+          { timeout: 2000 }
+        );
+        activated = true;
+      } catch {
+        // best effort
+      }
+    }
+    return activated;
+  }
+
   private async focusTerminalMac(session: CliMonitorSession): Promise<boolean> {
     if (process.platform !== "darwin") return false;
 
     if (session.cmuxSurfaceId) {
       try {
-        await execFileAsync("/usr/bin/open", ["-a", "cmux"], { timeout: 2000 }).catch(() => {});
+        await this.activateMacApp("com.cmuxterm.app", session.appPath || "/Applications/cmux.app");
         const cmuxBin = this.resolveCmuxCli(session.cmuxCliPath);
         const socketPath = this.resolveCmuxSocket(session.cmuxSocketPath);
         if (cmuxBin) {
@@ -2031,9 +2220,17 @@ export class CliMonitorManager {
           if (socketPath) {
             baseArgs.push("--socket", socketPath);
           }
-          // Prefer live workspace ID from latest cmux tree (handles tabs moved across workspaces!)
+          // Prefer live window/workspace ID from latest cmux tree (handles tabs moved across workspaces/windows!)
           const liveSurf = this.lastCmuxSnapshot?.surfacesById.get(session.cmuxSurfaceId.toLowerCase());
+          const targetWinId = liveSurf?.windowId || session.cmuxWindowId;
           const targetWsId = liveSurf?.workspaceId || session.cmuxWorkspaceId;
+          if (targetWinId) {
+            await execFileAsync(
+              cmuxBin,
+              [...baseArgs, "focus-window", "--window", targetWinId],
+              { timeout: 2000, env }
+            ).catch(() => {});
+          }
           if (targetWsId) {
             await execFileAsync(
               cmuxBin,
@@ -2059,7 +2256,7 @@ export class CliMonitorManager {
       }
     }
 
-    const bundles = normalizeBundleIdForTermProgram(session.termProgram);
+    const bundles = resolveSessionBundleIds(session);
     if (bundles.includes("com.apple.terminal") && session.tty) {
       const safeTty = session.tty.replace(/"/g, "");
       const script = `tell application "Terminal"
@@ -2067,6 +2264,7 @@ export class CliMonitorManager {
   repeat with w in windows
     repeat with t in tabs of w
       if tty of t is "${safeTty}" then
+        set miniaturized of w to false
         set selected of t to true
         set index of w to 1
         return
@@ -2090,6 +2288,7 @@ end tell`;
     repeat with t in tabs of w
       repeat with s in sessions of t
         if tty of s is "${safeTty}" then
+          select w
           select t
           select s
           return
@@ -2106,6 +2305,37 @@ end tell`;
       }
     }
 
+    // Codex Desktop App (com.openai.codex): jump straight to exact thread via codex://threads/<uuid> when available!
+    if (bundles.includes("com.openai.codex")) {
+      if (isValidUuid(session.sessionId)) {
+        try {
+          await execFileAsync(
+            "/usr/bin/open",
+            ["-b", "com.openai.codex", `codex://threads/${session.sessionId.trim()}`],
+            { timeout: 2500 }
+          );
+          await execFileAsync(
+            "/usr/bin/osascript",
+            ["-e", 'tell application id "com.openai.codex" to activate'],
+            { timeout: 1500 }
+          ).catch(() => {});
+          return true;
+        } catch {
+          // fall through to generic bundle/path activation
+        }
+      }
+      if (await this.activateMacApp("com.openai.codex", session.appPath)) {
+        return true;
+      }
+    }
+
+    // Generic macOS desktop app activation (Orca, Cursor, VS Code, Claude Desktop, Antigravity IDE, Ghostty, Warp, etc.)
+    if (session.appBundleId || session.appPath) {
+      if (await this.activateMacApp(session.appBundleId, session.appPath)) {
+        return true;
+      }
+    }
+
     const appNameMap: Record<string, string> = {
       "com.apple.terminal": "Terminal",
       "com.googlecode.iterm2": "iTerm",
@@ -2115,9 +2345,15 @@ end tell`;
       "com.github.wez.wezterm": "WezTerm",
       "com.microsoft.vscode": "Visual Studio Code",
       "com.todesktop.230313mzl4w4u92": "Cursor",
+      "com.stablyai.orca": "Orca",
+      "com.openai.codex": "ChatGPT",
+      "com.anthropic.claudefordesktop": "Claude",
       "net.kovidgoyal.kitty": "kitty",
     };
     for (const b of bundles) {
+      if (await this.activateMacApp(b, null)) {
+        return true;
+      }
       const name = appNameMap[b];
       if (!name) continue;
       try {

@@ -1047,16 +1047,25 @@ const PET_HTML = `<!doctype html>
     const CLI_DISPLAY_NAMES = { agy: "AGY", codex: "Codex", claude: "Claude" };
 
     function formatCliStarTooltip(sess) {
-      const cliName = CLI_DISPLAY_NAMES[sess.cli] || String(sess.cli || "CLI").toUpperCase();
+      const isCodexDesktop =
+        sess.cli === "codex" &&
+        ((sess.appBundleId || "").toLowerCase() === "com.openai.codex" ||
+          (!sess.cmuxSurfaceId && !sess.tty && !sess.termProgram));
+      const cliName = isCodexDesktop
+        ? "Codex App"
+        : CLI_DISPLAY_NAMES[sess.cli] || String(sess.cli || "CLI").toUpperCase();
       const label = sess.label ? " · " + sess.label : "";
       if (sess.state === "waiting") return cliName + label + " · 等待决策（点击切回）";
       if (sess.state === "ready") return cliName + label + " · 已完成（点击切回）";
-      return cliName + label + " · 运行中";
+      return cliName + label + " · 运行中（点击切回）";
     }
+
+    let lastCliStarsRenderKey = "";
 
     function renderCliStars() {
       const list = Array.isArray(cliSessions) ? cliSessions : [];
       if (list.length === 0) {
+        lastCliStarsRenderKey = "";
         cliStarsEl.classList.add("hidden");
         cliStarsEl.classList.remove("has-ready");
         cliStarsEl.innerHTML = "";
@@ -1076,6 +1085,23 @@ const PET_HTML = `<!doctype html>
 
       const maxShown = 8;
       const shown = list.slice(0, maxShown);
+      const renderKey =
+        list.length +
+        "::" +
+        shown
+          .map((s) => [s.id, s.cli, s.state, s.label || "", s.appBundleId || ""].join("|"))
+          .join(";;");
+
+      if (renderKey === lastCliStarsRenderKey) {
+        if (hoveredStarId) {
+          const still = shown.find((s) => s.id === hoveredStarId);
+          if (still) {
+            cliStarTipEl.textContent = formatCliStarTooltip(still);
+          }
+        }
+        return;
+      }
+      lastCliStarsRenderKey = renderKey;
       cliStarsEl.innerHTML = "";
 
       for (const sess of shown) {
@@ -1090,6 +1116,9 @@ const PET_HTML = `<!doctype html>
           '<path d="M12 2.4L14.85 8.2L21.25 9.12L16.62 13.63L17.72 20L12 16.98L6.28 20L7.38 13.63L2.75 9.12L9.15 8.2L12 2.4Z" ' +
           'fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.35" stroke-linejoin="round"/>' +
           '</svg>';
+        btn.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+        });
         btn.addEventListener("mouseenter", () => {
           hoveredStarId = sess.id;
           cliStarTipEl.textContent = formatCliStarTooltip(sess);
@@ -2174,6 +2203,7 @@ export class DesktopPetManager {
       alwaysOnTop: true,
       hasShadow: false,
       show: false,
+      acceptFirstMouse: true,
       type: process.platform === "darwin" ? "panel" : undefined,
       webPreferences: {
         preload: PET_PRELOAD_PATH,
