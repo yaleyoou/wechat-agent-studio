@@ -321,11 +321,204 @@ const PET_HTML = `<!doctype html>
   .state-happy .mascot-svg {
     animation: happy-squish 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 1;
   }
+  .state-action-tug .mascot-svg {
+    animation: wl-tug-body 1.5s ease-in-out 1;
+  }
+  .state-action-hop .mascot-svg {
+    animation: wl-double-hop 0.72s cubic-bezier(0.28, 0.84, 0.42, 1) 2;
+  }
+  .state-action-howl .mascot-svg {
+    animation: wl-howl-body 1.75s cubic-bezier(0.22, 1, 0.36, 1) 1;
+  }
+  .state-action-snack .mascot-svg {
+    animation: wl-snack-body 0.55s ease-in-out 4;
+  }
+  .state-action-shy .mascot-svg {
+    animation: wl-shy-body 1.7s ease-in-out 1;
+  }
+  .state-action-spin .mascot-svg {
+    animation: wl-spin-stretch 1.35s cubic-bezier(0.34, 1.4, 0.55, 1) 1;
+  }
 
   @keyframes happy-squish {
     0%, 100% { transform: translateY(0) scale(1, 1); }
     35% { transform: translateY(-10px) scale(1.06, 0.94); }
     65% { transform: translateY(-4px) scale(0.96, 1.05); }
+  }
+  @keyframes wl-tug-body {
+    0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+    20% { transform: translateY(-3px) rotate(6deg) scale(1.02, 0.98); }
+    45% { transform: translateY(-1px) rotate(-4deg) scale(0.99, 1.01); }
+    70% { transform: translateY(-4px) rotate(5deg) scale(1.03, 0.97); }
+  }
+  @keyframes wl-double-hop {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    18% { transform: translateY(2px) scale(1.09, 0.9); }
+    46% { transform: translateY(-16px) scale(0.93, 1.08); }
+    78% { transform: translateY(1px) scale(1.06, 0.94); }
+  }
+  @keyframes wl-howl-body {
+    0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+    16% { transform: translateY(3px) scale(1.07, 0.92); }
+    36%, 68% { transform: translateY(-9px) rotate(-5deg) scale(1.06, 1.06); }
+    52% { transform: translateY(-11px) rotate(-7deg) scale(1.09, 1.08); }
+    86% { transform: translateY(1px) rotate(2deg) scale(1.02, 0.98); }
+  }
+  @keyframes wl-snack-body {
+    0%, 100% { transform: translateY(0) scale(1, 1); }
+    50% { transform: translateY(-3px) scale(1.03, 0.97); }
+  }
+  @keyframes wl-shy-body {
+    0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+    20% { transform: translateY(4px) rotate(-6deg) scale(0.96, 0.96); }
+    45% { transform: translateY(5px) rotate(6deg) scale(0.95, 0.96); }
+    70% { transform: translateY(4px) rotate(-4deg) scale(0.96, 0.97); }
+  }
+  @keyframes wl-spin-stretch {
+    0% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+    18% { transform: translateY(3px) rotate(-12deg) scale(1.08, 0.9); }
+    48% { transform: translateY(-14px) rotate(360deg) scale(0.96, 1.06); }
+    72% { transform: translateY(-4px) rotate(370deg) scale(1.05, 0.95); }
+    100% { transform: translateY(0) rotate(360deg) scale(1, 1); }
+  }
+
+  /* Wolf-Lamb articulated parts & props */
+  .wl-head-group { transform-origin: 60px 64px; transition: transform 0.25s ease; }
+  .wl-ear-l { transform-origin: 35px 30px; animation: wl-ear-idle-l 5.6s ease-in-out infinite; }
+  .wl-ear-r { transform-origin: 85px 30px; animation: wl-ear-idle-r 6.4s ease-in-out infinite; }
+  .wl-arm-l { transform-origin: 39px 77px; animation: wl-arm-l-idle 4.2s ease-in-out infinite; }
+  .wl-arm-r { transform-origin: 80px 83px; animation: wl-arm-r-idle 3.6s ease-in-out infinite; }
+  .wl-pupils { animation: wl-pupil-look 7.5s ease-in-out infinite; }
+  .wl-tug-lines, .wl-howl-waves, .wl-snack, .wl-sleep-bubble, .wl-blush-extra { opacity: 0; pointer-events: none; transition: opacity 0.18s ease; }
+  .wl-eyes-happy, .wl-eyes-fierce, .wl-eyes-shy, .wl-eyes-star, .wl-eyes-sleep { display: none; }
+  .wl-mouth-happy, .wl-mouth-howl, .wl-mouth-munch, .wl-mouth-shy { display: none; }
+
+  @keyframes wl-ear-idle-l {
+    0%, 84%, 100% { transform: rotate(0deg); }
+    88% { transform: rotate(-10deg); }
+    93% { transform: rotate(5deg); }
+  }
+  @keyframes wl-ear-idle-r {
+    0%, 76%, 100% { transform: rotate(0deg); }
+    80% { transform: rotate(9deg); }
+    85% { transform: rotate(-4deg); }
+  }
+  @keyframes wl-arm-l-idle {
+    0%, 100% { transform: rotate(0deg); }
+    50% { transform: rotate(-5deg) translateY(-1px); }
+  }
+  @keyframes wl-arm-r-idle {
+    0%, 100% { transform: rotate(0deg); }
+    50% { transform: rotate(6deg); }
+  }
+  @keyframes wl-pupil-look {
+    0%, 32%, 100% { transform: translate(0px, 0px); }
+    38%, 54% { transform: translate(2.2px, -0.6px); }
+    62%, 78% { transform: translate(-1.2px, -1.2px); }
+  }
+
+  /* Action 1: Tug wolf hood cheek (signature pose from reference!) */
+  .state-action-tug .wl-arm-l { animation: wl-arm-tug 0.45s ease-in-out 3; }
+  .state-action-tug .wl-tug-lines { opacity: 1; animation: wl-tug-flash 0.45s ease-in-out 3; }
+  .state-action-tug .wl-ear-l { animation: wl-ear-flop 0.45s ease-in-out 3; }
+  .state-action-tug .wl-pupils { transform: translate(-1.8px, -1.8px); animation: none; }
+  @keyframes wl-arm-tug {
+    0%, 100% { transform: rotate(0deg) translate(0, 0); }
+    50% { transform: rotate(-16deg) translate(-2.5px, -3.5px); }
+  }
+  @keyframes wl-tug-flash {
+    0%, 100% { opacity: 0.25; transform: translateX(0); }
+    50% { opacity: 1; transform: translateX(-2px); }
+  }
+  @keyframes wl-ear-flop {
+    0%, 100% { transform: rotate(0deg); }
+    50% { transform: rotate(-16deg); }
+  }
+
+  /* Action 2: Happy hop */
+  .state-action-hop .wl-eyes-idle,
+  .state-happy .wl-eyes-idle,
+  .state-message .wl-eyes-idle { display: none; }
+  .state-action-hop .wl-eyes-happy,
+  .state-happy .wl-eyes-happy,
+  .state-message .wl-eyes-happy { display: inline; }
+  .state-action-hop .wl-mouth-idle,
+  .state-happy .wl-mouth-idle { display: none; }
+  .state-action-hop .wl-mouth-happy,
+  .state-happy .wl-mouth-happy { display: inline; }
+  .state-action-hop .wl-arm-l,
+  .state-action-hop .wl-arm-r { animation: wl-wave-arms 0.36s ease-in-out 4; }
+  .state-action-hop .pet-tail,
+  .state-action-spin .pet-tail { animation-duration: 0.35s; }
+  @keyframes wl-wave-arms {
+    0%, 100% { transform: rotate(0deg); }
+    50% { transform: rotate(-22deg) translateY(-3px); }
+  }
+
+  /* Action 3: Cute fierce wolf howl */
+  .state-action-howl .wl-eyes-idle { display: none; }
+  .state-action-howl .wl-eyes-fierce { display: inline; }
+  .state-action-howl .wl-mouth-idle { display: none; }
+  .state-action-howl .wl-mouth-howl { display: inline; }
+  .state-action-howl .wl-howl-waves { opacity: 1; animation: wl-howl-pulse 0.55s ease-out 3; transform-origin: 60px 18px; }
+  .state-action-howl .wl-ear-l { transform: rotate(10deg); animation: none; }
+  .state-action-howl .wl-ear-r { transform: rotate(-10deg); animation: none; }
+  .state-action-howl .wl-arm-l { transform: rotate(-18deg) translateY(-2px); animation: none; }
+  .state-action-howl .wl-arm-r { transform: rotate(-38deg) translateY(-5px); animation: none; }
+  @keyframes wl-howl-pulse {
+    0% { opacity: 0.2; transform: scale(0.85); }
+    55% { opacity: 1; transform: scale(1.12); }
+    100% { opacity: 0; transform: scale(1.26); }
+  }
+
+  /* Action 4: Sneaky grass-cake snack munch */
+  .state-action-snack .wl-eyes-idle { display: none; }
+  .state-action-snack .wl-eyes-happy { display: inline; }
+  .state-action-snack .wl-mouth-idle { display: none; }
+  .state-action-snack .wl-mouth-munch { display: inline; transform-origin: 60px 72px; animation: wl-munch-jaw 0.34s ease-in-out 6; }
+  .state-action-snack .wl-snack { opacity: 1; transform-origin: 83px 82px; animation: wl-snack-bob 0.45s ease-in-out 5; }
+  .state-action-snack .wl-arm-r { animation: wl-snack-arm 0.45s ease-in-out 5; }
+  .state-action-snack .wl-blush-extra { opacity: 0.55; }
+  @keyframes wl-munch-jaw {
+    0%, 100% { transform: scaleY(1); }
+    50% { transform: scaleY(0.45); }
+  }
+  @keyframes wl-snack-bob {
+    0%, 100% { transform: translate(0, 0) rotate(-6deg) scale(1); }
+    50% { transform: translate(-6px, -6px) rotate(-14deg) scale(1.06); }
+  }
+  @keyframes wl-snack-arm {
+    0%, 100% { transform: rotate(-18deg); }
+    50% { transform: rotate(-36deg) translate(-2px, -3px); }
+  }
+
+  /* Action 5: Shy duck into wolf hood */
+  .state-action-shy .wl-head-group { transform: translateY(4px) scale(0.98, 0.98); }
+  .state-action-shy .wl-eyes-idle { display: none; }
+  .state-action-shy .wl-eyes-shy { display: inline; }
+  .state-action-shy .wl-mouth-idle { display: none; }
+  .state-action-shy .wl-mouth-shy { display: inline; }
+  .state-action-shy .wl-blush-extra { opacity: 0.95; }
+  .state-action-shy .wl-ear-l { transform: rotate(-18deg); animation: none; }
+  .state-action-shy .wl-ear-r { transform: rotate(18deg); animation: none; }
+  .state-action-shy .wl-arm-l { transform: rotate(14deg) translateX(4px); animation: none; }
+  .state-action-shy .wl-arm-r { transform: rotate(-18deg) translateX(-3px); animation: none; }
+
+  /* Action 6: Starry-eyed playful spin stretch */
+  .state-action-spin .wl-eyes-idle { display: none; }
+  .state-action-spin .wl-eyes-star { display: inline; }
+  .state-action-spin .wl-mouth-idle { display: none; }
+  .state-action-spin .wl-mouth-happy { display: inline; }
+  .state-action-spin .wl-arm-l { transform: rotate(-22deg); animation: none; }
+  .state-action-spin .wl-arm-r { transform: rotate(-34deg); animation: none; }
+
+  /* Sleeping state for Wolf-Lamb: droopy eyes + inflating sleep bubble */
+  .state-sleeping .wl-eyes-idle { display: none; }
+  .state-sleeping .wl-eyes-sleep { display: inline; }
+  .state-sleeping .wl-sleep-bubble { opacity: 0.92; transform-origin: 62px 66px; animation: wl-bubble-breathe 4.8s ease-in-out infinite; }
+  @keyframes wl-bubble-breathe {
+    0%, 100% { transform: scale(0.72); opacity: 0.78; }
+    50% { transform: scale(1.22); opacity: 0.96; }
   }
 
   @keyframes idle-breathe {
@@ -841,6 +1034,233 @@ const PET_HTML = `<!doctype html>
 
   <script>
     const CHARACTER_SVGS = {
+      "wolf-lamb": \`
+        <svg class="mascot-svg" viewBox="0 0 120 120" fill="none">
+          <defs>
+            <radialGradient id="wlHoodGrad" cx="36%" cy="22%" r="74%">
+              <stop offset="0%" stop-color="#A6ACB8"/>
+              <stop offset="48%" stop-color="#7D8390"/>
+              <stop offset="100%" stop-color="#585E6B"/>
+            </radialGradient>
+            <radialGradient id="wlHoodRim" cx="50%" cy="8%" r="60%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+              <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="wlBodyGrad" cx="40%" cy="24%" r="76%">
+              <stop offset="0%" stop-color="#9298A5"/>
+              <stop offset="60%" stop-color="#727885"/>
+              <stop offset="100%" stop-color="#525864"/>
+            </radialGradient>
+            <radialGradient id="wlFaceGrad" cx="44%" cy="34%" r="70%">
+              <stop offset="0%" stop-color="#FFF4EA"/>
+              <stop offset="66%" stop-color="#FFE1C9"/>
+              <stop offset="100%" stop-color="#F0BE9E"/>
+            </radialGradient>
+            <radialGradient id="wlWoolGrad" cx="42%" cy="30%" r="74%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="72%" stop-color="#F5F3F0"/>
+              <stop offset="100%" stop-color="#DFDBD6"/>
+            </radialGradient>
+            <radialGradient id="wlWolfNoseGrad" cx="34%" cy="26%" r="70%">
+              <stop offset="0%" stop-color="#8A5754"/>
+              <stop offset="52%" stop-color="#4D2C2D"/>
+              <stop offset="100%" stop-color="#271415"/>
+            </radialGradient>
+            <radialGradient id="wlSkinLimbGrad" cx="38%" cy="30%" r="72%">
+              <stop offset="0%" stop-color="#FFF2E6"/>
+              <stop offset="70%" stop-color="#FFDEC5"/>
+              <stop offset="100%" stop-color="#EEBD9D"/>
+            </radialGradient>
+            <radialGradient id="wlBubbleGrad" cx="32%" cy="30%" r="70%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+              <stop offset="45%" stop-color="#BAE6FD" stop-opacity="0.62"/>
+              <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.38"/>
+            </radialGradient>
+          </defs>
+
+          <!-- Ground soft 3D shadow -->
+          <ellipse cx="60" cy="110.5" rx="28" ry="5.2" fill="rgba(0,0,0,0.26)"/>
+
+          <!-- Fluffy wagging grey wolf tail -->
+          <g class="pet-tail" style="transform-origin: 82px 92px;">
+            <path d="M81 94C96 94 108 82 104 69C101 61 91 65 91 74C91 81 86 86 79 87Z" fill="url(#wlBodyGrad)" stroke="#2E2628" stroke-width="2.3" stroke-linejoin="round"/>
+            <path d="M104 69C101 63 94 65 92 71C96 73 101 72 104 69Z" fill="#D5D9E1" opacity="0.9"/>
+          </g>
+
+          <!-- Plump 3D grey wolf onesie torso -->
+          <path d="M38 77C35 88 37 101 44 106C51 109.5 69 109.5 76 106C83 101 85 88 82 77Z" fill="url(#wlBodyGrad)" stroke="#2E2628" stroke-width="2.4" stroke-linejoin="round"/>
+          <!-- Soft plush belly patch & neck shadow -->
+          <ellipse cx="60" cy="95.5" rx="14.5" ry="10.2" fill="#9AA0AC" opacity="0.52"/>
+          <path d="M44 82C51 87 69 87 76 82" stroke="#3F444F" stroke-width="3" stroke-linecap="round" opacity="0.35"/>
+
+          <!-- Tiny cream stubby feet -->
+          <ellipse cx="47.5" cy="107.2" rx="6.4" ry="3.8" fill="url(#wlSkinLimbGrad)" stroke="#2E2628" stroke-width="2.1"/>
+          <ellipse cx="72.5" cy="107.2" rx="6.4" ry="3.8" fill="url(#wlSkinLimbGrad)" stroke="#2E2628" stroke-width="2.1"/>
+
+          <!-- Articulated Head & Plush Wolf Hood Group -->
+          <g class="wl-head-group">
+            <!-- Howl sound-wave arcs (revealed during wolf-howl action!) -->
+            <g class="wl-howl-waves">
+              <path d="M46 11C52 6.5 68 6.5 74 11" stroke="#FBBF24" stroke-width="2.4" stroke-linecap="round"/>
+              <path d="M51 5.5C56 2.5 64 2.5 69 5.5" stroke="#F59E0B" stroke-width="2.1" stroke-linecap="round"/>
+              <path d="M36 16L31 12M84 16L89 12" stroke="#FBBF24" stroke-width="2.2" stroke-linecap="round"/>
+            </g>
+
+            <!-- Left Wolf Ear -->
+            <g class="wl-ear-l">
+              <path d="M26 42L19 14L46 24.5Z" fill="url(#wlHoodGrad)" stroke="#2E2628" stroke-width="2.4" stroke-linejoin="round"/>
+              <path d="M27.5 36.5L23.5 20.5L39.5 26.5Z" fill="#D8DCE4" stroke="#5E636E" stroke-width="0.9" stroke-linejoin="round"/>
+            </g>
+
+            <!-- Right Wolf Ear -->
+            <g class="wl-ear-r">
+              <path d="M94 42L101 14L74 24.5Z" fill="url(#wlHoodGrad)" stroke="#2E2628" stroke-width="2.4" stroke-linejoin="round"/>
+              <path d="M92.5 36.5L96.5 20.5L80.5 26.5Z" fill="#D8DCE4" stroke="#5E636E" stroke-width="0.9" stroke-linejoin="round"/>
+            </g>
+
+            <!-- Plush 3D Grey Wolf Hood with signature right-side cheek fur tuft -->
+            <path d="M19.5 55C18.5 31 36 17 60 17C84 17 101.5 31 100.5 55C100.5 61 105 66 102.5 72C100.5 76.5 95 76.5 91.5 75C84.5 84 73.5 88.5 60 88.5C40 88.5 20.5 77.5 19.5 55Z" fill="url(#wlHoodGrad)" stroke="#2E2628" stroke-width="2.5" stroke-linejoin="round"/>
+            <!-- Soft plush 3D top crown highlight & rim bounce light -->
+            <ellipse cx="53" cy="26.5" rx="23" ry="8" fill="url(#wlHoodRim)"/>
+            <path d="M28 73C38 83 50 86 60 86C72 86 83 82 90 73" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" opacity="0.16"/>
+
+            <!-- Wolf Hood cute dot eyes & rosy cheeks -->
+            <ellipse cx="41.5" cy="31" rx="2.9" ry="3.3" fill="#221C1E"/>
+            <circle cx="40.6" cy="29.9" r="0.95" fill="#FFFFFF" opacity="0.85"/>
+            <ellipse cx="78.5" cy="31" rx="2.9" ry="3.3" fill="#221C1E"/>
+            <circle cx="77.6" cy="29.9" r="0.95" fill="#FFFFFF" opacity="0.85"/>
+            <ellipse cx="31.2" cy="41.8" rx="6.6" ry="3.9" fill="#F596A5" opacity="0.92"/>
+            <ellipse cx="88.8" cy="41.8" rx="6.6" ry="3.9" fill="#F596A5" opacity="0.92"/>
+
+            <!-- Inner fluffy white sheep wool circle + prominent scalloped cloud puffs! -->
+            <circle cx="60" cy="61.5" r="25.5" fill="url(#wlWoolGrad)" stroke="#2E2628" stroke-width="2.3"/>
+            <!-- Soft peach face framed by clear puffy white wool scallops on left & right -->
+            <path d="M43 45.5C47.5 40.5 53.5 39 60 39C66.5 39 72.5 40.5 77 45.5C75.5 48.2 76.8 51.8 79.4 53.4C77.2 56.5 77.2 61.5 79.4 64.8C76.6 67 75.6 71.2 76.8 74.5C72.5 80 66.5 83.2 60 83.2C53.5 83.2 47.5 80 43.2 74.5C44.4 71.2 43.4 67 40.6 64.8C42.8 61.5 42.8 56.5 40.6 53.4C43.2 51.8 44.5 48.2 43 45.5Z" fill="url(#wlFaceGrad)" stroke="#E3B99E" stroke-width="1.2"/>
+            <!-- Crisp wool cloud contour lines hugging left & right cheeks (just like reference!) -->
+            <path d="M42.6 46.5C39.2 48.5 39.2 53.2 41.2 55C38.4 57.5 38.4 62.5 41.2 65.2C39.2 68 40.2 72.8 43.2 74.6" stroke="#3D312E" stroke-width="1.35" stroke-linecap="round" fill="none"/>
+            <path d="M77.4 46.5C80.8 48.5 80.8 53.2 78.8 55C81.6 57.5 81.6 62.5 78.8 65.2C80.8 68 79.8 72.8 76.8 74.6" stroke="#3D312E" stroke-width="1.35" stroke-linecap="round" fill="none"/>
+
+            <!-- Cute little wolf teeth peeking on the inner hood rim -->
+            <path d="M45.5 39.8L48.8 45L52.2 40.8Z" fill="#FFFFFF" stroke="#2E2628" stroke-width="1.35" stroke-linejoin="round"/>
+            <path d="M67.8 40.8L71.2 45L74.5 39.8Z" fill="#FFFFFF" stroke="#2E2628" stroke-width="1.35" stroke-linejoin="round"/>
+            <!-- Wolf Hood smooth upper lip overlapping forehead -->
+            <path d="M44.5 36.2C48.8 43.4 55.8 44.6 60 43C64.2 44.6 71.2 43.4 75.5 36.2" fill="url(#wlHoodGrad)" stroke="#2E2628" stroke-width="2.1" stroke-linecap="round"/>
+
+            <!-- Signature glossy 3D burgundy-brown wolf nose -->
+            <ellipse cx="60" cy="37" rx="7.6" ry="4.7" fill="url(#wlWolfNoseGrad)" stroke="#2E2628" stroke-width="1.9"/>
+            <ellipse cx="57.2" cy="35.3" rx="2.7" ry="1.25" fill="#FFFFFF" opacity="0.88" transform="rotate(-12 57.2 35.3)"/>
+
+            <!-- Lamb soft rosy cheeks (+ extra shy blush layer) -->
+            <ellipse cx="45.5" cy="66.5" rx="3.7" ry="1.9" fill="#F49BA7" opacity="0.82"/>
+            <ellipse cx="74.5" cy="66.5" rx="3.7" ry="1.9" fill="#F49BA7" opacity="0.82"/>
+            <ellipse class="wl-blush-extra" cx="45.5" cy="66.5" rx="5.5" ry="3.1" fill="#FB7185"/>
+            <ellipse class="wl-blush-extra" cx="74.5" cy="66.5" rx="5.5" ry="3.1" fill="#FB7185"/>
+
+            <!-- Expression 1: Idle Curious Round Eyes (blinking + pupil glance!) -->
+            <g class="wl-eyes-idle eyes-normal" style="transform-origin: 60px 58px;">
+              <path d="M47 49.5C49.5 47 53.2 47 55.2 49.2" stroke="#3B2E2B" stroke-width="1.6" stroke-linecap="round"/>
+              <path d="M64.8 49.2C66.8 47 70.5 47 73 49.5" stroke="#3B2E2B" stroke-width="1.6" stroke-linecap="round"/>
+              <circle cx="51.2" cy="58" r="6.3" fill="#FFFFFF" stroke="#2E2628" stroke-width="1.75"/>
+              <circle cx="68.8" cy="58" r="6.3" fill="#FFFFFF" stroke="#2E2628" stroke-width="1.75"/>
+              <g class="wl-pupils">
+                <circle cx="52.8" cy="57.2" r="2.9" fill="#231D1F"/>
+                <circle cx="51.6" cy="55.8" r="1.15" fill="#FFFFFF"/>
+                <circle cx="53.9" cy="58.4" r="0.55" fill="#FFFFFF" opacity="0.75"/>
+                <circle cx="67.2" cy="57.2" r="2.9" fill="#231D1F"/>
+                <circle cx="66.0" cy="55.8" r="1.15" fill="#FFFFFF"/>
+                <circle cx="68.3" cy="58.4" r="0.55" fill="#FFFFFF" opacity="0.75"/>
+              </g>
+            </g>
+
+            <!-- Expression 2: Happy Crescent Eyes (^ ^) -->
+            <g class="wl-eyes-happy">
+              <path d="M45.8 58.5C48.2 53 54 53 56.4 58.5" stroke="#2E2628" stroke-width="2.6" stroke-linecap="round"/>
+              <path d="M63.6 58.5C66 53 71.8 53 74.2 58.5" stroke="#2E2628" stroke-width="2.6" stroke-linecap="round"/>
+            </g>
+
+            <!-- Expression 3: Adorable Fierce Wolf Eyes -->
+            <g class="wl-eyes-fierce">
+              <path d="M45.5 48L55.5 51.2" stroke="#2E2628" stroke-width="2.1" stroke-linecap="round"/>
+              <path d="M74.5 48L64.5 51.2" stroke="#2E2628" stroke-width="2.1" stroke-linecap="round"/>
+              <circle cx="51.2" cy="58" r="6" fill="#FFFFFF" stroke="#2E2628" stroke-width="1.8"/>
+              <circle cx="68.8" cy="58" r="6" fill="#FFFFFF" stroke="#2E2628" stroke-width="1.8"/>
+              <circle cx="51.6" cy="57.6" r="2.7" fill="#231D1F"/>
+              <circle cx="50.6" cy="56.3" r="1.1" fill="#FFFFFF"/>
+              <circle cx="68.4" cy="57.6" r="2.7" fill="#231D1F"/>
+              <circle cx="67.4" cy="56.3" r="1.1" fill="#FFFFFF"/>
+            </g>
+
+            <!-- Expression 4: Shy Bashful Eyes (> <) -->
+            <g class="wl-eyes-shy">
+              <path d="M46.5 54.5L54.8 58L46.5 61.5" stroke="#2E2628" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M73.5 54.5L65.2 58L73.5 61.5" stroke="#2E2628" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+
+            <!-- Expression 5: Sparkling Star Eyes (★ ★) -->
+            <g class="wl-eyes-star">
+              <path d="M51.2 51.5L53 56.2L57.7 58L53 59.8L51.2 64.5L49.4 59.8L44.7 58L49.4 56.2Z" fill="#FBBF24" stroke="#B45309" stroke-width="1.2" stroke-linejoin="round"/>
+              <path d="M68.8 51.5L70.6 56.2L75.3 58L70.6 59.8L68.8 64.5L67 59.8L62.3 58L67 56.2Z" fill="#FBBF24" stroke="#B45309" stroke-width="1.2" stroke-linejoin="round"/>
+            </g>
+
+            <!-- Expression 6: Sleeping Cozy Eyes (- -) -->
+            <g class="wl-eyes-sleep">
+              <path d="M45.8 58.5C48.6 61.8 53.4 61.8 56.2 58.5" stroke="#4B3E3A" stroke-width="2.3" stroke-linecap="round"/>
+              <path d="M63.8 58.5C66.6 61.8 71.4 61.8 74.2 58.5" stroke="#4B3E3A" stroke-width="2.3" stroke-linecap="round"/>
+            </g>
+
+            <!-- Cute glossy lamb nose -->
+            <ellipse cx="60" cy="65.8" rx="4.1" ry="2.6" fill="#231D1F"/>
+            <ellipse cx="58.6" cy="64.9" rx="1.25" ry="0.65" fill="#FFFFFF" opacity="0.88"/>
+
+            <!-- Mouth variants -->
+            <path class="wl-mouth-idle" d="M57 74.2L60 71L63 74.2" stroke="#2E2628" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            <g class="wl-mouth-happy">
+              <path d="M55.2 71.5C57.2 76.8 62.8 76.8 64.8 71.5Z" fill="#FB7185" stroke="#2E2628" stroke-width="1.7" stroke-linejoin="round"/>
+            </g>
+            <g class="wl-mouth-howl">
+              <ellipse cx="60" cy="74" rx="3.8" ry="4.4" fill="#F43F5E" stroke="#2E2628" stroke-width="1.8"/>
+              <ellipse cx="60" cy="75.5" rx="2.1" ry="1.4" fill="#FDA4AF"/>
+            </g>
+            <g class="wl-mouth-munch">
+              <path d="M55.5 72.5C57.5 75.5 60 75 60 72.5C60 75 62.5 75.5 64.5 72.5" stroke="#2E2628" stroke-width="1.9" stroke-linecap="round"/>
+            </g>
+            <path class="wl-mouth-shy" d="M56.5 73.2C57.8 71.8 59.2 74.4 60.5 73.2C61.8 72 62.8 73.8 63.8 72.8" stroke="#2E2628" stroke-width="1.8" stroke-linecap="round"/>
+
+            <!-- Sleeping translucent 3D snot/sleep bubble -->
+            <g class="wl-sleep-bubble">
+              <circle cx="66" cy="70.5" r="6.8" fill="url(#wlBubbleGrad)" stroke="#7DD3FC" stroke-width="1.3"/>
+              <ellipse cx="63.8" cy="68.3" rx="2.2" ry="1.15" fill="#FFFFFF" opacity="0.9" transform="rotate(-25 63.8 68.3)"/>
+            </g>
+          </g>
+
+          <!-- Foreground Right Cream Arm (cleanly above hood cheek for waving & holding snack!) -->
+          <g class="wl-arm-r">
+            <path d="M78.5 83.5C86 85.5 91.5 91.5 87.8 97C84.8 101 79.2 98 77.2 92.2" fill="url(#wlSkinLimbGrad)" stroke="#2E2628" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+
+          <!-- Foreground 3D Grass-Cake Snack Prop (clearly visible in right paw during snack-munch!) -->
+          <g class="wl-snack">
+            <path d="M72 80L94 74.5L97.5 87.5L75.5 93Z" fill="#86EFAC" stroke="#2E2628" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M73.8 86.2L95.6 80.8" stroke="#FFFBEB" stroke-width="3" stroke-linecap="round"/>
+            <path d="M72 80C76.5 73.5 88 72 94 74.5C90 78.2 78 81 72 80Z" fill="#FEF9C3" stroke="#2E2628" stroke-width="1.7" stroke-linejoin="round"/>
+            <circle cx="83.5" cy="73.5" r="4" fill="#FB7185" stroke="#2E2628" stroke-width="1.6"/>
+            <circle cx="82.2" cy="72.2" r="1.25" fill="#FFFFFF"/>
+            <path d="M86.5 70.5C89.5 68.2 91.8 69.8 90 72" stroke="#22C55E" stroke-width="1.8" stroke-linecap="round"/>
+          </g>
+
+          <!-- Signature Lifted Left Cream Arm tugging the wolf hood cheek (with cartoon motion lines!) -->
+          <g class="wl-arm-l">
+            <path d="M38.5 83.5C25.5 79.5 16.5 69.5 17.5 56.5C18 51.8 22.2 50.8 24.4 53.6C25.6 55.2 25.5 58 24.8 60.6C24.5 66.5 29 72.5 39.5 75.5" fill="url(#wlSkinLimbGrad)" stroke="#2E2628" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+            <!-- Cute little rounded fingers gripping the wolf hood edge -->
+            <path d="M21.2 53.8C22.8 54.4 23.4 55.8 22.5 57.1" stroke="#2E2628" stroke-width="1.5" stroke-linecap="round"/>
+            <path d="M22.2 57.2C23.8 57.8 24.1 59.2 23.1 60.3" stroke="#2E2628" stroke-width="1.5" stroke-linecap="round"/>
+            <g class="wl-tug-lines">
+              <path d="M13 56C11.5 52.5 12 49 14.5 47" stroke="#2E2628" stroke-width="1.8" stroke-linecap="round"/>
+              <path d="M9.5 57.5C8 53.5 8.8 49.5 11.2 47" stroke="#2E2628" stroke-width="1.5" stroke-linecap="round" opacity="0.75"/>
+            </g>
+          </g>
+        </svg>
+      \`,
       "cyber-cat": \`
         <svg class="mascot-svg" viewBox="0 0 110 110" fill="none">
           <!-- Tail -->
@@ -976,6 +1396,73 @@ const PET_HTML = `<!doctype html>
         </svg>
       \`
     };
+
+    const INTERACTIVE_ACTIONS = [
+      {
+        state: "action-tug",
+        durationMs: 1750,
+        particles: ["✨", "❓", "💫"],
+        wolfLine: "哎呀，狼皮帽子差点滑下来啦～",
+        genericLine: "歪头卖个萌！有什么需要我帮忙的吗～",
+      },
+      {
+        state: "action-hop",
+        durationMs: 1650,
+        particles: ["💛", "✨", "💖"],
+        wolfLine: "摸摸头！今天也要顺顺利利呀～",
+        genericLine: "摸摸头！今天也要顺顺利利 ✨",
+      },
+      {
+        state: "action-howl",
+        durationMs: 1950,
+        particles: ["🐺", "💨", "⚡"],
+        wolfLine: "嗷呜——！怕不怕！其实我还是懒羊羊啦 🐑",
+        genericLine: "元气满满！随时待命帮你冲锋陷阵～",
+      },
+      {
+        state: "action-snack",
+        durationMs: 2250,
+        particles: ["🍰", "🍀", "✨"],
+        wolfLine: "偷偷炫一口青草蛋糕，陪你继续加油！",
+        genericLine: "补充一下能量，工作学习都要加油哦～",
+      },
+      {
+        state: "action-shy",
+        durationMs: 1850,
+        particles: ["🌸", "💕", "💗"],
+        wolfLine: "别一直戳人家嘛，狼耳朵都要红啦…",
+        genericLine: "别一直戳人家嘛，耳朵都要红啦～",
+      },
+      {
+        state: "action-spin",
+        durationMs: 1600,
+        particles: ["⭐", "💫", "✨"],
+        wolfLine: "伸个大懒腰～记得起来喝口水活动下哦！",
+        genericLine: "原地转个圈！双击我可以打开主工作台哦",
+      },
+    ];
+    let actionDeck = [];
+    let lastActionState = "";
+    let idleAutoTimer = null;
+
+    function pickNextInteractiveAction() {
+      if (actionDeck.length === 0) {
+        actionDeck = INTERACTIVE_ACTIONS.slice();
+        for (let i = actionDeck.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = actionDeck[i];
+          actionDeck[i] = actionDeck[j];
+          actionDeck[j] = tmp;
+        }
+        if (actionDeck.length > 1 && actionDeck[0].state === lastActionState) {
+          const first = actionDeck.shift();
+          actionDeck.push(first);
+        }
+      }
+      const next = actionDeck.shift();
+      lastActionState = next.state;
+      return next;
+    }
 
     const PAT_LINES = [
       "随时待命～有消息第一时间喊你",
@@ -1215,7 +1702,13 @@ const PET_HTML = `<!doctype html>
         "state-working",
         "state-message",
         "state-reminder",
-        "state-happy"
+        "state-happy",
+        "state-action-tug",
+        "state-action-hop",
+        "state-action-howl",
+        "state-action-snack",
+        "state-action-shy",
+        "state-action-spin"
       );
       if (tempState) {
         canvas.classList.add("state-" + tempState);
@@ -1231,7 +1724,10 @@ const PET_HTML = `<!doctype html>
         if (imgEl) {
           let desiredSrc = customPetState.idleDataUrl;
           if (
-            (tempState === "happy" || tempState === "message" || tempState === "reminder") &&
+            (tempState === "happy" ||
+              tempState === "message" ||
+              tempState === "reminder" ||
+              (tempState && tempState.startsWith("action-"))) &&
             customPetState.happyDataUrl
           ) {
             desiredSrc = customPetState.happyDataUrl;
@@ -1297,17 +1793,39 @@ const PET_HTML = `<!doctype html>
     }
 
     function spawnHearts(symbol) {
-      for (let i = 0; i < 3; i++) {
+      const list = Array.isArray(symbol) && symbol.length > 0 ? symbol : [symbol || "✨"];
+      const count = Math.max(3, list.length);
+      for (let i = 0; i < count; i++) {
         const span = document.createElement("span");
         span.className = "heart-pop";
-        span.textContent = symbol || "✨";
-        span.style.left = (24 + Math.random() * 52) + "%";
-        span.style.top = (16 + Math.random() * 24) + "%";
-        span.style.animationDelay = (i * 0.11) + "s";
+        span.textContent = list[i % list.length];
+        span.style.left = (20 + Math.random() * 58) + "%";
+        span.style.top = (12 + Math.random() * 28) + "%";
+        span.style.animationDelay = (i * 0.1) + "s";
         particles.appendChild(span);
-        setTimeout(() => span.remove(), 1100);
+        setTimeout(() => span.remove(), 1150);
       }
     }
+
+    function scheduleIdleAutonomousPlay() {
+      if (idleAutoTimer) clearTimeout(idleAutoTimer);
+      const waitMs = 15000 + Math.floor(Math.random() * 11000);
+      idleAutoTimer = setTimeout(() => {
+        if (
+          !dragging &&
+          !tempState &&
+          !runtime.sleeping &&
+          !(runtime.inFlightCount > 0 || runtime.subagentCount > 0) &&
+          currentChar === "wolf-lamb"
+        ) {
+          const subtlePool = ["action-tug", "action-snack", "action-hop"];
+          const pick = subtlePool[Math.floor(Math.random() * subtlePool.length)];
+          setTempState(pick, 1700);
+        }
+        scheduleIdleAutonomousPlay();
+      }, waitMs);
+    }
+    scheduleIdleAutonomousPlay();
 
     function hideBubble() {
       if (bubbleTimer) {
@@ -1491,17 +2009,37 @@ const PET_HTML = `<!doctype html>
       if (e.detail === 1) firstClickDragged = dragMoved;
       if (dragMoved || e.detail > 1) return;
       e.stopPropagation();
-      spawnHearts("💛");
-      setTempState("happy", 1400);
-      if (bubble.classList.contains("hidden")) {
-        const pool =
+      const act = pickNextInteractiveAction();
+      spawnHearts(act.particles);
+      // Force animation replay cleanly even on rapid consecutive clicks
+      tempState = "";
+      applyVisualState();
+      void petWrap.offsetWidth;
+      setTempState(act.state, act.durationMs);
+      const isAlertBubbleOpen =
+        !bubble.classList.contains("hidden") &&
+        (bubble.classList.contains("kind-reminder") || bubble.classList.contains("kind-message"));
+      if (!isAlertBubbleOpen) {
+        const customPool =
           customPetState && Array.isArray(customPetState.patLines) && customPetState.patLines.length > 0
             ? customPetState.patLines
-            : PAT_LINES;
-        const line = pool[Math.floor(Math.random() * pool.length)];
+            : null;
+        const line = customPool
+          ? customPool[Math.floor(Math.random() * customPool.length)]
+          : currentChar === "wolf-lamb"
+            ? act.wolfLine
+            : act.genericLine;
+        const defaultTag =
+          currentChar === "wolf-lamb"
+            ? "披狼皮懒羊羊"
+            : currentChar === "mochi-spirit"
+              ? "糯米团子"
+              : currentChar === "aurora-fox"
+                ? "极光小狐"
+                : "赛博黑猫";
         showBubble({
           kind: "pat",
-          tag: (customPetState && customPetState.name) || "灵宠互动",
+          tag: (customPetState && customPetState.name) || defaultTag,
           title: "",
           body: line,
           durationMs: 3600,
@@ -2061,6 +2599,7 @@ export class DesktopPetManager {
   getDisplayName(): string {
     const custom = (this.config.customPets || []).find((p) => p.id === this.config.character);
     if (custom?.name) return custom.name;
+    if (this.config.character === "wolf-lamb") return "披狼皮懒羊羊";
     if (this.config.character === "mochi-spirit") return "糯米团子";
     if (this.config.character === "aurora-fox") return "极光小狐";
     return "赛博黑猫";
@@ -2568,6 +3107,12 @@ export class DesktopPetManager {
 
     const customPets = this.config.customPets || [];
     const petSubmenu: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: "披狼皮懒羊羊",
+        type: "radio",
+        checked: this.config.character === "wolf-lamb",
+        click: () => setChar("wolf-lamb"),
+      },
       {
         label: "赛博黑猫",
         type: "radio",

@@ -380,6 +380,8 @@ export interface ResolvedThreadModelRouting {
  *   later switched to another harness, unmistakable foreign model IDs are dropped cleanly.
  */
 export const PET_PERSONA_DEFAULT_PROMPTS: Record<string, string> = {
+  "wolf-lamb":
+    "你是披着灰狼外衣的懒羊羊桌面灵宠：表面爱奶凶地假装大灰狼（偶尔「嗷呜」一下装酷），其实软萌贪吃青草蛋糕又超级护短贴心；平时闲聊与提醒软糯有趣，遇到代码、实验与正事时立刻认真靠谱、干脆利落。",
   "cyber-cat":
     "你是一只常驻在主人桌面的赛博黑猫灵宠：聪明、利落、带一点恰到好处的微傲娇和护短感；平时回复干脆有温度，偶尔会用一两句轻快自然的猫系小吐槽拉近距离，但绝不啰嗦。",
   "mochi-spirit":
@@ -408,11 +410,13 @@ export function resolveActivePetPersona(
   const customPet = (cfg.desktopPet?.customPets || []).find((p) => p.id === activeChar);
   const speciesLabel =
     customPet?.name ||
-    (activeChar === "mochi-spirit"
-      ? "糯米团子"
-      : activeChar === "aurora-fox"
-        ? "极光小狐"
-        : "赛博黑猫");
+    (activeChar === "wolf-lamb"
+      ? "披狼皮懒羊羊"
+      : activeChar === "mochi-spirit"
+        ? "糯米团子"
+        : activeChar === "aurora-fox"
+          ? "极光小狐"
+          : "赛博黑猫");
   const raw = cfg.petPersona || {};
   const preset = raw.preset || (customPet ? "custom" : activeChar);
   const defaultPrompt =

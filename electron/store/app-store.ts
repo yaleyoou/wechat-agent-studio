@@ -1228,7 +1228,13 @@ export class AppStore {
             const name = typeof obj.name === "string" ? obj.name.trim().slice(0, 28) : "";
             const idleImageFile = safeAssetName(obj.idleImageFile);
             if (!id || !name || !idleImageFile || seen.has(id)) continue;
-            if (id === "cyber-cat" || id === "mochi-spirit" || id === "aurora-fox") continue;
+            if (
+              id === "wolf-lamb" ||
+              id === "cyber-cat" ||
+              id === "mochi-spirit" ||
+              id === "aurora-fox"
+            )
+              continue;
             seen.add(id);
             const happyImageFile = safeAssetName(obj.happyImageFile);
             const sleepImageFile = safeAssetName(obj.sleepImageFile);
@@ -1265,7 +1271,8 @@ export class AppStore {
         const rawChar = patch.desktopPet?.character;
         const isValidChar = (c: unknown): c is DesktopPetCharacterId =>
           typeof c === "string" &&
-          (c === "cyber-cat" ||
+          (c === "wolf-lamb" ||
+            c === "cyber-cat" ||
             c === "mochi-spirit" ||
             c === "aurora-fox" ||
             validCustomIds.has(c));
@@ -1343,6 +1350,7 @@ export class AppStore {
           autoExtractMemory: true,
         };
         const validPresets = new Set([
+          "wolf-lamb",
           "cyber-cat",
           "mochi-spirit",
           "aurora-fox",

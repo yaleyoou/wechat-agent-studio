@@ -9,7 +9,11 @@ export type SandboxMode = "danger-full-access" | "workspace-write" | "read-only"
 
 export type UiSkinId = "obsidian" | "mist" | "jade" | "latte" | "nord" | "aurora";
 
-export type BuiltinDesktopPetCharacterId = "cyber-cat" | "mochi-spirit" | "aurora-fox";
+export type BuiltinDesktopPetCharacterId =
+  | "wolf-lamb"
+  | "cyber-cat"
+  | "mochi-spirit"
+  | "aurora-fox";
 
 export type DesktopPetCharacterId = BuiltinDesktopPetCharacterId | (string & {});
 
@@ -96,6 +100,7 @@ export interface CliHookInstallStatus {
 }
 
 export type PetPersonaPresetId =
+  | "wolf-lamb"
   | "cyber-cat"
   | "mochi-spirit"
   | "aurora-fox"

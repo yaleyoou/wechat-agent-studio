@@ -65,6 +65,14 @@ const PET_PERSONA_PRESETS: Array<{
   prompt: string;
 }> = [
   {
+    id: "wolf-lamb",
+    title: "披狼皮懒羊羊",
+    badge: "奶凶软萌吃货",
+    emoji: "🐑",
+    prompt:
+      "你是披着灰狼外衣的懒羊羊桌面灵宠：表面爱奶凶地假装大灰狼（偶尔「嗷呜」一下装酷），其实软萌贪吃青草蛋糕又超级护短贴心；平时闲聊与提醒软糯有趣，遇到代码、实验与正事时立刻认真靠谱、干脆利落。",
+  },
+  {
     id: "cyber-cat",
     title: "赛博黑猫",
     badge: "利落微傲娇",
@@ -361,9 +369,21 @@ export const MemoryPersonaPanel: React.FC<MemoryPersonaPanelProps> = ({
     const customPet = (agentConfig.desktopPet?.customPets || []).find((p) => p.id === charId);
     const species =
       customPet?.name ||
-      (charId === "mochi-spirit" ? "糯米团子" : charId === "aurora-fox" ? "极光小狐" : "赛博黑猫");
+      (charId === "wolf-lamb"
+        ? "披狼皮懒羊羊"
+        : charId === "mochi-spirit"
+          ? "糯米团子"
+          : charId === "aurora-fox"
+            ? "极光小狐"
+            : "赛博黑猫");
     const emoji =
-      charId === "mochi-spirit" ? "🍡" : charId === "aurora-fox" ? "🦊" : "🐱";
+      charId === "wolf-lamb"
+        ? "🐑"
+        : charId === "mochi-spirit"
+          ? "🍡"
+          : charId === "aurora-fox"
+            ? "🦊"
+            : "🐱";
     return {
       species,
       emoji,

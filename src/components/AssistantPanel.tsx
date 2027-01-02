@@ -1037,9 +1037,21 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     const customPet = (agentConfig.desktopPet?.customPets || []).find((p) => p.id === charId);
     const defaultName =
       customPet?.name ||
-      (charId === "mochi-spirit" ? "糯米团子" : charId === "aurora-fox" ? "极光小狐" : "赛博黑猫");
+      (charId === "wolf-lamb"
+        ? "披狼皮懒羊羊"
+        : charId === "mochi-spirit"
+          ? "糯米团子"
+          : charId === "aurora-fox"
+            ? "极光小狐"
+            : "赛博黑猫");
     const emoji =
-      charId === "mochi-spirit" ? "🍡" : charId === "aurora-fox" ? "🦊" : "🐱";
+      charId === "wolf-lamb"
+        ? "🐑"
+        : charId === "mochi-spirit"
+          ? "🍡"
+          : charId === "aurora-fox"
+            ? "🦊"
+            : "🐱";
     return {
       name: (agentConfig.petPersona?.name || "").trim() || defaultName,
       species: defaultName,
