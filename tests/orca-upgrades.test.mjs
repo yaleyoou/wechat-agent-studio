@@ -1442,9 +1442,9 @@ test("CliMonitorManager: post_tool guard, subagent dedup, and cmux live reconcil
   assert.equal(fs.existsSync(childFile), false, "Completed child subagent file should be cleaned up");
   fs.unlinkSync(parentFile);
 
-  // 3) cmux live reconciliation:
+  // 3) cmux fallback reconciliation:
   //    - Moved tab updates workspaceId + label from cmux tree
-  //    - Stuck yellow hook file flips to green ready + chime when cmux reports working -> idle!
+  //    - Hook-backed sessions stay controlled by their own lifecycle events
   //    - 10-day-old idle/working cmux tab produces ZERO fake stars!
   //    - Fresh pre-existing cmux tab (no hook file) shows yellow -> green on idle -> clears on focus!
   const stuckStart = Date.now() - 120_000;
@@ -1575,14 +1575,14 @@ test("CliMonitorManager: post_tool guard, subagent dedup, and cmux live reconcil
   list = await mgr.rescan();
   const dsaDone = list.find((s) => s.cmuxSurfaceId === "SURF-DSA");
   const preWait = list.find((s) => s.cmuxSurfaceId === "SURF-PREEXIST");
-  assert.equal(dsaDone?.state, "ready", "Stuck yellow Codex session must flip green via cmux idle/notification");
+  assert.equal(dsaDone?.state, "running", "Hook-backed Codex session must stay controlled by its own Stop hook");
   assert.equal(preWait?.state, "waiting", "Pre-existing AGY asking Approve plan must flip to green waiting star");
-  assert.ok(sounds.includes("ready") || sounds.includes("waiting"), "Chime must play on cmux-reconciled transition");
+  assert.ok(sounds.includes("waiting"), "cmux fallback must still play the waiting chime");
 
-  // Focusing SURF-DSA dismisses its green star immediately
-  currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-DSA" };
-  const dismissed1 = await mgr.checkFocusedTerminalAndDismiss();
-  assert.deepEqual(dismissed1, ["codex:stuck-1"]);
+  // Hook-backed running state can be cleared explicitly, while cmux synthetic state still clears on focus.
+  assert.equal(mgr.dismissSession("codex:stuck-1"), true);
+  const dsaSynthetic = mgr.getSessions().find((s) => s.id === "cmux:codex:SURF-DSA");
+  if (dsaSynthetic) assert.equal(mgr.dismissSession(dsaSynthetic.id), true);
   assert.equal(mgr.getSessions().length, 1);
 
   // Focusing SURF-PREEXIST dismisses its synthetic green star too
@@ -1590,47 +1590,6 @@ test("CliMonitorManager: post_tool guard, subagent dedup, and cmux live reconcil
   const dismissed2 = await mgr.checkFocusedTerminalAndDismiss();
   assert.deepEqual(dismissed2, ["cmux:agy:SURF-PREEXIST"]);
   assert.equal(mgr.getSessions().length, 0);
-
-  // A stale hook record with only a workspace-level running flag must not keep a yellow star alive.
-  const staleNoAgentFile = path.join(mgr.getSessionsDir(), "codex-stale-no-agent.json");
-  const staleNoAgentAt = Date.now() - 20 * 60 * 1000;
-  fs.writeFileSync(
-    staleNoAgentFile,
-    JSON.stringify({
-      id: "codex:stale-no-agent",
-      cli: "codex",
-      sessionId: "stale-no-agent",
-      state: "running",
-      label: "workagents",
-      pid: process.pid,
-      cmuxSurfaceId: "SURF-STALE",
-      cmuxWorkspaceId: "WS-STALE",
-      startedAt: staleNoAgentAt,
-      updatedAt: staleNoAgentAt,
-    })
-  );
-  cmuxSnap = {
-    fetchedAt: Date.now(),
-    surfacesById: new Map([
-      [
-        "surf-stale",
-        {
-          surfaceId: "SURF-STALE",
-          workspaceId: "WS-STALE",
-          workspaceTitle: "wechat-agent",
-          surfaceTitle: "workagents",
-          agents: [],
-        },
-      ],
-    ]),
-    sidebarByWorkspace: new Map([
-      ["ws-stale", { codex: { running: false, waiting: false, completed: true, idle: true } }],
-    ]),
-    notifications: [],
-  };
-  list = await mgr.rescan();
-  assert.equal(list.length, 0, "Stale workspace-level running state must not keep a yellow star");
-  assert.equal(fs.existsSync(staleNoAgentFile), false, "Stale hook file must be removed");
 
   // 4) Closed cmux tab auto-cleans orphan hook file
   const closedFile = path.join(mgr.getSessionsDir(), "claude-closed-1.json");
@@ -1650,8 +1609,8 @@ test("CliMonitorManager: post_tool guard, subagent dedup, and cmux live reconcil
     })
   );
   list = await mgr.rescan();
-  assert.equal(list.length, 0);
-  assert.equal(fs.existsSync(closedFile), false, "Closed cmux tab hook file must be auto-cleaned");
+  assert.ok(list.some((s) => s.id === "claude:closed-1"), "Hook-backed session stays until its lifecycle hook ends it");
+  assert.equal(fs.existsSync(closedFile), true, "cmux closure must not delete a hook-backed session");
 
   mgr.stop();
 });

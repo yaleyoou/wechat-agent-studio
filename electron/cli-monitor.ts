@@ -1166,7 +1166,13 @@ export class CliMonitorManager {
         const surfKey = s.cmuxSurfaceId.trim().toLowerCase();
         const surfInfo = cmuxSnapshot.surfacesById.get(surfKey);
         if (!surfInfo) {
-          // Tab/pane was closed in cmux -> clean up orphan hook file immediately
+          // Hook-backed sessions are owned by their CLI lifecycle. A cmux tab disappearing
+          // cannot complete or delete the session before Stop / Interrupt / SessionEnd arrives.
+          if (s.source === "hook") {
+            mergedMap.set(s.id, s);
+            continue;
+          }
+          // Tab/pane was closed in cmux -> clean up synthetic fallback session.
           if (s.filePath && fs.existsSync(s.filePath)) {
             try {
               fs.unlinkSync(s.filePath);
@@ -1208,6 +1214,14 @@ export class CliMonitorManager {
           const otherInfo = cmuxSnapshot.surfacesById.get(other.cmuxSurfaceId.toLowerCase());
           return otherInfo?.workspaceId.toLowerCase() === surfInfo.workspaceId.toLowerCase();
         }).length;
+
+        // Hook-backed sessions are authoritative. cmux is only a fallback for synthetic
+        // pre-existing terminals and must never turn a completed hook session yellow again.
+        if (s.source === "hook") {
+          mergedMap.set(s.id, s);
+          coveredCmuxSurfaceCli.add(obsKey);
+          continue;
+        }
 
         if (s.state === "running") {
           const snapshotIsNewerThanHook = cmuxSnapshot.fetchedAt > s.updatedAt + 1500;
