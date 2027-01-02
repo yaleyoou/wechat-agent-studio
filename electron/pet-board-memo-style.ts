@@ -76,7 +76,10 @@ export const memoStyle = `
   }
   #paneMemos #btnMemoNav { width: 25px; font-size: 15px; }
   #paneMemos #btnBoardEmoji {
-    width: 24px;
+    min-width: 24px;
+    width: calc(24px * var(--memo-scale));
+    min-height: 25px;
+    height: calc(26px * var(--memo-scale));
     font-size: calc(15.5px * var(--memo-scale));
     opacity: .42;
     transition: opacity 150ms ease, background 120ms ease;
@@ -92,20 +95,25 @@ export const memoStyle = `
     flex: 0 1 auto;
     -webkit-app-region: no-drag;
   }
-  #paneMemos .memo-list-name {
+  #paneMemos #boardTitle.memo-list-name {
     display: block;
+    flex: 0 1 auto;
+    width: auto;
+    height: auto;
+    min-height: calc(26px * var(--memo-scale));
     max-width: 100%;
     min-width: 0;
-    padding: 1px 5px;
-    margin-left: -3px;
-    border-radius: 5px;
+    padding: 2px 6px;
+    margin: 0;
+    border-radius: 6px;
+    line-height: 1.3;
     cursor: text;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     text-align: left;
   }
-  #paneMemos .memo-list-name:hover { background: var(--memo-hover); }
+  #paneMemos #boardTitle.memo-list-name:hover { background: var(--memo-hover); }
   #paneMemos .board-title-input {
     width: 132px;
     max-width: 100%;
