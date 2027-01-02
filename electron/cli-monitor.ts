@@ -15,6 +15,13 @@ const execFileAsync = promisify(execFile);
 const HOOK_SCRIPT_BASENAME = "cli-monitor-hook.sh";
 const AGY_HOOK_KEY = "wechat-agent-studio";
 
+/** Freshness window for discovering pre-existing cmux working agents that lack hook files */
+const CMUX_FRESH_ACTIVITY_MS = 15 * 60 * 1000;
+/** Stale hook running files older than this can be auto-cleared if cmux proves the surface is idle */
+const STALE_RUNNING_RECONCILE_MS = 5 * 60 * 1000;
+/** Minimum time a green star stays visible when its terminal was ALREADY focused at completion */
+const ALREADY_FOCUSED_GRACE_MS = 2500;
+
 export interface FocusedTerminalContext {
   bundleId: string;
   cmuxSurfaceId?: string | null;
@@ -23,9 +30,59 @@ export interface FocusedTerminalContext {
   windowTitle?: string | null;
 }
 
+export interface CmuxSurfaceAgentSnapshot {
+  cli: CliMonitorTool;
+  state: "working" | "idle";
+  sessionId?: string | null;
+  lastActivityMs?: number | null;
+}
+
+export interface CmuxSurfaceSnapshot {
+  surfaceId: string;
+  workspaceId: string;
+  windowId?: string | null;
+  workspaceTitle?: string | null;
+  surfaceTitle?: string | null;
+  selected?: boolean;
+  focused?: boolean;
+  agents?: CmuxSurfaceAgentSnapshot[];
+}
+
+export interface CmuxWorkspaceSidebarCliState {
+  running: boolean;
+  waiting: boolean;
+  completed: boolean;
+  idle: boolean;
+  waitingReason?: string | null;
+}
+
+export interface CmuxNotificationSnapshot {
+  id: string;
+  cli: CliMonitorTool;
+  surfaceId?: string | null;
+  workspaceId?: string | null;
+  tabTitle?: string | null;
+  subtitle?: string | null;
+  body?: string | null;
+  isRead: boolean;
+  createdAtMs: number;
+}
+
+export interface CmuxLiveSnapshot {
+  fetchedAt: number;
+  surfacesById: Map<string, CmuxSurfaceSnapshot>;
+  /** workspaceId (lowercase) -> cli -> parsed sidebar status */
+  sidebarByWorkspace: Map<string, Partial<Record<CliMonitorTool, CmuxWorkspaceSidebarCliState>>>;
+  notifications: CmuxNotificationSnapshot[];
+  socketPath?: string | null;
+  cliPath?: string | null;
+}
+
 interface InternalCliSession extends CliMonitorSession {
-  filePath: string;
+  filePath: string | null;
   focusedAtReady?: boolean;
+  source?: "hook" | "cmux";
+  cmuxNotificationId?: string | null;
 }
 
 export interface CliMonitorOptions {
@@ -38,6 +95,7 @@ export interface CliMonitorOptions {
   /** Test hooks for dependency injection */
   queryFocusImpl?: () => Promise<FocusedTerminalContext | null>;
   queryHidIdleSecondsImpl?: () => Promise<number | null>;
+  queryCmuxSnapshotImpl?: (workspaceHintIds: string[]) => Promise<CmuxLiveSnapshot | null>;
   isPidAliveImpl?: (pid: number) => boolean;
   playSoundImpl?: (state: CliMonitorState) => void;
   focusTerminalImpl?: (session: CliMonitorSession) => Promise<boolean>;
@@ -106,6 +164,156 @@ function containsStudioHookMarker(entry: unknown): boolean {
 
 function quoteForSh(raw: string): string {
   return `"${raw.replace(/(["\\$`])/g, "\\$1")}"`;
+}
+
+export function normalizeCmuxCliKind(raw?: string | null): CliMonitorTool | null {
+  const s = (raw || "").trim().toLowerCase();
+  if (!s) return null;
+  if (s === "codex" || s.includes("codex")) return "codex";
+  if (s === "claude" || s.includes("claude")) return "claude";
+  if (s === "agy" || s.includes("antigravity") || s.startsWith("agy_") || s.startsWith("agy ")) {
+    return "agy";
+  }
+  return null;
+}
+
+function isGenericSurfaceTitle(raw?: string | null): boolean {
+  const t = (raw || "").trim();
+  if (!t) return true;
+  const low = t.toLowerCase();
+  if (
+    low === "agy" ||
+    low === "codex" ||
+    low === "claude" ||
+    low === "claude code" ||
+    low === "zsh" ||
+    low === "bash" ||
+    low === "sh" ||
+    low === "fish" ||
+    low.startsWith("agy --") ||
+    low.startsWith("codex --") ||
+    low.startsWith("claude --") ||
+    low.startsWith("~/") ||
+    low.startsWith("/users/") ||
+    low.startsWith("/tmp")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function truncateLabel(raw: string, maxLen = 20): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1)}…`;
+}
+
+export function formatCmuxSessionLabel(opts: {
+  surfaceTitle?: string | null;
+  workspaceTitle?: string | null;
+  cwd?: string | null;
+  fallback?: string | null;
+  cli: CliMonitorTool;
+}): string {
+  const rawSurf = (opts.surfaceTitle || "").trim();
+  // Codex sets surface titles like "<task summary> | workagents"
+  const cleanedSurf = rawSurf.replace(/\s*\|\s*[^|]+$/, "").trim();
+  if (cleanedSurf && !isGenericSurfaceTitle(cleanedSurf)) {
+    return truncateLabel(cleanedSurf, 20);
+  }
+  const rawWs = (opts.workspaceTitle || "").trim();
+  if (rawWs && !isGenericSurfaceTitle(rawWs)) {
+    return truncateLabel(rawWs, 20);
+  }
+  const cwd = (opts.cwd || "").trim();
+  if (cwd) {
+    return truncateLabel(path.basename(cwd.replace(/\/+$/, "")) || cwd, 20);
+  }
+  if (opts.fallback && opts.fallback.trim()) {
+    return truncateLabel(opts.fallback.trim(), 20);
+  }
+  return opts.cli.toUpperCase();
+}
+
+export function parseCmuxSidebarStateText(
+  text: string
+): Partial<Record<CliMonitorTool, CmuxWorkspaceSidebarCliState>> {
+  const result: Partial<Record<CliMonitorTool, CmuxWorkspaceSidebarCliState>> = {};
+  const ensure = (cli: CliMonitorTool): CmuxWorkspaceSidebarCliState => {
+    let cur = result[cli];
+    if (!cur) {
+      cur = { running: false, waiting: false, completed: false, idle: false, waitingReason: null };
+      result[cli] = cur;
+    }
+    return cur;
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.includes("=")) continue;
+    const eqIdx = line.indexOf("=");
+    const key = line.slice(0, eqIdx).trim();
+    const rest = line.slice(eqIdx + 1).trim();
+    if (
+      key === "cwd" ||
+      key === "focused_cwd" ||
+      key === "focused_panel" ||
+      key === "git_branch" ||
+      key === "tab" ||
+      key === "color" ||
+      key === "pr" ||
+      key === "pr_label" ||
+      key === "ports" ||
+      key === "progress" ||
+      key === "status_count" ||
+      key === "meta_block_count" ||
+      key === "log_count"
+    ) {
+      continue;
+    }
+
+    const iconMatch = /\bicon=([^\s]+)/i.exec(rest);
+    const icon = (iconMatch?.[1] || "").toLowerCase();
+    const valueText = rest.replace(/\s+(?:icon|color|priority|work)=.*$/i, "").trim();
+    const cli =
+      normalizeCmuxCliKind(key) ||
+      (key === "program_status" ? normalizeCmuxCliKind(valueText) : null);
+    if (!cli) continue;
+
+    const bucket = ensure(cli);
+    const lowVal = valueText.toLowerCase();
+
+    if (
+      icon.includes("bell") ||
+      lowVal.includes("needs input") ||
+      lowVal.includes("approve") ||
+      lowVal.includes("approval") ||
+      lowVal.includes("permission") ||
+      lowVal.includes("waiting")
+    ) {
+      bucket.waiting = true;
+      // Extract clean reason after "·" if present
+      const parts = valueText.split("·").map((p) => p.trim()).filter(Boolean);
+      bucket.waitingReason = parts.length > 1 ? parts[parts.length - 1] : valueText || "needs input";
+    } else if (
+      icon.includes("bolt") ||
+      lowVal === "running" ||
+      lowVal.includes("处理中") ||
+      /\bwork=running\b/i.test(rest)
+    ) {
+      bucket.running = true;
+    } else if (
+      icon.includes("checkmark") ||
+      lowVal.includes("完成") ||
+      lowVal.includes("completed")
+    ) {
+      bucket.completed = true;
+    } else if (icon.includes("pause") || lowVal === "idle") {
+      bucket.idle = true;
+    }
+  }
+
+  return result;
 }
 
 function buildHookScriptContent(sessionsDir: string): string {
@@ -255,13 +463,21 @@ try:
 except Exception:
     prev = {}
 
-state = action if action in ("running", "ready", "waiting") else "running"
+# Guard against delayed PostToolUse clobbering an already-finished ready state
+if action == "post_tool":
+    if prev.get("state") == "ready":
+        sys.exit(0)
+    state = "running"
+else:
+    state = action if action in ("running", "ready", "waiting") else "running"
+
 record = {
     "id": f"{cli}:{session_id}",
     "cli": cli,
     "sessionId": session_id,
     "state": state,
     "reason": reason or None,
+    "hookEvent": hook_event or None,
     "label": label or cli.upper(),
     "cwd": cwd or None,
     "pid": cli_pid if cli_pid > 1 else prev.get("pid"),
@@ -372,6 +588,7 @@ export class CliMonitorManager {
   private readonly sessionsDir: string;
   private readonly hooksDir: string;
   private readonly scriptPath: string;
+  private readonly monitorCreatedAt: number = Date.now();
 
   private enabled: boolean;
   private soundEnabled: boolean;
@@ -379,6 +596,7 @@ export class CliMonitorManager {
   private readonly onSessionAlert?: (session: CliMonitorSession) => void;
   private readonly queryFocusImpl: () => Promise<FocusedTerminalContext | null>;
   private readonly queryHidIdleSecondsImpl: () => Promise<number | null>;
+  private readonly queryCmuxSnapshotImpl: (workspaceHintIds: string[]) => Promise<CmuxLiveSnapshot | null>;
   private readonly isPidAliveImpl: (pid: number) => boolean;
   private readonly playSoundImpl: (state: CliMonitorState) => void;
   private readonly focusTerminalImpl: (session: CliMonitorSession) => Promise<boolean>;
@@ -386,14 +604,34 @@ export class CliMonitorManager {
   private readonly sessions = new Map<string, InternalCliSession>();
   /** Tracks (sessionId -> updatedAt) already dismissed/read by user */
   private readonly acknowledgedUpdatedAt = new Map<string, number>();
+  /** Tracks (cli:surfaceIdLower -> timestamp) recently acknowledged to prevent cached cmux snapshots re-spawning dismissed stars */
+  private readonly acknowledgedSurfaceCliAt = new Map<string, number>();
+  /** Tracks cmux notification IDs already acknowledged/dismissed */
+  private readonly acknowledgedNotificationIds = new Set<string>();
   /** Tracks (sessionId -> updatedAt) that already played alert chime */
   private readonly alertedUpdatedAt = new Map<string, number>();
+  /** Tracks (cli:surfaceIdLower -> startedAt) observed running via cmux so idle transitions flip yellow->green */
+  private readonly observedCmuxRunning = new Map<
+    string,
+    { cli: CliMonitorTool; surfaceId: string; workspaceId: string; label: string; startedAt: number; lastSeenAt: number }
+  >();
+  /** Tracks (cli:surfaceIdLower -> timestamp) when cmux sidebar waiting state first began (prevents re-alerting after dismiss) */
+  private readonly observedCmuxWaitingSince = new Map<string, number>();
+  /** Tracks synthetic cmux ready/waiting sessions until focused/dismissed */
+  private readonly syntheticCmuxSessions = new Map<string, InternalCliSession>();
+
+  private lastCmuxSnapshot: CmuxLiveSnapshot | null = null;
+  private lastCmuxFetchAt = 0;
+  private lastCmuxNotifFetchAt = 0;
+  private cachedCmuxNotifications: CmuxNotificationSnapshot[] = [];
 
   private watcher: fs.FSWatcher | null = null;
   private scanDebounceTimer: NodeJS.Timeout | null = null;
   private livenessTimer: NodeJS.Timeout | null = null;
   private focusTimer: NodeJS.Timeout | null = null;
   private focusChecking = false;
+  private rescanInFlight = false;
+  private rescanQueued = false;
   private lastSoundAt = 0;
   private lastEmittedJson = "";
   private started = false;
@@ -410,6 +648,10 @@ export class CliMonitorManager {
     this.onSessionAlert = opts.onSessionAlert;
     this.queryFocusImpl = opts.queryFocusImpl ?? (() => this.queryFocusedTerminalMac());
     this.queryHidIdleSecondsImpl = opts.queryHidIdleSecondsImpl ?? (() => this.queryHidIdleSecondsMac());
+    const isRealUserHome = this.homeDir === path.resolve(os.homedir());
+    this.queryCmuxSnapshotImpl =
+      opts.queryCmuxSnapshotImpl ??
+      (isRealUserHome ? (wsIds) => this.queryCmuxSnapshotMac(wsIds) : async () => null);
     this.isPidAliveImpl = opts.isPidAliveImpl ?? isPidAliveDefault;
     this.playSoundImpl = opts.playSoundImpl ?? ((st) => this.playAlertSoundMac(st));
     this.focusTerminalImpl = opts.focusTerminalImpl ?? ((s) => this.focusTerminalMac(s));
@@ -456,7 +698,7 @@ export class CliMonitorManager {
 
     this.livenessTimer = setInterval(() => {
       void this.rescan();
-    }, 2500);
+    }, 2000);
     this.livenessTimer.unref?.();
 
     void this.rescan();
@@ -486,9 +728,9 @@ export class CliMonitorManager {
   getSessions(): CliMonitorSession[] {
     if (!this.enabled) return [];
     return Array.from(this.sessions.values())
-      .map(({ filePath: _fp, focusedAtReady: _fr, ...pub }) => pub)
+      .map(({ filePath: _fp, focusedAtReady: _fr, source: _src, cmuxNotificationId: _nid, ...pub }) => pub)
       .sort((a, b) => {
-        // Waiting / ready green stars first, then running yellow stars, newest first
+        // Waiting / ready green stars first, then running yellow stars, oldest-started first
         const rank = (s: CliMonitorState) => (s === "waiting" ? 0 : s === "ready" ? 1 : 2);
         const dr = rank(a.state) - rank(b.state);
         if (dr !== 0) return dr;
@@ -523,6 +765,42 @@ export class CliMonitorManager {
   }
 
   async rescan(): Promise<CliMonitorSession[]> {
+    if (this.rescanInFlight) {
+      this.rescanQueued = true;
+      return this.getSessions();
+    }
+    this.rescanInFlight = true;
+    try {
+      do {
+        this.rescanQueued = false;
+        await this.rescanOnce();
+      } while (this.rescanQueued);
+      return this.getSessions();
+    } finally {
+      this.rescanInFlight = false;
+    }
+  }
+
+  private persistHookStateUpdate(session: InternalCliSession, nextState: CliMonitorState, reason: string | null, now: number): void {
+    if (!session.filePath || !fs.existsSync(session.filePath)) return;
+    try {
+      const existing = readJsonRecord(session.filePath);
+      const nextRec = {
+        ...existing,
+        state: nextState,
+        reason,
+        cmuxWorkspaceId: session.cmuxWorkspaceId || existing.cmuxWorkspaceId || null,
+        label: session.label || existing.label,
+        updatedAt: now,
+        readyAt: nextState === "ready" || nextState === "waiting" ? now : null,
+      };
+      writeFileAtomic(session.filePath, JSON.stringify(nextRec), 0o600);
+    } catch {
+      // best effort
+    }
+  }
+
+  private async rescanOnce(): Promise<void> {
     fs.mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
     let files: string[] = [];
     try {
@@ -532,8 +810,8 @@ export class CliMonitorManager {
     }
 
     const now = Date.now();
-    const seenIds = new Set<string>();
-    const newlyReady: InternalCliSession[] = [];
+    const rawHookSessions: InternalCliSession[] = [];
+    const workspaceHintSet = new Set<string>();
 
     for (const file of files) {
       const fullPath = path.join(this.sessionsDir, file);
@@ -591,8 +869,11 @@ export class CliMonitorManager {
         this.acknowledgedUpdatedAt.delete(id);
       }
 
+      const cmuxWsId = typeof raw.cmuxWorkspaceId === "string" ? raw.cmuxWorkspaceId : null;
+      if (cmuxWsId) workspaceHintSet.add(cmuxWsId);
+
       const prev = this.sessions.get(id);
-      const next: InternalCliSession = {
+      rawHookSessions.push({
         id,
         cli,
         sessionId,
@@ -609,7 +890,7 @@ export class CliMonitorManager {
         tty: typeof raw.tty === "string" ? raw.tty : null,
         termProgram: typeof raw.termProgram === "string" ? raw.termProgram : null,
         cmuxSurfaceId: typeof raw.cmuxSurfaceId === "string" ? raw.cmuxSurfaceId : null,
-        cmuxWorkspaceId: typeof raw.cmuxWorkspaceId === "string" ? raw.cmuxWorkspaceId : null,
+        cmuxWorkspaceId: cmuxWsId,
         cmuxWindowId: typeof raw.cmuxWindowId === "string" ? raw.cmuxWindowId : null,
         cmuxSocketPath: typeof raw.cmuxSocketPath === "string" ? raw.cmuxSocketPath : null,
         cmuxCliPath: typeof raw.cmuxCliPath === "string" ? raw.cmuxCliPath : null,
@@ -626,26 +907,232 @@ export class CliMonitorManager {
           prev && (prev.state === "ready" || prev.state === "waiting") && prev.updatedAt === updatedAt
             ? prev.focusedAtReady
             : undefined,
-      };
+        source: "hook",
+      });
+    }
+
+    // Include previously known active cmux workspaces in sidebar query hints
+    for (const s of this.sessions.values()) {
+      if (s.cmuxWorkspaceId) workspaceHintSet.add(s.cmuxWorkspaceId);
+    }
+    for (const obs of this.observedCmuxRunning.values()) {
+      if (obs.workspaceId) workspaceHintSet.add(obs.workspaceId);
+    }
+
+    // Fetch live cmux snapshot (throttled inside queryCmuxSnapshotMac; immediate in tests)
+    const cmuxSnapshot = await this.queryCmuxSnapshotImpl(Array.from(workspaceHintSet)).catch(() => null);
+    if (cmuxSnapshot) {
+      this.lastCmuxSnapshot = cmuxSnapshot;
+    }
+
+    // 1) Collapse multiple hook sessions sharing the same (cli, cmuxSurfaceId) — prevents AGY/Codex subagent ghost stars!
+    const collapsedHooks = this.collapseSurfaceSessions(rawHookSessions, now);
+
+    // 2) Reconcile hook sessions with live cmux state (fixes moved tabs, real workspace titles, stuck yellow stars, closed tabs!)
+    const mergedMap = new Map<string, InternalCliSession>();
+    const coveredCmuxSurfaceCli = new Set<string>();
+
+    for (const s of collapsedHooks) {
+      if (cmuxSnapshot && s.cmuxSurfaceId && cmuxSnapshot.surfacesById.size > 0) {
+        const surfKey = s.cmuxSurfaceId.trim().toLowerCase();
+        const surfInfo = cmuxSnapshot.surfacesById.get(surfKey);
+        if (!surfInfo) {
+          // Tab/pane was closed in cmux -> clean up orphan hook file immediately
+          if (s.filePath && fs.existsSync(s.filePath)) {
+            try {
+              fs.unlinkSync(s.filePath);
+            } catch {
+              // ignore
+            }
+          }
+          continue;
+        }
+
+        // Sync live workspace/window/label (fixes dragged/moved tabs & generic "workagents" labels!)
+        s.cmuxWorkspaceId = surfInfo.workspaceId;
+        if (surfInfo.windowId) s.cmuxWindowId = surfInfo.windowId;
+        if (cmuxSnapshot.socketPath && !s.cmuxSocketPath) s.cmuxSocketPath = cmuxSnapshot.socketPath;
+        if (cmuxSnapshot.cliPath && !s.cmuxCliPath) s.cmuxCliPath = cmuxSnapshot.cliPath;
+        s.label = formatCmuxSessionLabel({
+          surfaceTitle: surfInfo.surfaceTitle,
+          workspaceTitle: surfInfo.workspaceTitle,
+          cwd: s.cwd,
+          fallback: s.label,
+          cli: s.cli,
+        });
+
+        const wsSidebar = cmuxSnapshot.sidebarByWorkspace.get(surfInfo.workspaceId.toLowerCase())?.[s.cli];
+        const surfAgent = (surfInfo.agents || []).find((a) => a.cli === s.cli) || null;
+        const surfNotif = cmuxSnapshot.notifications.find(
+          (n) =>
+            !n.isRead &&
+            n.cli === s.cli &&
+            n.surfaceId &&
+            n.surfaceId.toLowerCase() === surfKey &&
+            !this.acknowledgedNotificationIds.has(n.id)
+        );
+        const obsKey = `${s.cli}:${surfKey}`;
+
+        // Count how many hook/active sessions of this CLI exist in this workspace (avoid cross-tab sidebar bleed)
+        const sameCliInWsCount = collapsedHooks.filter((other) => {
+          if (other.cli !== s.cli || !other.cmuxSurfaceId) return false;
+          const otherInfo = cmuxSnapshot.surfacesById.get(other.cmuxSurfaceId.toLowerCase());
+          return otherInfo?.workspaceId.toLowerCase() === surfInfo.workspaceId.toLowerCase();
+        }).length;
+
+        if (s.state === "running") {
+          const snapshotIsNewerThanHook = cmuxSnapshot.fetchedAt > s.updatedAt + 1500;
+          const isCmuxActivelyWorking =
+            (surfAgent?.state === "working" &&
+              (!surfAgent.lastActivityMs || now - surfAgent.lastActivityMs <= CMUX_FRESH_ACTIVITY_MS)) ||
+            Boolean(wsSidebar?.running && !wsSidebar?.waiting && !wsSidebar?.completed);
+
+          if (isCmuxActivelyWorking && cmuxSnapshot.fetchedAt >= s.updatedAt) {
+            this.observedCmuxRunning.set(obsKey, {
+              cli: s.cli,
+              surfaceId: surfInfo.surfaceId,
+              workspaceId: surfInfo.workspaceId,
+              label: s.label,
+              startedAt: s.startedAt,
+              lastSeenAt: cmuxSnapshot.fetchedAt,
+            });
+          }
+
+          const obs = this.observedCmuxRunning.get(obsKey);
+          const observedDuringThisTurn = Boolean(obs && obs.lastSeenAt >= s.updatedAt);
+
+          // Case A: Waiting for user decision/approval in cmux (even if old process didn't fire our PermissionRequest hook!)
+          if (wsSidebar?.waiting && sameCliInWsCount === 1 && snapshotIsNewerThanHook) {
+            s.state = "waiting";
+            s.reason = wsSidebar.waitingReason || "needs input";
+            s.updatedAt = now;
+            s.readyAt = now;
+            this.observedCmuxRunning.delete(obsKey);
+            this.persistHookStateUpdate(s, "waiting", s.reason, now);
+          } else if (
+            // Case B: Unread completion notification from cmux strictly newer than our hook running start!
+            surfNotif &&
+            surfNotif.createdAtMs > s.updatedAt
+          ) {
+            s.state = "ready";
+            s.reason = surfNotif.subtitle || "completed";
+            s.updatedAt = Math.max(now, surfNotif.createdAtMs);
+            s.readyAt = now;
+            s.cmuxNotificationId = surfNotif.id;
+            this.observedCmuxRunning.delete(obsKey);
+            this.persistHookStateUpdate(s, "ready", s.reason, s.updatedAt);
+          } else if (
+            // Case C: cmux current explicitly shows this exact surface flipped from working -> idle after hook started!
+            surfAgent &&
+            surfAgent.state === "idle" &&
+            surfAgent.lastActivityMs &&
+            surfAgent.lastActivityMs > s.updatedAt + 1000
+          ) {
+            const finishedRecently = now - surfAgent.lastActivityMs <= 60_000;
+            this.observedCmuxRunning.delete(obsKey);
+            if (observedDuringThisTurn || finishedRecently) {
+              s.state = "ready";
+              s.reason = "completed";
+              s.updatedAt = Math.max(surfAgent.lastActivityMs, now);
+              s.readyAt = now;
+              this.persistHookStateUpdate(s, "ready", "completed", s.updatedAt);
+            } else {
+              // Stale zombie running file from hours ago when surface is already long-idle -> auto-clean!
+              if (s.filePath && fs.existsSync(s.filePath)) {
+                try {
+                  fs.unlinkSync(s.filePath);
+                } catch {
+                  // ignore
+                }
+              }
+              continue;
+            }
+          } else if (
+            // Case D: Fresh cmux sidebar explicitly shows idle/completed with NO running bolt, AFTER hook started!
+            wsSidebar &&
+            !wsSidebar.running &&
+            (wsSidebar.idle || wsSidebar.completed) &&
+            sameCliInWsCount === 1 &&
+            snapshotIsNewerThanHook
+          ) {
+            if (observedDuringThisTurn) {
+              this.observedCmuxRunning.delete(obsKey);
+              s.state = "ready";
+              s.reason = "completed";
+              s.updatedAt = now;
+              s.readyAt = now;
+              this.persistHookStateUpdate(s, "ready", "completed", now);
+            } else if (now - s.updatedAt > STALE_RUNNING_RECONCILE_MS) {
+              if (s.filePath && fs.existsSync(s.filePath)) {
+                try {
+                  fs.unlinkSync(s.filePath);
+                } catch {
+                  // ignore
+                }
+              }
+              continue;
+            }
+          }
+        } else if (s.state === "waiting") {
+          this.observedCmuxRunning.delete(obsKey);
+          // If user already approved inside cmux and fresh sidebar flipped back to running (no bell), flip back to yellow!
+          if (
+            wsSidebar &&
+            wsSidebar.running &&
+            !wsSidebar.waiting &&
+            sameCliInWsCount === 1 &&
+            cmuxSnapshot.fetchedAt > s.updatedAt + 1500
+          ) {
+            s.state = "running";
+            s.reason = null;
+            s.readyAt = null;
+            s.updatedAt = now;
+            this.persistHookStateUpdate(s, "running", null, now);
+          }
+        } else if (s.state === "ready") {
+          // Direct hook already delivered ready; clear running marker so next turn starts cleanly
+          this.observedCmuxRunning.delete(obsKey);
+        }
+
+        coveredCmuxSurfaceCli.add(obsKey);
+      }
+
+      mergedMap.set(s.id, s);
+    }
+
+    // 3) Synthesize fresh pre-existing cmux sessions (tabs opened BEFORE hooks were installed!)
+    if (cmuxSnapshot && cmuxSnapshot.surfacesById.size > 0) {
+      this.reconcileSyntheticCmuxSessions(cmuxSnapshot, coveredCmuxSurfaceCli, mergedMap, now);
+    }
+
+    // 4) Detect newly-ready / newly-waiting sessions & trigger chime + focus snapshot
+    const newlyReady: InternalCliSession[] = [];
+    for (const [id, next] of mergedMap.entries()) {
+      const prev = this.sessions.get(id);
+      if (
+        prev &&
+        (prev.state === "ready" || prev.state === "waiting") &&
+        (next.state === "ready" || next.state === "waiting") &&
+        prev.updatedAt === next.updatedAt
+      ) {
+        next.readyAt = prev.readyAt ?? next.readyAt ?? now;
+        next.focusedAtReady = prev.focusedAtReady;
+      }
 
       const prevAlertedAt = this.alertedUpdatedAt.get(id) || 0;
       if (
-        (state === "ready" || state === "waiting") &&
-        updatedAt > prevAlertedAt &&
-        now - updatedAt <= 30_000
+        (next.state === "ready" || next.state === "waiting") &&
+        next.updatedAt > prevAlertedAt &&
+        now - next.updatedAt <= 30_000
       ) {
-        this.alertedUpdatedAt.set(id, updatedAt);
+        this.alertedUpdatedAt.set(id, next.updatedAt);
         newlyReady.push(next);
       }
-
-      this.sessions.set(id, next);
-      seenIds.add(id);
     }
 
-    for (const id of Array.from(this.sessions.keys())) {
-      if (!seenIds.has(id)) {
-        this.sessions.delete(id);
-      }
+    this.sessions.clear();
+    for (const [id, s] of mergedMap.entries()) {
+      this.sessions.set(id, s);
     }
 
     if (newlyReady.length > 0 && this.enabled) {
@@ -662,7 +1149,285 @@ export class CliMonitorManager {
 
     this.syncFocusLoopState();
     this.emitSnapshot();
-    return this.getSessions();
+  }
+
+  /**
+   * Collapse multiple hook records on the same terminal surface into a single star.
+   * Prevents AGY / Codex subagents (which inherit the parent's CMUX_SURFACE_ID) from creating
+   * duplicate stars or prematurely turning the parent's star green while the parent is still running.
+   */
+  private collapseSurfaceSessions(
+    list: InternalCliSession[],
+    now: number
+  ): InternalCliSession[] {
+    const groups = new Map<string, InternalCliSession[]>();
+    const standalone: InternalCliSession[] = [];
+
+    for (const s of list) {
+      const surfaceKey = s.cmuxSurfaceId
+        ? `${s.cli}:surf:${s.cmuxSurfaceId.toLowerCase()}`
+        : s.tty
+          ? `${s.cli}:tty:${s.tty.toLowerCase()}`
+          : null;
+      if (!surfaceKey) {
+        standalone.push(s);
+        continue;
+      }
+      const arr = groups.get(surfaceKey) || [];
+      arr.push(s);
+      groups.set(surfaceKey, arr);
+    }
+
+    const result: InternalCliSession[] = [...standalone];
+    for (const arr of groups.values()) {
+      if (arr.length === 1) {
+        result.push(arr[0]);
+        continue;
+      }
+      // Sort earliest startedAt first so parent session precedes child subagents
+      arr.sort((a, b) => a.startedAt - b.startedAt);
+      const activeParentRunning = arr.find(
+        (s) => s.state === "running" && now - s.updatedAt <= CMUX_FRESH_ACTIVITY_MS
+      );
+      if (activeParentRunning) {
+        // Keep parent running star; clean up completed child subagent files on the same surface
+        for (const other of arr) {
+          if (other.id !== activeParentRunning.id && other.state === "ready" && other.startedAt > activeParentRunning.startedAt) {
+            if (other.filePath && fs.existsSync(other.filePath)) {
+              try {
+                fs.unlinkSync(other.filePath);
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+        result.push(activeParentRunning);
+        continue;
+      }
+      // Otherwise pick the most recently updated session on this surface
+      arr.sort((a, b) => b.updatedAt - a.updatedAt);
+      result.push(arr[0]);
+    }
+    return result;
+  }
+
+  /**
+   * Track pre-existing cmux terminals (opened before Studio installed hooks) ONLY when they have
+   * fresh activity or fresh unread notifications — never turning 2-week-old idle tabs into stars.
+   */
+  private reconcileSyntheticCmuxSessions(
+    snapshot: CmuxLiveSnapshot,
+    coveredSurfaceCli: Set<string>,
+    mergedMap: Map<string, InternalCliSession>,
+    now: number
+  ): void {
+    // 1) Check fresh working agents from `cmux current`
+    const freshWorkingKeys = new Set<string>();
+    for (const surf of snapshot.surfacesById.values()) {
+      const surfKey = surf.surfaceId.toLowerCase();
+      const wsSidebar = snapshot.sidebarByWorkspace.get(surf.workspaceId.toLowerCase());
+      for (const ag of surf.agents || []) {
+        const key = `${ag.cli}:${surfKey}`;
+        if (coveredSurfaceCli.has(key)) continue;
+
+        const isFresh = Boolean(ag.lastActivityMs && now - ag.lastActivityMs <= CMUX_FRESH_ACTIVITY_MS);
+        const ackSurfAt = this.acknowledgedSurfaceCliAt.get(key) || 0;
+        if (ackSurfAt > 0 && (!ag.lastActivityMs || ag.lastActivityMs <= ackSurfAt) && snapshot.fetchedAt <= ackSurfAt + 1500) {
+          continue;
+        }
+        const label = formatCmuxSessionLabel({
+          surfaceTitle: surf.surfaceTitle,
+          workspaceTitle: surf.workspaceTitle,
+          cli: ag.cli,
+        });
+        const synthId = `cmux:${ag.cli}:${surf.surfaceId}`;
+        const cliSidebar = wsSidebar?.[ag.cli];
+
+        if (ag.state === "working" && isFresh) {
+          freshWorkingKeys.add(key);
+          const prevObs = this.observedCmuxRunning.get(key);
+          const labelStartedAt = prevObs?.startedAt ?? ag.lastActivityMs ?? now;
+          const isWaiting = Boolean(cliSidebar?.waiting);
+
+          if (isWaiting) {
+            if (!this.observedCmuxWaitingSince.has(key)) {
+              this.observedCmuxWaitingSince.set(key, Math.max(ag.lastActivityMs ?? now, now));
+            }
+          } else {
+            this.observedCmuxWaitingSince.delete(key);
+          }
+
+          this.observedCmuxRunning.set(key, {
+            cli: ag.cli,
+            surfaceId: surf.surfaceId,
+            workspaceId: surf.workspaceId,
+            label,
+            startedAt: labelStartedAt,
+            lastSeenAt: now,
+          });
+          this.syntheticCmuxSessions.delete(synthId);
+
+          const ackAt = this.acknowledgedUpdatedAt.get(synthId) || 0;
+          const state: CliMonitorState = isWaiting ? "waiting" : "running";
+          const updatedAt = isWaiting
+            ? this.observedCmuxWaitingSince.get(key) ?? ag.lastActivityMs ?? now
+            : ag.lastActivityMs ?? now;
+          if (state === "waiting" && updatedAt <= ackAt) {
+            continue;
+          }
+          if (state === "running" && updatedAt > ackAt) {
+            this.acknowledgedUpdatedAt.delete(synthId);
+          }
+
+          mergedMap.set(synthId, {
+            id: synthId,
+            cli: ag.cli,
+            sessionId: ag.sessionId || surf.surfaceId,
+            state,
+            reason: isWaiting ? cliSidebar?.waitingReason || "needs input" : null,
+            label,
+            cwd: null,
+            pid: null,
+            tty: null,
+            termProgram: "ghostty",
+            cmuxSurfaceId: surf.surfaceId,
+            cmuxWorkspaceId: surf.workspaceId,
+            cmuxWindowId: surf.windowId || null,
+            cmuxSocketPath: snapshot.socketPath || null,
+            cmuxCliPath: snapshot.cliPath || null,
+            startedAt: prevObs?.startedAt ?? ag.lastActivityMs ?? now,
+            updatedAt,
+            readyAt: isWaiting ? now : null,
+            filePath: null,
+            source: "cmux",
+          });
+        } else if (ag.state === "idle" && this.observedCmuxRunning.has(key)) {
+          // Observed running in cmux -> just transitioned to idle! Flip to green star!
+          const obs = this.observedCmuxRunning.get(key)!;
+          this.observedCmuxRunning.delete(key);
+          const doneAt = Math.max(ag.lastActivityMs ?? now, now);
+          const ackAt = this.acknowledgedUpdatedAt.get(synthId) || 0;
+          if (doneAt > ackAt) {
+            const readySession: InternalCliSession = {
+              id: synthId,
+              cli: ag.cli,
+              sessionId: ag.sessionId || surf.surfaceId,
+              state: "ready",
+              reason: "completed",
+              label,
+              cwd: null,
+              pid: null,
+              tty: null,
+              termProgram: "ghostty",
+              cmuxSurfaceId: surf.surfaceId,
+              cmuxWorkspaceId: surf.workspaceId,
+              cmuxWindowId: surf.windowId || null,
+              cmuxSocketPath: snapshot.socketPath || null,
+              cmuxCliPath: snapshot.cliPath || null,
+              startedAt: obs.startedAt,
+              updatedAt: doneAt,
+              readyAt: now,
+              filePath: null,
+              source: "cmux",
+            };
+            this.syntheticCmuxSessions.set(synthId, readySession);
+          }
+        }
+      }
+    }
+
+    // 2) Check fresh unread cmux notifications (catches pre-existing AGY/Codex/Claude completions & approvals!)
+    for (const n of snapshot.notifications) {
+      if (n.isRead) {
+        this.acknowledgedNotificationIds.add(n.id);
+        continue;
+      }
+      if (this.acknowledgedNotificationIds.has(n.id)) continue;
+      // Only consider notifications created after Studio started (with 2-min grace)
+      if (n.createdAtMs < this.monitorCreatedAt - 120_000) continue;
+      if (!n.surfaceId) continue;
+
+      const surfKey = n.surfaceId.toLowerCase();
+      const surfInfo = snapshot.surfacesById.get(surfKey);
+      if (!surfInfo) continue;
+
+      const key = `${n.cli}:${surfKey}`;
+      if (coveredSurfaceCli.has(key) || freshWorkingKeys.has(key)) continue;
+
+      const synthId = `cmux:${n.cli}:${surfInfo.surfaceId}`;
+      const ackAt = this.acknowledgedUpdatedAt.get(synthId) || 0;
+      if (n.createdAtMs <= ackAt) continue;
+
+      const lowSub = `${n.subtitle || ""} ${n.body || ""}`.toLowerCase();
+      const isWaiting =
+        lowSub.includes("approve") ||
+        lowSub.includes("approval") ||
+        lowSub.includes("needs input") ||
+        lowSub.includes("permission");
+      const label = formatCmuxSessionLabel({
+        surfaceTitle: surfInfo.surfaceTitle || n.tabTitle,
+        workspaceTitle: surfInfo.workspaceTitle || n.tabTitle,
+        cli: n.cli,
+      });
+
+      const prevSynth = this.syntheticCmuxSessions.get(synthId);
+      if (!prevSynth || n.createdAtMs > prevSynth.updatedAt) {
+        this.syntheticCmuxSessions.set(synthId, {
+          id: synthId,
+          cli: n.cli,
+          sessionId: surfInfo.surfaceId,
+          state: isWaiting ? "waiting" : "ready",
+          reason: n.subtitle || (isWaiting ? "needs input" : "completed"),
+          label,
+          cwd: null,
+          pid: null,
+          tty: null,
+          termProgram: "ghostty",
+          cmuxSurfaceId: surfInfo.surfaceId,
+          cmuxWorkspaceId: surfInfo.workspaceId,
+          cmuxWindowId: surfInfo.windowId || null,
+          cmuxSocketPath: snapshot.socketPath || null,
+          cmuxCliPath: snapshot.cliPath || null,
+          startedAt: prevSynth?.startedAt ?? n.createdAtMs,
+          updatedAt: n.createdAtMs,
+          readyAt: now,
+          filePath: null,
+          source: "cmux",
+          cmuxNotificationId: n.id,
+        });
+      }
+    }
+
+    // 3) Emit retained synthetic green stars (clearing any whose cmux surface closed or notification was read)
+    for (const [synthId, synth] of Array.from(this.syntheticCmuxSessions.entries())) {
+      const surfKey = synth.cmuxSurfaceId?.toLowerCase() || "";
+      const key = `${synth.cli}:${surfKey}`;
+      if (coveredSurfaceCli.has(key) || !snapshot.surfacesById.has(surfKey)) {
+        this.syntheticCmuxSessions.delete(synthId);
+        continue;
+      }
+      if (synth.cmuxNotificationId) {
+        const notif = snapshot.notifications.find((n) => n.id === synth.cmuxNotificationId);
+        if (notif && notif.isRead) {
+          this.acknowledgedNotificationIds.add(notif.id);
+          this.acknowledgedUpdatedAt.set(synthId, synth.updatedAt);
+          this.syntheticCmuxSessions.delete(synthId);
+          continue;
+        }
+      }
+      if (!mergedMap.has(synthId)) {
+        mergedMap.set(synthId, synth);
+      }
+    }
+
+    // Prune stale entries from observedCmuxRunning / observedCmuxWaitingSince if surface closed
+    for (const [key, obs] of Array.from(this.observedCmuxRunning.entries())) {
+      if (!snapshot.surfacesById.has(obs.surfaceId.toLowerCase())) {
+        this.observedCmuxRunning.delete(key);
+        this.observedCmuxWaitingSince.delete(key);
+      }
+    }
   }
 
   private countGreenInSameApp(target: CliMonitorSession): number {
@@ -743,9 +1508,9 @@ export class CliMonitorManager {
           continue;
         }
 
-        // Terminal was already focused when AI finished: wait until user physically interacts after readyAt
+        // Terminal was already focused when AI finished: keep star visible for grace period, then clear on user input
         const elapsedMs = now - (s.readyAt ?? s.updatedAt);
-        if (elapsedMs >= 1200) {
+        if (elapsedMs >= ALREADY_FOCUSED_GRACE_MS) {
           if (hidIdleSec === undefined) {
             hidIdleSec = await this.queryHidIdleSecondsImpl().catch(() => null);
           }
@@ -767,7 +1532,21 @@ export class CliMonitorManager {
   }
 
   private acknowledgeSessionInternal(session: InternalCliSession): void {
+    const ackTs = Math.max(Date.now(), session.updatedAt);
     this.acknowledgedUpdatedAt.set(session.id, session.updatedAt);
+    if (session.cmuxSurfaceId) {
+      const obsKey = `${session.cli}:${session.cmuxSurfaceId.toLowerCase()}`;
+      this.observedCmuxRunning.delete(obsKey);
+      this.acknowledgedSurfaceCliAt.set(obsKey, ackTs);
+      this.acknowledgedUpdatedAt.set(`cmux:${session.cli}:${session.cmuxSurfaceId}`, ackTs);
+      if (session.state === "waiting") {
+        this.observedCmuxWaitingSince.set(obsKey, ackTs);
+      }
+    }
+    if (session.cmuxNotificationId) {
+      this.acknowledgedNotificationIds.add(session.cmuxNotificationId);
+    }
+    this.syntheticCmuxSessions.delete(session.id);
     this.sessions.delete(session.id);
     try {
       if (session.filePath && fs.existsSync(session.filePath)) {
@@ -902,6 +1681,223 @@ export class CliMonitorManager {
     return null;
   }
 
+  private resolveCmuxSocket(preferred?: string | null): string | null {
+    const candidates = [
+      preferred || "",
+      path.join(this.homeDir, ".local", "state", "cmux", "cmux.sock"),
+    ].filter(Boolean);
+    for (const sock of candidates) {
+      try {
+        if (fs.existsSync(sock)) return sock;
+      } catch {
+        // next
+      }
+    }
+    return null;
+  }
+
+  private async queryCmuxSnapshotMac(workspaceHintIds: string[]): Promise<CmuxLiveSnapshot | null> {
+    if (process.platform !== "darwin") return null;
+    const now = Date.now();
+    if (this.lastCmuxSnapshot && now - this.lastCmuxFetchAt < 1200) {
+      return this.lastCmuxSnapshot;
+    }
+
+    const anyCmuxSession = Array.from(this.sessions.values()).find((s) => s.cmuxCliPath || s.cmuxSocketPath);
+    const cmuxBin = this.resolveCmuxCli(anyCmuxSession?.cmuxCliPath);
+    const socketPath = this.resolveCmuxSocket(anyCmuxSession?.cmuxSocketPath);
+    if (!cmuxBin || !socketPath) return null;
+
+    this.lastCmuxFetchAt = now;
+    const env = { ...process.env, CMUX_QUIET: "1" };
+    const baseArgs = ["--socket", socketPath, "--id-format", "both"];
+
+    const runCmux = async (subArgs: string[], timeout = 1500): Promise<string | null> => {
+      try {
+        const { stdout } = await execFileAsync(cmuxBin, [...baseArgs, ...subArgs], { timeout, env });
+        return stdout;
+      } catch {
+        return null;
+      }
+    };
+
+    const shouldFetchNotifs = now - this.lastCmuxNotifFetchAt >= 2400;
+    const [treeRaw, currentRaw, notifsRaw] = await Promise.all([
+      runCmux(["tree", "--all", "--json"], 1500),
+      runCmux(["current", "--json"], 1500),
+      shouldFetchNotifs ? runCmux(["list-notifications", "--json"], 1800) : Promise.resolve(null),
+    ]);
+
+    if (!treeRaw) return this.lastCmuxSnapshot;
+
+    const surfacesById = new Map<string, CmuxSurfaceSnapshot>();
+    const validWorkspaceIds = new Set<string>();
+    try {
+      const parsedTree = JSON.parse(treeRaw) as {
+        windows?: Array<{
+          id?: string;
+          workspaces?: Array<{
+            id?: string;
+            title?: string;
+            selected?: boolean;
+            panes?: Array<{
+              surfaces?: Array<{
+                id?: string;
+                title?: string;
+                selected?: boolean;
+                focused?: boolean;
+              }>;
+            }>;
+          }>;
+        }>;
+      };
+      for (const win of parsedTree.windows || []) {
+        for (const ws of win.workspaces || []) {
+          if (!ws.id) continue;
+          validWorkspaceIds.add(ws.id);
+          for (const pane of ws.panes || []) {
+            for (const sf of pane.surfaces || []) {
+              if (!sf.id) continue;
+              surfacesById.set(sf.id.toLowerCase(), {
+                surfaceId: sf.id,
+                workspaceId: ws.id,
+                windowId: win.id || null,
+                workspaceTitle: ws.title || null,
+                surfaceTitle: sf.title || null,
+                selected: Boolean(sf.selected),
+                focused: Boolean(sf.focused),
+                agents: [],
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      return this.lastCmuxSnapshot;
+    }
+
+    const activeWorkspaceIdsForSidebar = new Set<string>();
+    for (const wid of workspaceHintIds) {
+      if (validWorkspaceIds.has(wid)) activeWorkspaceIdsForSidebar.add(wid);
+    }
+
+    if (currentRaw) {
+      try {
+        const parsedCurrent = JSON.parse(currentRaw) as {
+          items?: Array<{
+            agents?: Array<{
+              kind?: string;
+              state?: string;
+              session_id?: string;
+              last_activity_at?: string;
+            }>;
+            projections?: Array<{ panel_id?: string; workspace_id?: string }>;
+          }>;
+        };
+        for (const item of parsedCurrent.items || []) {
+          const panelId = item.projections?.[0]?.panel_id;
+          if (!panelId) continue;
+          const surf = surfacesById.get(panelId.toLowerCase());
+          if (!surf) continue;
+
+          // Keep latest non-ended record per CLI kind on this surface
+          const latestByCli = new Map<CliMonitorTool, CmuxSurfaceAgentSnapshot>();
+          for (const ag of item.agents || []) {
+            if (!ag || ag.state === "ended") continue;
+            const cli = normalizeCmuxCliKind(ag.kind);
+            if (!cli) continue;
+            const state: "working" | "idle" = ag.state === "working" ? "working" : "idle";
+            const parsedMs = ag.last_activity_at ? Date.parse(ag.last_activity_at) : NaN;
+            const lastActivityMs = Number.isFinite(parsedMs) ? parsedMs : null;
+            const prev = latestByCli.get(cli);
+            if (!prev || (lastActivityMs ?? 0) > (prev.lastActivityMs ?? 0)) {
+              latestByCli.set(cli, {
+                cli,
+                state,
+                sessionId: ag.session_id || null,
+                lastActivityMs,
+              });
+            }
+          }
+          surf.agents = Array.from(latestByCli.values());
+          for (const ag of surf.agents) {
+            if (ag.lastActivityMs && now - ag.lastActivityMs <= CMUX_FRESH_ACTIVITY_MS) {
+              activeWorkspaceIdsForSidebar.add(surf.workspaceId);
+            }
+          }
+        }
+      } catch {
+        // ignore current parse failure
+      }
+    }
+
+    if (shouldFetchNotifs) {
+      this.lastCmuxNotifFetchAt = now;
+      if (notifsRaw) {
+        try {
+          const arr = JSON.parse(notifsRaw) as Array<{
+            id?: string;
+            title?: string;
+            subtitle?: string;
+            body?: string;
+            surface_id?: string;
+            workspace_id?: string;
+            tab_title?: string;
+            is_read?: boolean;
+            created_at?: string;
+          }>;
+          const nextNotifs: CmuxNotificationSnapshot[] = [];
+          for (const n of Array.isArray(arr) ? arr : []) {
+            if (!n?.id) continue;
+            const cli = normalizeCmuxCliKind(n.title);
+            if (!cli) continue;
+            const createdMs = n.created_at ? Date.parse(n.created_at) : NaN;
+            if (!Number.isFinite(createdMs)) continue;
+            nextNotifs.push({
+              id: n.id,
+              cli,
+              surfaceId: n.surface_id || null,
+              workspaceId: n.workspace_id || null,
+              tabTitle: n.tab_title || null,
+              subtitle: n.subtitle || null,
+              body: n.body || null,
+              isRead: Boolean(n.is_read),
+              createdAtMs: createdMs,
+            });
+          }
+          this.cachedCmuxNotifications = nextNotifs;
+        } catch {
+          // keep previous notifications
+        }
+      }
+    }
+
+    // Fetch sidebar-state ONLY for the handful of workspaces that have active/recent sessions (fast, ~25ms total)
+    const sidebarByWorkspace = new Map<string, Partial<Record<CliMonitorTool, CmuxWorkspaceSidebarCliState>>>();
+    const targetWsIds = Array.from(activeWorkspaceIdsForSidebar).slice(0, 6);
+    if (targetWsIds.length > 0) {
+      const sbResults = await Promise.all(
+        targetWsIds.map(async (wid) => {
+          const text = await runCmux(["sidebar-state", "--workspace", wid], 1200);
+          return { wid, text };
+        })
+      );
+      for (const { wid, text } of sbResults) {
+        if (!text) continue;
+        sidebarByWorkspace.set(wid.toLowerCase(), parseCmuxSidebarStateText(text));
+      }
+    }
+
+    return {
+      fetchedAt: now,
+      surfacesById,
+      sidebarByWorkspace,
+      notifications: this.cachedCmuxNotifications,
+      socketPath,
+      cliPath: cmuxBin,
+    };
+  }
+
   private async queryHidIdleSecondsMac(): Promise<number | null> {
     if (process.platform !== "darwin") return null;
     try {
@@ -941,13 +1937,17 @@ export class CliMonitorManager {
     if (lower === "com.cmuxterm.app") {
       const anyCmuxSession = Array.from(this.sessions.values()).find((s) => s.cmuxCliPath || s.cmuxSocketPath);
       const cmuxBin = this.resolveCmuxCli(anyCmuxSession?.cmuxCliPath);
+      const socketPath = this.resolveCmuxSocket(anyCmuxSession?.cmuxSocketPath);
       if (cmuxBin) {
         try {
           const args = ["--id-format", "both", "identify", "--no-caller"];
-          if (anyCmuxSession?.cmuxSocketPath && fs.existsSync(anyCmuxSession.cmuxSocketPath)) {
-            args.unshift("--socket", anyCmuxSession.cmuxSocketPath);
+          if (socketPath) {
+            args.unshift("--socket", socketPath);
           }
-          const { stdout } = await execFileAsync(cmuxBin, args, { timeout: 1200 });
+          const { stdout } = await execFileAsync(cmuxBin, args, {
+            timeout: 1200,
+            env: { ...process.env, CMUX_QUIET: "1" },
+          });
           const parsed = JSON.parse(stdout) as {
             focused?: { surface_id?: string; workspace_id?: string };
           };
@@ -1024,16 +2024,21 @@ export class CliMonitorManager {
       try {
         await execFileAsync("/usr/bin/open", ["-a", "cmux"], { timeout: 2000 }).catch(() => {});
         const cmuxBin = this.resolveCmuxCli(session.cmuxCliPath);
+        const socketPath = this.resolveCmuxSocket(session.cmuxSocketPath);
         if (cmuxBin) {
+          const env = { ...process.env, CMUX_QUIET: "1" };
           const baseArgs: string[] = [];
-          if (session.cmuxSocketPath && fs.existsSync(session.cmuxSocketPath)) {
-            baseArgs.push("--socket", session.cmuxSocketPath);
+          if (socketPath) {
+            baseArgs.push("--socket", socketPath);
           }
-          if (session.cmuxWorkspaceId) {
+          // Prefer live workspace ID from latest cmux tree (handles tabs moved across workspaces!)
+          const liveSurf = this.lastCmuxSnapshot?.surfacesById.get(session.cmuxSurfaceId.toLowerCase());
+          const targetWsId = liveSurf?.workspaceId || session.cmuxWorkspaceId;
+          if (targetWsId) {
             await execFileAsync(
               cmuxBin,
-              [...baseArgs, "select-workspace", "--workspace", session.cmuxWorkspaceId],
-              { timeout: 2000 }
+              [...baseArgs, "select-workspace", "--workspace", targetWsId],
+              { timeout: 2000, env }
             ).catch(() => {});
           }
           await execFileAsync(
@@ -1043,9 +2048,9 @@ export class CliMonitorManager {
               "focus-panel",
               "--panel",
               session.cmuxSurfaceId,
-              ...(session.cmuxWorkspaceId ? ["--workspace", session.cmuxWorkspaceId] : []),
+              ...(targetWsId ? ["--workspace", targetWsId] : []),
             ],
-            { timeout: 2000 }
+            { timeout: 2000, env }
           ).catch(() => {});
         }
         return true;
@@ -1230,12 +2235,13 @@ end tell`;
         ],
         Notification: [{ type: "command", command: `${quoted} agy waiting`, timeout: 5 }],
         Stop: [{ type: "command", command: `${quoted} agy ready`, timeout: 5 }],
+        "turn-completion": [{ type: "command", command: `${quoted} agy ready`, timeout: 5 }],
         SessionEnd: [{ type: "command", command: `${quoted} agy end`, timeout: 5 }],
       };
       writeFileAtomic(paths.agy, JSON.stringify(agyJson, null, 2) + "\n", 0o644);
     }
 
-    // 2) Codex CLI (~/.codex/hooks.json)
+    // 2) Codex CLI (~/.codex/hooks.json) — synchronous + timeout: 3 (zero Codex warnings, strict ordering!)
     if (fs.existsSync(path.join(this.homeDir, ".codex"))) {
       backupOnce(paths.codex);
       const codexJson = readJsonRecord(paths.codex);
@@ -1245,7 +2251,7 @@ end tell`;
           : {};
       const codexSpec: Array<{ event: string; action: string }> = [
         { event: "UserPromptSubmit", action: "running" },
-        { event: "PostToolUse", action: "running" },
+        { event: "PostToolUse", action: "post_tool" },
         { event: "PermissionRequest", action: "waiting" },
         { event: "Stop", action: "ready" },
         { event: "Interrupt", action: "end" },
@@ -1260,8 +2266,7 @@ end tell`;
             {
               type: "command",
               command: `${quoted} codex ${action}`,
-              timeout: 5,
-              async: true,
+              timeout: 3,
             },
           ],
         });
@@ -1271,7 +2276,7 @@ end tell`;
       writeFileAtomic(paths.codex, JSON.stringify(codexJson, null, 2) + "\n", 0o644);
     }
 
-    // 3) Claude Code CLI (~/.claude/settings.json)
+    // 3) Claude Code CLI (~/.claude/settings.json) — synchronous + timeout: 3 (strict ordering!)
     if (fs.existsSync(path.join(this.homeDir, ".claude"))) {
       backupOnce(paths.claude);
       const claudeJson = readJsonRecord(paths.claude);
@@ -1281,7 +2286,7 @@ end tell`;
           : {};
       const claudeSpec: Array<{ event: string; action: string; matcher?: string }> = [
         { event: "UserPromptSubmit", action: "running" },
-        { event: "PostToolUse", action: "running" },
+        { event: "PostToolUse", action: "post_tool" },
         { event: "PermissionRequest", action: "waiting" },
         {
           event: "Notification",
@@ -1301,8 +2306,7 @@ end tell`;
             {
               type: "command",
               command: `${quoted} claude ${action}`,
-              timeout: 5,
-              async: true,
+              timeout: 3,
             },
           ],
         });

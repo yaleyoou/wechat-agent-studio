@@ -20,7 +20,11 @@ import {
   parseAgyUsageOutput,
 } from "../dist-electron/electron/harness/index.js";
 import { WeChatClient, mapMessage } from "../dist-electron/electron/wechat/wechat-client.js";
-import { CliMonitorManager } from "../dist-electron/electron/cli-monitor.js";
+import {
+  CliMonitorManager,
+  formatCmuxSessionLabel,
+  parseCmuxSidebarStateText,
+} from "../dist-electron/electron/cli-monitor.js";
 
 function makeTempDir(tag) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `was-orca-${tag}-`));
@@ -1124,7 +1128,24 @@ test("CliMonitorManager: zero-conflict hooks, internal-run skip, yellow->green c
     fs.readFileSync(path.join(fakeHome, ".gemini", "config", "hooks.json"), "utf8")
   );
   assert.ok(agyAfter.cmux, "Existing cmux AGY hook must remain intact");
-  assert.ok(agyAfter["wechat-agent-studio"]?.Stop, "Studio AGY hook must be registered");
+  assert.ok(agyAfter["wechat-agent-studio"]?.Stop, "Studio AGY Stop hook must be registered");
+  assert.ok(
+    agyAfter["wechat-agent-studio"]?.["turn-completion"],
+    "Studio AGY turn-completion hook must be registered"
+  );
+
+  const codexAfter = JSON.parse(
+    fs.readFileSync(path.join(fakeHome, ".codex", "hooks.json"), "utf8")
+  );
+  for (const [ev, groups] of Object.entries(codexAfter.hooks)) {
+    for (const g of groups) {
+      for (const h of g.hooks || []) {
+        assert.equal(h.async, undefined, `Codex ${ev} hook must be synchronous to avoid Codex warnings and races`);
+        assert.equal(h.timeout, 3, `Codex ${ev} hook timeout must be <= 3s to avoid clamp warnings`);
+      }
+    }
+  }
+  assert.match(codexAfter.hooks.PostToolUse[0].hooks[0].command, /codex post_tool$/);
 
   const claudeAfter = JSON.parse(
     fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8")
@@ -1269,6 +1290,315 @@ test("CliMonitorManager: zero-conflict hooks, internal-run skip, yellow->green c
   );
   assert.equal(claudeFinal.customSetting, true);
   assert.equal(claudeFinal.hooks.Stop.length, 1);
+
+  mgr.stop();
+});
+
+test("CliMonitorManager: post_tool guard, subagent dedup, and cmux live reconciliation", async () => {
+  const dir = makeTempDir("cli-monitor-cmux");
+  const fakeHome = path.join(dir, "home");
+  fs.mkdirSync(path.join(fakeHome, ".gemini", "config"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+
+  // Verify sidebar parser & label formatter
+  const parsedSb = parseCmuxSidebarStateText(
+    [
+      "focused_cwd=/Users/xingye/Desktop/workagents",
+      "agy_activity=Running icon=bolt.fill color=#4C8DFF priority=100",
+      "program_status=antigravity · Approve plan icon=bell.fill color=#4C8DFF priority=4",
+      "codex=Codex needs input icon=bell.fill color=#4C8DFF priority=100",
+      "claude_code=Idle icon=pause.circle.fill color=#8E8E93",
+    ].join("\n")
+  );
+  assert.equal(parsedSb.agy?.running, true);
+  assert.equal(parsedSb.agy?.waiting, true);
+  assert.equal(parsedSb.agy?.waitingReason, "Approve plan");
+  assert.equal(parsedSb.codex?.waiting, true);
+  assert.equal(parsedSb.claude?.idle, true);
+  assert.equal(
+    formatCmuxSessionLabel({
+      surfaceTitle: "接手并在910C上跑通DSA | workagents",
+      workspaceTitle: "wechat-agent",
+      cwd: "/Users/xingye/Desktop/workagents",
+      cli: "codex",
+    }),
+    "接手并在910C上跑通DSA"
+  );
+  assert.equal(
+    formatCmuxSessionLabel({
+      surfaceTitle: "agy --conversation=49eac296",
+      workspaceTitle: "wechat-agent",
+      cwd: "/Users/xingye/Desktop/workagents",
+      cli: "agy",
+    }),
+    "wechat-agent"
+  );
+
+  let currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-OTHER" };
+  let cmuxSnap = null;
+  const sounds = [];
+
+  const mgr = new CliMonitorManager({
+    baseDir: path.join(dir, "studio"),
+    homeDir: fakeHome,
+    enabled: true,
+    soundEnabled: true,
+    queryFocusImpl: async () => currentFocus,
+    queryHidIdleSecondsImpl: async () => 10,
+    queryCmuxSnapshotImpl: async () => cmuxSnap,
+    isPidAliveImpl: () => true,
+    playSoundImpl: (st) => sounds.push(st),
+    focusTerminalImpl: async () => true,
+  });
+  mgr.ensureHookScript();
+
+  // 1) post_tool must flip waiting -> running, but MUST NOT clobber ready -> running
+  execFileSync(mgr.getScriptPath(), ["codex", "waiting"], {
+    input: JSON.stringify({ session_id: "pt-1", cwd: "/tmp/proj" }),
+    env: { ...process.env, WAS_STUDIO_INTERNAL: "0", CMUX_SURFACE_ID: "SURF-PT", CMUX_WORKSPACE_ID: "WS-1" },
+    encoding: "utf8",
+  });
+  const ptFile = path.join(mgr.getSessionsDir(), "codex-pt-1.json");
+  assert.equal(JSON.parse(fs.readFileSync(ptFile, "utf8")).state, "waiting");
+
+  execFileSync(mgr.getScriptPath(), ["codex", "post_tool"], {
+    input: JSON.stringify({ session_id: "pt-1", cwd: "/tmp/proj" }),
+    env: { ...process.env, WAS_STUDIO_INTERNAL: "0", CMUX_SURFACE_ID: "SURF-PT", CMUX_WORKSPACE_ID: "WS-1" },
+    encoding: "utf8",
+  });
+  assert.equal(JSON.parse(fs.readFileSync(ptFile, "utf8")).state, "running");
+
+  execFileSync(mgr.getScriptPath(), ["codex", "ready"], {
+    input: JSON.stringify({ session_id: "pt-1", cwd: "/tmp/proj" }),
+    env: { ...process.env, WAS_STUDIO_INTERNAL: "0", CMUX_SURFACE_ID: "SURF-PT", CMUX_WORKSPACE_ID: "WS-1" },
+    encoding: "utf8",
+  });
+  assert.equal(JSON.parse(fs.readFileSync(ptFile, "utf8")).state, "ready");
+
+  execFileSync(mgr.getScriptPath(), ["codex", "post_tool"], {
+    input: JSON.stringify({ session_id: "pt-1", cwd: "/tmp/proj" }),
+    env: { ...process.env, WAS_STUDIO_INTERNAL: "0", CMUX_SURFACE_ID: "SURF-PT", CMUX_WORKSPACE_ID: "WS-1" },
+    encoding: "utf8",
+  });
+  assert.equal(
+    JSON.parse(fs.readFileSync(ptFile, "utf8")).state,
+    "ready",
+    "post_tool must never overwrite an already-ready star back to running"
+  );
+  fs.unlinkSync(ptFile);
+
+  // 2) Subagent deduplication: parent AGY running + child subagent ready on same surface -> stays running (single star)
+  const t0 = Date.now() - 10_000;
+  const parentFile = path.join(mgr.getSessionsDir(), "agy-parent-1.json");
+  const childFile = path.join(mgr.getSessionsDir(), "agy-sub-1.json");
+  fs.writeFileSync(
+    parentFile,
+    JSON.stringify({
+      id: "agy:parent-1",
+      cli: "agy",
+      sessionId: "parent-1",
+      state: "running",
+      label: "workagents",
+      pid: process.pid,
+      cmuxSurfaceId: "SURF-AGY",
+      cmuxWorkspaceId: "WS-MAIN",
+      startedAt: t0,
+      updatedAt: t0 + 500,
+    })
+  );
+  fs.writeFileSync(
+    childFile,
+    JSON.stringify({
+      id: "agy:sub-1",
+      cli: "agy",
+      sessionId: "sub-1",
+      state: "ready",
+      label: "workagents",
+      pid: process.pid,
+      cmuxSurfaceId: "SURF-AGY",
+      cmuxWorkspaceId: "WS-MAIN",
+      startedAt: t0 + 2000,
+      updatedAt: t0 + 4000,
+    })
+  );
+  let list = await mgr.rescan();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, "agy:parent-1");
+  assert.equal(list[0].state, "running");
+  assert.equal(sounds.length, 0);
+  assert.equal(fs.existsSync(childFile), false, "Completed child subagent file should be cleaned up");
+  fs.unlinkSync(parentFile);
+
+  // 3) cmux live reconciliation:
+  //    - Moved tab updates workspaceId + label from cmux tree
+  //    - Stuck yellow hook file flips to green ready + chime when cmux reports working -> idle!
+  //    - 10-day-old idle/working cmux tab produces ZERO fake stars!
+  //    - Fresh pre-existing cmux tab (no hook file) shows yellow -> green on idle -> clears on focus!
+  const stuckStart = Date.now() - 120_000;
+  const stuckFile = path.join(mgr.getSessionsDir(), "codex-stuck-1.json");
+  fs.writeFileSync(
+    stuckFile,
+    JSON.stringify({
+      id: "codex:stuck-1",
+      cli: "codex",
+      sessionId: "stuck-1",
+      state: "running",
+      label: "workagents",
+      pid: process.pid,
+      cmuxSurfaceId: "SURF-DSA",
+      cmuxWorkspaceId: "WS-OLD-DELETED",
+      startedAt: stuckStart,
+      updatedAt: stuckStart,
+    })
+  );
+
+  const now1 = Date.now();
+  cmuxSnap = {
+    fetchedAt: now1,
+    surfacesById: new Map([
+      [
+        "surf-dsa",
+        {
+          surfaceId: "SURF-DSA",
+          workspaceId: "WS-NEW",
+          workspaceTitle: "wechat-agent",
+          surfaceTitle: "接手并在910C上跑通DSA | workagents",
+          agents: [{ cli: "codex", state: "working", sessionId: "stuck-1", lastActivityMs: now1 - 2000 }],
+        },
+      ],
+      [
+        "surf-ancient",
+        {
+          surfaceId: "SURF-ANCIENT",
+          workspaceId: "WS-OLD-TAB",
+          workspaceTitle: "编译原理教学",
+          surfaceTitle: "编译原理教学 | workagents",
+          agents: [
+            {
+              cli: "codex",
+              state: "working",
+              sessionId: "old-dec",
+              lastActivityMs: now1 - 10 * 24 * 60 * 60 * 1000,
+            },
+          ],
+        },
+      ],
+      [
+        "surf-preexist",
+        {
+          surfaceId: "SURF-PREEXIST",
+          workspaceId: "WS-PRE",
+          workspaceTitle: "a100自动化科研",
+          surfaceTitle: "agy",
+          agents: [{ cli: "agy", state: "working", sessionId: "pre-1", lastActivityMs: now1 - 3000 }],
+        },
+      ],
+    ]),
+    sidebarByWorkspace: new Map([
+      ["ws-new", { codex: { running: true, waiting: false, completed: false, idle: false } }],
+      ["ws-pre", { agy: { running: true, waiting: false, completed: false, idle: false } }],
+    ]),
+    notifications: [],
+  };
+
+  list = await mgr.rescan();
+  assert.equal(list.length, 2, "Must show SURF-DSA + fresh SURF-PREEXIST, ignoring 10-day-old SURF-ANCIENT");
+  const dsa = list.find((s) => s.cmuxSurfaceId === "SURF-DSA");
+  assert.equal(dsa?.cmuxWorkspaceId, "WS-NEW", "Moved tab workspaceId must sync from cmux tree");
+  assert.equal(dsa?.label, "接手并在910C上跑通DSA");
+  assert.equal(dsa?.state, "running");
+  const pre = list.find((s) => s.cmuxSurfaceId === "SURF-PREEXIST");
+  assert.equal(pre?.label, "a100自动化科研");
+  assert.equal(pre?.state, "running");
+
+  // Now SURF-DSA finishes (cmux flips working -> idle) AND SURF-PREEXIST asks to Approve plan!
+  const now2 = Date.now() + 2500;
+  mgr["lastSoundAt"] = 0;
+  cmuxSnap = {
+    fetchedAt: now2,
+    surfacesById: new Map([
+      [
+        "surf-dsa",
+        {
+          surfaceId: "SURF-DSA",
+          workspaceId: "WS-NEW",
+          workspaceTitle: "wechat-agent",
+          surfaceTitle: "接手并在910C上跑通DSA | workagents",
+          agents: [{ cli: "codex", state: "idle", sessionId: "stuck-1", lastActivityMs: now2 }],
+        },
+      ],
+      [
+        "surf-preexist",
+        {
+          surfaceId: "SURF-PREEXIST",
+          workspaceId: "WS-PRE",
+          workspaceTitle: "a100自动化科研",
+          surfaceTitle: "agy",
+          agents: [{ cli: "agy", state: "working", sessionId: "pre-1", lastActivityMs: now2 }],
+        },
+      ],
+    ]),
+    sidebarByWorkspace: new Map([
+      ["ws-new", { codex: { running: false, waiting: false, completed: true, idle: true } }],
+      [
+        "ws-pre",
+        { agy: { running: true, waiting: true, completed: false, idle: false, waitingReason: "Approve plan" } },
+      ],
+    ]),
+    notifications: [
+      {
+        id: "notif-dsa-1",
+        cli: "codex",
+        surfaceId: "SURF-DSA",
+        workspaceId: "WS-NEW",
+        tabTitle: "wechat-agent",
+        subtitle: "Completed in workagents",
+        isRead: false,
+        createdAtMs: now2,
+      },
+    ],
+  };
+
+  list = await mgr.rescan();
+  const dsaDone = list.find((s) => s.cmuxSurfaceId === "SURF-DSA");
+  const preWait = list.find((s) => s.cmuxSurfaceId === "SURF-PREEXIST");
+  assert.equal(dsaDone?.state, "ready", "Stuck yellow Codex session must flip green via cmux idle/notification");
+  assert.equal(preWait?.state, "waiting", "Pre-existing AGY asking Approve plan must flip to green waiting star");
+  assert.ok(sounds.includes("ready") || sounds.includes("waiting"), "Chime must play on cmux-reconciled transition");
+
+  // Focusing SURF-DSA dismisses its green star immediately
+  currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-DSA" };
+  const dismissed1 = await mgr.checkFocusedTerminalAndDismiss();
+  assert.deepEqual(dismissed1, ["codex:stuck-1"]);
+  assert.equal(mgr.getSessions().length, 1);
+
+  // Focusing SURF-PREEXIST dismisses its synthetic green star too
+  currentFocus = { bundleId: "com.cmuxterm.app", cmuxSurfaceId: "SURF-PREEXIST" };
+  const dismissed2 = await mgr.checkFocusedTerminalAndDismiss();
+  assert.deepEqual(dismissed2, ["cmux:agy:SURF-PREEXIST"]);
+  assert.equal(mgr.getSessions().length, 0);
+
+  // 4) Closed cmux tab auto-cleans orphan hook file
+  const closedFile = path.join(mgr.getSessionsDir(), "claude-closed-1.json");
+  fs.writeFileSync(
+    closedFile,
+    JSON.stringify({
+      id: "claude:closed-1",
+      cli: "claude",
+      sessionId: "closed-1",
+      state: "running",
+      label: "workagents",
+      pid: process.pid,
+      cmuxSurfaceId: "SURF-GONE",
+      cmuxWorkspaceId: "WS-GONE",
+      startedAt: Date.now() - 1000,
+      updatedAt: Date.now(),
+    })
+  );
+  list = await mgr.rescan();
+  assert.equal(list.length, 0);
+  assert.equal(fs.existsSync(closedFile), false, "Closed cmux tab hook file must be auto-cleaned");
 
   mgr.stop();
 });
