@@ -1831,6 +1831,24 @@ test("CliMonitorManager: distinct non-WeChat alert sounds, terminal-agnostic can
   assert.equal((await mgr.rescan()).length, 0, "Claude Interrupt must remove the running star immediately");
   assert.equal(sounds.length, 0, "Claude Interrupt must not play a completion chime");
 
+  // AGY uses Stop with terminationReason=USER_CANCELED rather than a separate Interrupt event.
+  runHook("agy", "running", { conversationId: "agy-cancel-1", cwd: "/tmp/p4" }, { TERM_PROGRAM: "Apple_Terminal" });
+  assert.equal((await mgr.rescan()).length, 1);
+  runHook(
+    "agy",
+    "ready",
+    {
+      conversationId: "agy-cancel-1",
+      hookEventName: "Stop",
+      terminationReason: "USER_CANCELED",
+      fullyIdle: true,
+      cwd: "/tmp/p4",
+    },
+    { TERM_PROGRAM: "Apple_Terminal" },
+  );
+  assert.equal((await mgr.rescan()).length, 0, "AGY USER_CANCELED must remove the running star immediately");
+  assert.equal(sounds.length, 0, "AGY USER_CANCELED must not play a completion chime");
+
   // 3) cmux synthetic working -> transient idle -> working debounce eats mid-turn steering blips!
   const t0 = Date.now();
   cmuxSnap = {
