@@ -424,10 +424,13 @@ const PET_HTML = `<!doctype html>
     84% { transform: translateY(-2px) rotate(0deg) scale(1.01, 0.99); }
   }
   @keyframes wl-hammock-swing {
-    0%, 100% { transform: translateX(0) rotate(0deg) scale(1); }
-    25% { transform: translateX(-3px) rotate(-3deg) scale(0.99, 1.01); }
-    50% { transform: translateX(2px) rotate(2deg) scale(1.01, 0.99); }
-    75% { transform: translateX(4px) rotate(3deg) scale(0.99, 1.01); }
+    0% { transform: translateY(0) rotate(0deg) scale(1); }
+    12% { transform: translateY(-9px) rotate(-2deg) scale(0.98, 1.02); }
+    25% { transform: translateY(5px) rotate(2deg) scale(1.01, 0.99); }
+    42% { transform: translateX(-3px) rotate(-3deg) scale(0.99, 1.01); }
+    62% { transform: translateX(3px) rotate(3deg) scale(1.01, 0.99); }
+    82% { transform: translateX(-2px) rotate(-2deg) scale(0.99, 1.01); }
+    100% { transform: translateY(0) rotate(0deg) scale(1); }
   }
 
   @keyframes happy-squish {
@@ -1585,8 +1588,10 @@ const PET_HTML = `<!doctype html>
     let idleAutoTimer = null;
 
     function pickNextInteractiveAction() {
-      if (actionDeck.length === 0) {
-        actionDeck = INTERACTIVE_ACTIONS.slice();
+      const enabledActions = INTERACTIVE_ACTIONS.filter((action) => !disabledActions.includes(action.state));
+      const source = enabledActions.length > 0 ? enabledActions : INTERACTIVE_ACTIONS;
+      if (actionDeck.length === 0 || actionDeck.some((action) => !source.includes(action))) {
+        actionDeck = source.slice();
         for (let i = actionDeck.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
           const tmp = actionDeck[i];
@@ -1643,6 +1648,7 @@ const PET_HTML = `<!doctype html>
     let wolfLambPoseEls = null;
     let locked = false;
     let showTaskStatus = true;
+    let disabledActions = [];
     let runtime = { inFlightCount: 0, subagentCount: 0, latestStep: "", sleeping: false };
     let cliSessions = [];
     let hoveredStarId = "";
@@ -1909,9 +1915,10 @@ const PET_HTML = `<!doctype html>
           '<ellipse cx="57.5" cy="59.4" rx="1.8" ry="0.95" fill="#FFFFFF" opacity="0.94" transform="rotate(-24 57.5 59.4)"/>' +
         '</g>' +
         '<g class="wl-vfx-taichi">' +
-          '<circle cx="60" cy="64" r="34" stroke="#BAE6FD" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.72"/>' +
-          '<path d="M60 30C76 38 80 54 72 64C64 74 48 70 45 58C42 47 50 39 60 39C69 39 76 46 76 55" stroke="#A7F3D0" stroke-width="1.5" stroke-linecap="round" opacity="0.72"/>' +
-          '<circle cx="52" cy="48" r="2.2" fill="#BAE6FD"/><circle cx="68" cy="70" r="2.2" fill="#A7F3D0"/>' +
+          '<path d="M15 45C4 55 4 70 15 81" stroke="#BAE6FD" stroke-width="1.6" stroke-linecap="round" opacity="0.72"/>' +
+          '<path d="M105 45C116 55 116 70 105 81" stroke="#A7F3D0" stroke-width="1.6" stroke-linecap="round" opacity="0.72"/>' +
+          '<path d="M26 96C44 106 76 106 94 96" stroke="#BAE6FD" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="4 4" opacity="0.65"/>' +
+          '<circle cx="18" cy="40" r="2.2" fill="#BAE6FD"/><circle cx="102" cy="40" r="2.2" fill="#A7F3D0"/>' +
         '</g>' +
         '<g class="wl-vfx-cake">' +
           '<ellipse cx="92" cy="103" rx="17" ry="3.3" fill="#000000" opacity="0.18"/>' +
@@ -1921,9 +1928,9 @@ const PET_HTML = `<!doctype html>
           '<path d="M91 82V77" stroke="#FBBF24" stroke-width="1.2" stroke-linecap="round"/><path d="M89.5 78.5L91 76L92.5 78.5" stroke="#FBBF24" stroke-width="1" fill="none"/>' +
         '</g>' +
         '<g class="wl-vfx-hammock">' +
-          '<path d="M8 83C25 101 95 101 112 83" stroke="#93C5FD" stroke-width="2.4" stroke-linecap="round" opacity="0.88"/>' +
-          '<path d="M8 83L4 61M112 83L116 61" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round" opacity="0.75"/>' +
-          '<path d="M14 83C34 94 86 94 106 83" stroke="#E0F2FE" stroke-width="1.1" stroke-linecap="round" opacity="0.85"/>' +
+          '<path d="M7 104C27 115 93 115 113 104" stroke="#93C5FD" stroke-width="2.4" stroke-linecap="round" opacity="0.9"/>' +
+          '<path d="M7 104L3 68M113 104L117 68" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round" opacity="0.78"/>' +
+          '<path d="M14 104C34 111 86 111 106 104" stroke="#E0F2FE" stroke-width="1.1" stroke-linecap="round" opacity="0.88"/>' +
         '</g>';
       stage.appendChild(vfx);
       svgMount.appendChild(stage);
@@ -2125,8 +2132,10 @@ const PET_HTML = `<!doctype html>
           !(runtime.inFlightCount > 0 || runtime.subagentCount > 0) &&
           currentChar === "wolf-lamb"
         ) {
-          const subtlePool = ["action-tug", "action-starry", "action-grin", "action-yawn", "action-taichi", "action-cake", "action-hammock"];
-          const pick = subtlePool[Math.floor(Math.random() * subtlePool.length)];
+          const subtlePool = ["action-tug", "action-starry", "action-grin", "action-yawn", "action-taichi", "action-cake", "action-hammock"]
+            .filter((id) => !disabledActions.includes(id));
+          const pool = subtlePool.length > 0 ? subtlePool : ["action-tug", "action-starry"];
+          const pick = pool[Math.floor(Math.random() * pool.length)];
           const act = INTERACTIVE_ACTIONS.find((item) => item.state === pick);
           if (act) startPetAction(act);
         }
@@ -2506,6 +2515,7 @@ const PET_HTML = `<!doctype html>
       document.documentElement.style.setProperty("--pet-opacity", String(cfg.opacity ?? 1));
       document.body.setAttribute("data-light", cfg.isLight ? "true" : "false");
       locked = Boolean(cfg.locked);
+      disabledActions = Array.isArray(cfg.disabledActions) ? cfg.disabledActions : [];
       showTaskStatus = cfg.showTaskStatus !== false;
       petWrap.classList.toggle("locked", locked);
       applyVisualState();
@@ -2564,6 +2574,11 @@ const PET_HTML = `<!doctype html>
 
     window.__petTriggerEffect = (payload) => {
       if (!payload) return;
+      if (payload.type === "action") {
+        const action = INTERACTIVE_ACTIONS.find((item) => item.state === payload.action);
+        if (action) startPetAction(action);
+        return;
+      }
       if (payload.type === "memo") {
         spawnHearts("🔔");
         setTempState("reminder", 18000);
@@ -3170,6 +3185,7 @@ export class DesktopPetManager {
       opacity: this.config.opacity,
       locked: this.config.locked,
       showTaskStatus: this.config.showTaskStatus,
+      disabledActions: this.config.disabledActions || [],
       isLight,
     };
     if (
@@ -3792,7 +3808,21 @@ export class DesktopPetManager {
   }
 
   async triggerTestEffect(
-    effect: "reminder" | "message" | "happy" | "working" = "reminder"
+    effect:
+      | "reminder"
+      | "message"
+      | "happy"
+      | "working"
+      | "action-tug"
+      | "action-hop"
+      | "action-starry"
+      | "action-howl"
+      | "action-grin"
+      | "action-pout"
+      | "action-yawn"
+      | "action-taichi"
+      | "action-cake"
+      | "action-hammock" = "reminder"
   ): Promise<void> {
     if (this.destroyed) return;
     if (!this.config.enabled) {
@@ -3802,7 +3832,12 @@ export class DesktopPetManager {
     await this.syncConfig(this.config, this.uiSkin);
     if (!this.win || this.win.isDestroyed()) return;
 
-    if (effect === "reminder") {
+    if (effect.startsWith("action-")) {
+      await this.win.webContents.executeJavaScript(
+        `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({ type: "action", action: effect })});`,
+        true
+      );
+    } else if (effect === "reminder") {
       await this.win.webContents.executeJavaScript(
         `window.__petTriggerEffect && window.__petTriggerEffect(${JSON.stringify({
           type: "reminder",

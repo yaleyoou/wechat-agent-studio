@@ -29,6 +29,7 @@ import {
   type AppSnapshot,
   type AssistantAttachment,
   type CustomDesktopPetItem,
+  type DesktopPetActionId,
   type DistillStyleRequest,
   type FetchModelsRequest,
   type HarnessDetection,
@@ -2479,7 +2480,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     "studio:testDesktopPetEffect",
-    async (_e, effect?: "reminder" | "message" | "happy" | "working") => {
+    async (_e, effect?: "reminder" | "message" | "happy" | "working" | DesktopPetActionId) => {
       if (desktopPet) {
         await desktopPet.triggerTestEffect(effect || "reminder");
       }

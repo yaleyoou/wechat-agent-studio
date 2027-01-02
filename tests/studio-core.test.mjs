@@ -179,6 +179,23 @@ test("AppStore.importLegacyBot preserves existing Studio threadRoles", async () 
   }
 });
 
+test("AppStore keeps only known desktop pet action IDs in disabledActions", () => {
+  const dir = makeTempDir("pet-actions");
+  try {
+    const store = new AppStore(dir);
+    const cfg = store.getAgentConfig();
+    const updated = store.updateAgentConfig({
+      desktopPet: {
+        ...cfg.desktopPet,
+        disabledActions: ["action-taichi", "action-not-real"],
+      },
+    });
+    assert.deepEqual(updated.desktopPet?.disabledActions, ["action-taichi"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("randomInRange respects explicit [0, 0] zero delay instead of falling back", () => {
   assert.equal(randomInRange([0, 0], 1000, 2000), 0);
 });

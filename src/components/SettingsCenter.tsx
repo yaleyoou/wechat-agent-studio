@@ -42,6 +42,7 @@ import type {
   CliMonitorSession,
   CustomAppearanceConfig,
   CustomDesktopPetItem,
+  DesktopPetActionId,
   DesktopPetConfig,
   DesktopPetSize,
   HubConfig,
@@ -83,6 +84,24 @@ interface SettingsCenterProps {
   onRefreshWallpaper: (file: string | null) => void;
   onNotify: (level: "info" | "success" | "warn" | "error", text: string) => void;
 }
+
+const PET_ACTIONS: Array<{
+  id: DesktopPetActionId;
+  label: string;
+  detail: string;
+  icon: React.ReactNode;
+}> = [
+  { id: "action-tug", label: "抓狼皮帽", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-hop", label: "开心跳跳", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-starry", label: "星星眼", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-howl", label: "嗷呜", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-grin", label: "坏笑", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-pout", label: "哼唧", detail: "短动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-yawn", label: "打哈欠", detail: "短动作", icon: <Moon className="w-3.5 h-3.5" /> },
+  { id: "action-taichi", label: "打一套太极", detail: "8.6 秒连续动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-cake", label: "吃青草蛋糕", detail: "7.4 秒连续动作", icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: "action-hammock", label: "跳上吊床睡觉", detail: "12 秒连续动作", icon: <Moon className="w-3.5 h-3.5" /> },
+];
 
 const BUILTIN_PETS = [
   {
@@ -1477,6 +1496,54 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                     <Plus className="w-3.5 h-3.5" />
                     <span>自定义形象</span>
                   </button>
+                </div>
+
+                <div className="w-full pt-3 border-t border-hairline text-left space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-semibold text-primary">动作控制台</div>
+                      <div className="text-[11.5px] text-muted mt-0.5">预览动作，或从自动待机循环中移除</div>
+                    </div>
+                    <span className="text-[11px] text-muted">{PET_ACTIONS.length} 个动作</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PET_ACTIONS.map((action) => {
+                      const disabled = (curPet.disabledActions || []).includes(action.id);
+                      return (
+                        <div
+                          key={action.id}
+                          className="flex items-center gap-2 rounded-lg border border-hairline bg-surface-2/45 px-2.5 py-2"
+                        >
+                          <span className="text-accent shrink-0">{action.icon}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11.5px] text-primary truncate">{action.label}</div>
+                            <div className="text-[10px] text-muted truncate">{action.detail}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void window.studio?.testDesktopPetEffect?.(action.id)}
+                            className="studio-btn studio-btn-ghost h-6 px-1.5 text-[10.5px] shrink-0"
+                          >
+                            预览
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = disabled
+                                ? (curPet.disabledActions || []).filter((id) => id !== action.id)
+                                : Array.from(new Set([...(curPet.disabledActions || []), action.id]));
+                              void patchPet({ disabledActions: next });
+                            }}
+                            className={`studio-btn h-6 px-1.5 text-[10.5px] shrink-0 ${
+                              disabled ? "studio-btn-primary" : "studio-btn-ghost"
+                            }`}
+                          >
+                            {disabled ? "加入" : "移除"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 

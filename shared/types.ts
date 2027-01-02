@@ -19,6 +19,18 @@ export type DesktopPetCharacterId = BuiltinDesktopPetCharacterId | (string & {})
 
 export type DesktopPetSize = "sm" | "md" | "lg";
 
+export type DesktopPetActionId =
+  | "action-tug"
+  | "action-hop"
+  | "action-starry"
+  | "action-howl"
+  | "action-grin"
+  | "action-pout"
+  | "action-yawn"
+  | "action-taichi"
+  | "action-cake"
+  | "action-hammock";
+
 export interface CustomDesktopPetItem {
   id: string;
   name: string;
@@ -135,6 +147,8 @@ export interface DesktopPetConfig {
   cliMonitorSound?: boolean;
   cliMonitorSoundPreset?: CliMonitorSoundPreset;
   cliMonitorHooksDisabled?: boolean;
+  /** Built-in actions excluded from automatic idle playback. */
+  disabledActions?: DesktopPetActionId[];
   customPets?: CustomDesktopPetItem[];
 }
 
@@ -1408,7 +1422,7 @@ export interface StudioApi {
   ) => Promise<MacPermissionsStatus>;
   testNotification: () => Promise<{ ok: boolean }>;
   testDesktopPetEffect: (
-    effect?: "reminder" | "message" | "happy" | "working"
+    effect?: "reminder" | "message" | "happy" | "working" | DesktopPetActionId
   ) => Promise<{ ok: boolean }>;
   startDesktopPetTimer: (
     minutes: number,

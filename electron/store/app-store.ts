@@ -1207,6 +1207,7 @@ export class AppStore {
           cliMonitorSound: true,
           cliMonitorSoundPreset: "hero",
           cliMonitorHooksDisabled: false,
+          disabledActions: [],
           customPets: [],
         };
         const safeAssetName = (v: unknown): string | null => {
@@ -1281,6 +1282,25 @@ export class AppStore {
           : isValidChar(basePet.character)
             ? basePet.character
             : "cyber-cat";
+        const validActionIds = new Set([
+          "action-tug",
+          "action-hop",
+          "action-starry",
+          "action-howl",
+          "action-grin",
+          "action-pout",
+          "action-yawn",
+          "action-taichi",
+          "action-cake",
+          "action-hammock",
+        ]);
+        const disabledActions = Array.isArray(patch.desktopPet?.disabledActions)
+          ? patch.desktopPet.disabledActions.filter((id): id is NonNullable<DesktopPetConfig["disabledActions"]>[number] =>
+              typeof id === "string" && validActionIds.has(id),
+            )
+          : Array.isArray(basePet.disabledActions)
+            ? basePet.disabledActions.filter((id) => validActionIds.has(id))
+            : [];
         const rawSize = patch.desktopPet?.size;
         const size: DesktopPetSize =
           rawSize === "sm" || rawSize === "md" || rawSize === "lg" ? rawSize : basePet.size;
@@ -1337,6 +1357,7 @@ export class AppStore {
             typeof patch.desktopPet?.cliMonitorHooksDisabled === "boolean"
               ? patch.desktopPet.cliMonitorHooksDisabled
               : (basePet.cliMonitorHooksDisabled ?? false),
+          disabledActions,
           customPets,
         };
       })(),

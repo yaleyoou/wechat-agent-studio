@@ -9,6 +9,7 @@ import type {
   HubConfig,
   IncomingNotificationPayload,
   OwnWindowCaptureResult,
+  DesktopPetActionId,
   PetBoardTab,
   ProviderProfile,
   ScrapeDesktopWeChatRequest,
@@ -193,7 +194,7 @@ const api: StudioApi = {
   requestMacPermission: (kind: "screen" | "accessibility" | "fullDisk" | "automation") =>
     ipcRenderer.invoke("studio:requestMacPermission", kind),
   testNotification: () => ipcRenderer.invoke("studio:testNotification"),
-  testDesktopPetEffect: (effect?: "reminder" | "message" | "happy" | "working") =>
+  testDesktopPetEffect: (effect?: "reminder" | "message" | "happy" | "working" | DesktopPetActionId) =>
     ipcRenderer.invoke("studio:testDesktopPetEffect", effect),
   startDesktopPetTimer: (minutes: number, label?: string) =>
     ipcRenderer.invoke("studio:startDesktopPetTimer", minutes, label),
