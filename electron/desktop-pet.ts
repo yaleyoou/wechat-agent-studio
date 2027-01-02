@@ -1526,6 +1526,7 @@ const PET_HTML = `<!doctype html>
     const cliStarTipEl = document.getElementById("cliStarTip");
 
     let currentChar = "";
+    let petDisplayName = "";
     let customPetState = null;
     let wolfLambSpritePack = null;
     let wolfLambPoseEls = null;
@@ -2158,7 +2159,7 @@ const PET_HTML = `<!doctype html>
                 : "赛博黑猫";
         showBubble({
           kind: "pat",
-          tag: (customPetState && customPetState.name) || defaultTag,
+          tag: petDisplayName || (customPetState && customPetState.name) || defaultTag,
           title: "",
           body: line,
           durationMs: 3600,
@@ -2282,6 +2283,7 @@ const PET_HTML = `<!doctype html>
 
     // External API called from Electron main process
     window.__petApplyConfig = (cfg) => {
+      petDisplayName = (cfg.displayName || "").trim();
       if (cfg.customPetRender && cfg.customPetRender.idleDataUrl) {
         const renderKey =
           "custom:" +
@@ -2734,7 +2736,15 @@ export class DesktopPetManager {
     return { active: false };
   }
 
+  private customPetName = "";
+
+  /** User-chosen pet name (petPersona.name); empty = follow built-in / custom species name */
+  setPetName(name?: string | null): void {
+    this.customPetName = (name || "").trim();
+  }
+
   getDisplayName(): string {
+    if (this.customPetName) return this.customPetName;
     const custom = (this.config.customPets || []).find((p) => p.id === this.config.character);
     if (custom?.name) return custom.name;
     if (this.config.character === "wolf-lamb") return "披狼皮懒羊羊";
@@ -2969,6 +2979,7 @@ export class DesktopPetManager {
       }
     }
     const renderCfg = {
+      displayName: this.getDisplayName(),
       character: this.config.character,
       customPetRender,
       stagePx: dims.stagePx,

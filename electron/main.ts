@@ -829,6 +829,7 @@ function emitState(patch: Partial<AppSnapshot>): void {
       }
     }
     if (desktopPet && nextCfg.desktopPet) {
+      desktopPet.setPetName(nextCfg.petPersona?.name);
       void desktopPet.syncConfig(nextCfg.desktopPet, nextCfg.uiSkin);
     }
     if (cliMonitor && nextCfg.desktopPet) {
@@ -3814,6 +3815,7 @@ async function bootstrapServices(): Promise<void> {
   }
   cliMonitor.start();
 
+  desktopPet.setPetName(initialCfg.petPersona?.name);
   void desktopPet
     .syncConfig(
       initialCfg.desktopPet ?? {

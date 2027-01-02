@@ -867,6 +867,19 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const activeCustomPet = customPets.find((p) => p.id === curPet.character) || null;
   const activeBuiltinPet =
     BUILTIN_PETS.find((p) => p.id === curPet.character) || BUILTIN_PETS[0];
+  const personaName = (agentConfig.petPersona?.name || "").trim();
+  const speciesName = activeCustomPet ? activeCustomPet.name : activeBuiltinPet.name;
+  const effectivePetName = personaName || speciesName;
+  const commitPetName = async (raw: string) => {
+    const next = raw.trim().slice(0, 32);
+    if (next === personaName) return;
+    await onUpdateAgentConfig({
+      petPersona: { ...(agentConfig.petPersona || {}), name: next },
+    });
+    onNotify("success", next ? `灵宠名字已改为「${next}」` : `已恢复默认名字「${speciesName}」`);
+  };
+  const petNameFor = (id: string, fallback: string) =>
+    curPet.character === id && personaName ? personaName : fallback;
 
   const renderActivePetPreview = (sizeClass = "w-24 h-24") => {
     if (activeCustomPet && assetUrls[activeCustomPet.idleImageFile]) {
@@ -1385,9 +1398,26 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   {renderActivePetPreview("w-28 h-28")}
                 </div>
                 <div>
-                  <div className="text-[15px] font-semibold text-primary">
-                    {activeCustomPet ? activeCustomPet.name : activeBuiltinPet.name}
-                  </div>
+                  <input
+                    key={`pet-name-${curPet.character}-${personaName}`}
+                    type="text"
+                    defaultValue={effectivePetName}
+                    maxLength={32}
+                    spellCheck={false}
+                    title="点击修改灵宠名字（清空并回车可恢复默认）"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                      if (e.key === "Escape") {
+                        (e.target as HTMLInputElement).value = effectivePetName;
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const v = e.target.value.trim();
+                      void commitPetName(v === speciesName ? "" : v);
+                    }}
+                    className="text-[15px] font-semibold text-primary text-center bg-transparent border border-transparent hover:border-hairline focus:border-[var(--accent)] focus:bg-surface-2/60 rounded-lg px-2 py-0.5 outline-none w-[220px]"
+                  />
                   <div className="text-[12.5px] text-muted mt-0.5">
                     {activeCustomPet
                       ? activeCustomPet.description || "自定义桌面灵宠形象"
@@ -1528,7 +1558,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                           </div>
                           <div>
                             <div className="text-[13.5px] font-semibold text-primary flex items-center justify-center gap-1">
-                              <span>{pet.name}</span>
+                              <span>{petNameFor(pet.id, pet.name)}</span>
                               {selected && <Check className="w-3.5 h-3.5 text-accent" />}
                             </div>
                             <div className="text-[11.5px] text-muted mt-0.5 line-clamp-2">
